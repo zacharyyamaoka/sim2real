@@ -233,6 +233,8 @@ class FullArmRoutine(FullArmHome):
     # J1's home before the claw and the wrist (module constants' WHY); off: J1 held as PEP 0047 holds it
     home_j1: bool = False
     j1_seek_cap_nm: float = J1_SEEK_CAP_NM
+    # which of J1's stops the seek defines on (j1_home.seek_command's WHY): -1 the top (the rack's 11-14 homes), +1 the other one
+    j1_stop_side: int = J1_STOP_SIDE
     # "effort" (the rack's rule) or "lead" (robot_msgs Stall - the trap the adversarial row shows: a gravity stall read as the stop)
     j1_stall_rule: str = "effort"
     evidence_plan: list = field(default_factory=list)
@@ -336,7 +338,7 @@ class FullArmRoutine(FullArmHome):
         """J1 to its stop and back (module constants' WHY): one capped seek toward stops.json's side -1 from wherever J1 hangs, done on
         the effort stall and defining J1 there, then a move to READY's J1 - J1 on its gravity feed-forward, J2 / C1 held at ``target`` on
         their comp at that tilt. Returns the steps and the holds the rest of the phase keeps (J1 at READY's angle)."""
-        stop = prior.stops.q_rad(J1, J1_STOP_SIDE)
+        stop = prior.stops.q_rad(J1, self.j1_stop_side)
 
         def at(j1_rad: float, j1: JointCommand) -> dict:
             five = fivebar_hold_at(target, self.comp, self.ff_scale, j1_rad=j1_rad)
@@ -344,11 +346,11 @@ class FullArmRoutine(FullArmHome):
 
         middle = 0.5 * (J1_READY_RAD + stop)
         # WHY j1_home's builders: the rack entry point (j1_rack) sends these same commands and done-whens (tests pin the bytes equal)
-        seek = seek_command(self.j1_seek_cap_nm, j1_gravity_nm(middle))
+        seek = seek_command(self.j1_seek_cap_nm, j1_gravity_nm(middle), side=self.j1_stop_side)
         stall = (effort_stall() if self.j1_stall_rule == "effort"
                  else Stall(joint=J1, lead=stall_lead(J1, self.j1_seek_cap_nm, J1_KP_NM_PER_RAD)))
         steps = [full_step("J1 seeks its stop", [seek], [stall], holds=at(middle, seek), define={J1: stop})]
-        self.evidence_plan.append(("J1 seeks its stop", J1, J1_STOP_SIDE, "define"))
+        self.evidence_plan.append(("J1 seeks its stop", J1, self.j1_stop_side, "define"))
         back = back_command(j1_gravity_nm(middle))
         steps.append(full_step("J1 back to READY's angle", [back], _reached_j1(), holds=at(middle, back)))
         held = back_command(j1_gravity_nm(J1_READY_RAD))

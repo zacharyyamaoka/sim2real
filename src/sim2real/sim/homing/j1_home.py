@@ -61,9 +61,15 @@ def reached_j1() -> list:
             Reached(joints=(J1,), tolerance=math.radians(0.5) + J1_FRICTION_MAX_NM / J1_KP_NM_PER_RAD, speed=0.02, dwell=0.3)]
 
 
-def seek_command(cap_nm: float = J1_SEEK_CAP_NM, feedforward_nm: float = 0.0) -> JointCommand:
-    """J1's one seek: relative, toward stops.json's side -1, at the rack's seek speed under ``cap_nm``."""
-    return JointCommand.move_by(J1, J1_STOP_SIDE * J1_SEEK_TRAVEL_RAD, speed=J1_SEEK_SPEED, max_effort=cap_nm, feedforward_effort=feedforward_nm)
+def seek_command(cap_nm: float = J1_SEEK_CAP_NM, feedforward_nm: float = 0.0, side: int = J1_STOP_SIDE) -> JointCommand:
+    """J1's one seek: relative, toward stops.json's ``side`` (the rack's -1 by default), at the rack's seek speed under ``cap_nm``.
+
+    WHY a side (Zach, Daily Note 2026-11-28: "the way you home J1 right now is in the wrong direction. please do it going the other way"):
+    the top-stop seek drove the real claw into the halogen lamps on 2026-11-22; the twin's rows take ``side=+1`` (the +89.975 deg stop,
+    J1's gravity there the mirror of the top's, 5.24 N.m) while the rack's bytes stay pinned until that side is flipped there on purpose."""
+    if side not in (-1, +1):
+        raise ValueError(f"J1's stop side is -1 or +1, not {side!r}")
+    return JointCommand.move_by(J1, side * J1_SEEK_TRAVEL_RAD, speed=J1_SEEK_SPEED, max_effort=cap_nm, feedforward_effort=feedforward_nm)
 
 
 def effort_stall() -> EffortStall:
