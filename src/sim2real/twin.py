@@ -536,7 +536,7 @@ class SimRunner:
 
     def calibrate(self, *, model: str | None = None, truth: Mapping[str, float] | None = None,
                   routines: Sequence[Any] | None = None, data: Any = None, on_step: Callable[[dict], None] | None = None,
-                  on_collect: Callable[[dict], None] | None = None) -> tuple[Calibration, dict]:
+                  on_collect: Callable[[dict], None] | None = None, hardware: Any = None) -> tuple[Calibration, dict]:
         """`routines`: the planned sequence (sim2real.calibration.plan(twin).routines: ordered, substituted, option copies), else the
         example's own routines in their declared order. The world plays the schedule once (pipeline RealWorld.measure: train, held-out
         and the floor's repeat draws); each routine then reads the runs it names and fits them sealed, in order, each seeing what the ones
@@ -546,7 +546,10 @@ class SimRunner:
         and repeat runs are the recordings that serve them, every session's, keyed by recording key so no run overwrites another by name.
 
         `on_collect` (gap E) is told once what the world measured up front (or what the data holds), `on_step` each step as its fit
-        finishes (_play_routines), before the next fit runs."""
+        finishes (_play_routines), before the next fit runs.
+
+        `hardware` (a robot_msgs BackendConfig): the backend the hidden truth is played on, each run through a HardwareInterface
+        (sysid pipeline replay -> sim2real.hardware.tape); None = MuJoCo, the rack twin. The fit and the candidate twins stay on MuJoCo."""
         from .calibration.plan import order  # noqa: PLC0415
 
         _refuse_rounds(routines, "the pendulum tracer's world plays its schedule once")
@@ -561,6 +564,8 @@ class SimRunner:
         if data is not None:
             if moved:
                 raise ValueError("move_truth with data= is refused: recorded runs were drawn at the truth they were drawn at")
+            if hardware is not None:
+                raise ValueError("hardware= with data= is refused: recorded runs were played on the backend that recorded them")
             # WHY the world is never built: a refit reads only what was recorded, and what it was recorded at is the data's own noise
             measured = module.Measured(train=_answered(data, "train"), held_out=_answered(data, "held_out", held=True),
                                        repeat={k.replace(REPEAT, "", 1): v for k, v in _answered(data, "repeat", held=True).items()})
@@ -574,6 +579,7 @@ class SimRunner:
             if unknown:
                 raise KeyError(f"no hidden value {unknown} in {self.description.id}'s world (it has {sorted(real.truth)})")
             real.truth = {**real.truth, **moved}  # the world plays the moved values; RealWorld.twin reads .truth
+            real.hardware = hardware  # the world's backend config (None = MuJoCo)
             # the noise the world plays (world.json's block at the ladder's scale, as RealWorld loaded it): the record's `noise`
             scale = getattr(hidden, "_NOISE_SCALE", [1.0])[-1]
             noise = {**real.noise, "level": scale, "seed": real.seed,
@@ -621,7 +627,8 @@ class SimRunner:
                  "found": {f"{servo.id}.{name}": fit.values[k][name] for name in fit.values[k] if name in fit.ci95.get(k, {})}} for k in fit.values]
         state = {"d": d, "plan": plan, "measured": measured, "fit": fit, "ruler": ruler, "model": model, "rung": rung, "module": module,
                  "servo": servo, "noise": noise, "fits": fits, "noise_level": noise_level, "routines": steps, "measure_seconds": measure_s,
-                 "settings": settings, "proposals": proposals}
+                 "settings": settings, "proposals": proposals,
+                 "world_backend": "MujocoConfig" if hardware is None else type(hardware).__name__}
         held = {"train_runs": len(plan.train), "held_out_runs": len(plan.held_out)}
         if data is not None:
             # WHY counted from the data on a refit: grown data holds more runs than the pipeline's plan names, and the summary says what was fitted
@@ -667,35 +674,31 @@ class SimRunner:
 
     def simulate(self, *, seconds: float = 2.0, offset_rad: float = 0.3, rate_hz: float = 200.0, viewer: bool = False) -> Simulation:
         """The description's model in MuJoCo, released `offset_rad` off its stated gravity bottom with no command (headless unless
-        `viewer`): what the description says before anything is fitted."""
-        import mujoco  # noqa: PLC0415  (the sim extra)
+        `viewer`): what the description says before anything is fitted.
+
+        WHY through a HardwareInterface (2026-11-28): the description's own MJCF on sim2real.hardware.MjcfConfig, connected to the twin's
+        deployment and driven by stops (limp: no command), read once per 1 / `rate_hz`; the same plant steps the same mj_step as before."""
         import numpy as np  # noqa: PLC0415
+        from robot_msgs.control import HardwareInterface, ServoCommand  # noqa: PLC0415
         from robot_msgs.trajectory import JointTrajectory  # noqa: PLC0415
+
+        from .hardware.mujoco import MjcfConfig  # noqa: PLC0415
+        from .hardware.tape import robot_config_for  # noqa: PLC0415
 
         servo = self.typed()
         joint = servo.binds.get("joint")
-        model = mujoco.MjModel.from_xml_path(str(self.description.model))
-        data = mujoco.MjData(model)
-        address = model.joint(joint).qposadr[0]
-        data.qpos[address] = float(servo.parameters["gravity_bottom_rad"]) + offset_rad
-        mujoco.mj_forward(model, data)
-        every = max(1, round(1.0 / (rate_hz * model.opt.timestep)))
-        steps = round(seconds / model.opt.timestep)
-        t, q, qd = [], [], []
-        handle = None
-        if viewer:
-            import mujoco.viewer  # noqa: PLC0415
-
-            handle = mujoco.viewer.launch_passive(model, data)
-        for k in range(steps + 1):
-            if k % every == 0:
-                t.append(data.time); q.append(data.qpos[address]); qd.append(data.qvel[model.joint(joint).dofadr[0]])
-            if k < steps:
-                mujoco.mj_step(model, data)
-                if handle is not None:
-                    handle.sync()
-        if handle is not None:
-            handle.close()
+        start = float(servo.parameters["gravity_bottom_rad"]) + offset_rad
+        backend = MjcfConfig(model=str(self.description.model), period_s=1.0 / rate_hz, initial_rad=start, viewer=viewer)
+        with HardwareInterface.from_robot_description(self.description, backend, config=robot_config_for(joint)) as hw:
+            limp = ServoCommand(name=(joint,), position=np.array([np.nan]), mode=("stop",))
+            ticks = round(seconds / hw.period_s)
+            t, q, qd = [], [], []
+            state = hw.read()
+            for k in range(ticks + 1):
+                t.append(state.header.stamp); q.append(float(state.position[0])); qd.append(float(state.velocity[0]))
+                if k < ticks:
+                    hw.write(limp)
+                    state = hw.read()
         trajectory = JointTrajectory(t=np.asarray(t), joint_names=(joint,), positions=np.asarray(q)[:, None], velocities=np.asarray(qd)[:, None])
         return Simulation(trajectory, self.description.model, offset_rad)
 
@@ -825,6 +828,24 @@ class RobotTwin:
     def simulate(self, **options) -> Simulation:
         return self.runner.simulate(**options)
 
+    def connect(self, backend, *, config=None, rd=None):
+        """A robot_msgs HardwareInterface to this twin's robot on `backend` (a BackendConfig), at THIS twin's values: the priors when
+        nominal, the calibrated values once fitted. `config` (a robot_msgs RobotConfig) None = the twin's deployment of record
+        (sim2real.hardware.pendulum.ROBOT_CONFIG for CAN 11); `rd` the description the backend reads (None: this twin's own).
+
+        WHY on the twin (Zach, Daily Note 2026-11-28: "sim2real first connects to it with a nominal robottwin then [calibrates], as
+        sim2real lives on top of this"): generate, connect, calibrate. The twin's values go in as parameters, composed by the backend,
+        never written into the description. A backend whose robot IS the parameters (RealConfig, RemoteConfig) is connected with none."""
+        from robot_msgs.control import HardwareInterface  # noqa: PLC0415
+
+        from .hardware import RealConfig, RemoteConfig  # noqa: PLC0415
+        from .hardware.tape import robot_config_for  # noqa: PLC0415
+
+        if config is None:
+            config = robot_config_for(self.runner.typed().binds.get("joint"))
+        parameters = None if isinstance(backend, (RealConfig, RemoteConfig)) else self.parameters
+        return HardwareInterface.from_robot_description(self.description if rd is None else rd, backend, config=config, parameters=parameters)
+
     def generate_schedule(self, config=None):
         """The CalibrationSchedule calibrate() plays, without running anything (sim2real.calibration.plan(self, config)): each step in run
         order with its runs bound at the priors, each run's typed command, which commands are known now and which are made after an
@@ -835,7 +856,8 @@ class RobotTwin:
         return plan(self, config)
 
     def calibrate(self, on: str = "sim", *, truth: str = "sealed", move_truth: Mapping[str, float] | None = None, noise=None, config=None,
-                  data=None, transport=None, callbacks: Sequence[Any] | None = None) -> RobotTwin:
+                  data=None, transport=None, callbacks: Sequence[Any] | None = None, hardware=None, out=None,
+                  execute: bool = False) -> RobotTwin:
         """A NEW twin, fitted: the type's routine schedule played `on` the simulator at the hidden truth (`truth="sealed"`: the fit never
         sees it) or on the real hardware through `transport` (sim2real.real: RackTransport, the One Dof Test Rack's session runner, a dry
         run unless it is told to execute; TwinTransport, the rack twin at a sealed hidden truth; docs/CALIBRATE.md "on='real'"). `move_truth`
@@ -853,7 +875,15 @@ class RobotTwin:
         W&B copy). None reads SIM2REAL_TRACK (off | ledger | wandb): unset, a sim calibration (and a refit from held rack runs) writes
         nothing and a fresh rack calibration keeps a ledger beside its submission; callbacks=[] wins over everything. A callback never
         changes or stops the fit (one that raises is detached with a warning); a calibration that fails still raises, after its ledger
-        says so."""
+        says so.
+
+        `hardware` (2026-11-28, the HardwareInterface migration): the robot_msgs BackendConfig the robot is played on. On the sim, the
+        hidden-truth world's backend (None = MuJoCo, the rack twin; sim2real.hardware.AnalyticalConfig, KinematicConfig or a core through
+        RemoteConfig swap it and nothing else). On the real backend, what the schedule is played through instead of a transport: a
+        sim2real.hardware.RealConfig (the rack's own guarded board stack), a RemoteConfig (an always-on core that owns the board) or an
+        already-connected robot_msgs HardwareInterface; `out` is the submission folder, and nothing is opened unless `execute=True`
+        (the dry run stays the default: it writes the submission and raises RunsPending). WHY (Zach, Daily Note 2026-11-28: "sim2real
+        should be using the same hardware interface... we are connecting to something real, we need to be concrete not abstract")."""
         if on not in BACKENDS:
             raise ValueError(f"on must be one of {BACKENDS}, not {on!r}")
         if truth != "sealed":
@@ -864,7 +894,19 @@ class RobotTwin:
         # nothing (lane D: "a refit writes no submission"), so it leaves no trail beside an old submission; SIM2REAL_TRACK=ledger or an
         # explicit Ledger still opts in, under the ledger's own root
         resolved = resolve_callbacks(callbacks, backend="real" if on == "real" and data is None else "sim")
+        if hardware is not None and on == "real":
+            if transport is not None:
+                raise ValueError("calibrate(on='real') plays through hardware= or transport=, not both")
+            if out is None:
+                raise TypeError("calibrate(on='real', hardware=...) needs out=<the submission folder>")
+            from .real import HardwareTransport  # noqa: PLC0415
+
+            transport = HardwareTransport(hardware, out, execute=execute)
+        elif out is not None or execute:
+            raise TypeError("out= and execute= go with calibrate(on='real', hardware=...)")
         steer = {"move_truth": move_truth, "noise": noise, "config": config, "data": data, "transport": transport}
+        if hardware is not None and on == "sim":
+            steer["hardware"] = hardware  # WHY only when given: a stub runner that predates hardware= still runs
         if not resolved:
             # WHY exactly today's call with no callbacks: a stub runner, and every test that pins what a runner is handed, sees no new keyword
             fitted = self._calibrate(on, watch=None, **steer)
@@ -879,7 +921,8 @@ class RobotTwin:
         watch.end(fitted)
         return fitted
 
-    def _calibrate(self, on: str, *, move_truth=None, noise=None, config=None, data=None, transport=None, watch=None) -> RobotTwin:
+    def _calibrate(self, on: str, *, move_truth=None, noise=None, config=None, data=None, transport=None, watch=None,
+                   hardware=None) -> RobotTwin:
         """calibrate()'s body, per backend; `watch` (sim2real.calibration.callbacks.Watch, or None) hears the schedule and each step."""
         if on == "real":
             return self._calibrate_real(transport, move_truth=move_truth, noise=noise, config=config, data=data, watch=watch)
@@ -890,6 +933,8 @@ class RobotTwin:
 
             check_data(data, self.description.id, on="sim", move_truth=move_truth)
         if _is_rig(self.runner):
+            if hardware is not None:
+                raise NotImplementedError("hardware= swaps the pendulum tracer's world; a rig on the one-click seam plays its own RigBackend")
             from .calibration.collect import fit_rig  # noqa: PLC0415
             from .calibration.record import CalibrationRecord  # noqa: PLC0415
 
@@ -937,6 +982,8 @@ class RobotTwin:
         # schedule plan(twin) shows is the one that runs, and the fitted twin carries it as plan_
         planned = data.plan if (data is not None and not explicit) else self.generate_schedule(config)
         given = {} if data is None else {"data": data}   # WHY only when given: a runner (or its stub) that predates data= still runs
+        if hardware is not None:
+            given["hardware"] = hardware
         if watch is not None:
             watch.begin(planned)   # the schedule is on disk before the world plays it
             given.update(watch.tracer_hooks())

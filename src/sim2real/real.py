@@ -409,6 +409,145 @@ class TwinTransport:
         return columns
 
 
+class HardwareTransport:
+    """Plays a submission through ONE robot_msgs HardwareInterface: the real board (sim2real.hardware.RealConfig, the rack's own guarded
+    board stack), an always-on core that owns it (RemoteConfig), or any HardwareInterface already connected (a test's kinematic plant,
+    a MuJoCo twin standing in for the robot). Every planned run is its command tape (the oracle's synthetic run, as TwinTransport plays
+    it), approached from wherever the joint is (a slow ramp to the tape's first target, then a settle hold), then played row by row
+    (sim2real.hardware.tape.play), paced on the wall clock when the backend is not simulated. Each run is written in the rack runner's
+    own files (board.save) with its schedule stamp, so ingest() reads it exactly as it reads a rack session's.
+
+    WHY (2026-11-28; Zach, Daily Note 2026-11-28: "sim2real should be using the same hardware interface... we are connecting to something
+    real, we need to be concrete not abstract"): on real, the HardwareInterface comes from RealConfig or an attached core, never from a
+    transport's own bus code; RackTransport (the rack's session runner) stays for the sessions it plans.
+
+    Dry run is the default: without `execute` nothing is built or opened; the submission is written, the plan of what would run goes
+    to dry_run.json and RunsPending says so. The link camera is a separate sensor: a simulated backend's link angle comes from its truth
+    (truth.meta "link_position", else its joint), a real one has none here and strict ingest says so (pass the camera's runs beside)."""
+
+    name = "hardware"
+
+    def __init__(self, hardware: Any, out: str | Path, *, execute: bool = False, rd: Any = None, config: Any = None,
+                 approach_rad_s: float = 0.2, settle_s: float = 0.5):
+        self.hardware, self.out, self.execute = hardware, Path(out), bool(execute)
+        self.rd, self.config = rd, config
+        self.approach_rad_s, self.settle_s = float(approach_rad_s), float(settle_s)
+        self.connected: Any = None
+
+    def folder(self, twin: str, digest: str) -> Path:
+        return self.out
+
+    def ruler(self) -> Mapping[str, float] | None:
+        return None  # the robot has no hidden truth: eval() judges the twin on held-out runs
+
+    def recorded(self, submission: Submission) -> dict[str, bool]:
+        return RackTransport.recorded(self, submission)  # the same stamp check: a session with runs of this schedule is done
+
+    def connect(self):
+        """The HardwareInterface this plays through: `hardware` itself when it is one, else built from it (a BackendConfig) for the
+        CAN 11 deployment of record (sim2real.hardware.pendulum.ROBOT_CONFIG) unless `config` names another."""
+        from robot_msgs.control import HardwareInterface  # noqa: PLC0415
+
+        if isinstance(self.hardware, HardwareInterface):
+            return self.hardware
+        from .hardware import pendulum  # noqa: PLC0415
+
+        return HardwareInterface.from_robot_description(self.rd, self.hardware, config=self.config or pendulum.ROBOT_CONFIG)
+
+    def play(self, submission: Submission) -> Recording:
+        recorded = self.recorded(submission)
+        missing = [key for key, done in recorded.items() if not done]
+        if missing and not self.execute:
+            what = "a connected HardwareInterface" if not hasattr(self.hardware, "build") else type(self.hardware).__name__
+            checks = {"backend": what, "sessions": missing, "runs": len(submission.runs), "written_utc": _now(), "refusals": []}
+            (submission.folder / "dry_run.json").write_text(json.dumps(checks, indent=1, default=str) + "\n", encoding="utf-8")
+            raise RunsPending(submission, [f"twin.calibrate(on='real', hardware={what}, out={str(self.out)!r}, execute=True)"], checks)
+        if missing:
+            hw = self.connect()
+            self.connected = hw
+            try:
+                for key in missing:
+                    self._play_session(hw, submission, key)
+            finally:
+                if hw is not self.hardware:
+                    hw.close()
+        folders = tuple(submission.session_out(key) for key in submission.sessions if (submission.session_out(key) / "runs").is_dir())
+        return Recording(folders, self.name, {"sources": {"all": "the robot's own sensors through its HardwareInterface: eval()'s floor "
+                                                                  "measures them"}}, {"backend": type(self.hardware).__name__})
+
+    def _approach(self, hw, target: float, joint: str) -> None:
+        """From where the joint is to `target` at approach_rad_s, then hold settle_s: a run starts at its tape's first target."""
+        from robot_msgs.control import ServoCommand  # noqa: PLC0415
+
+        state = hw.read()
+        here = float(state.position[0])
+        steps = max(1, int(math.ceil(abs(target - here) / (self.approach_rad_s * hw.period_s))))
+        hold = int(math.ceil(self.settle_s / hw.period_s))
+        for k in range(1, steps + hold + 1):
+            q = here + (target - here) * min(1.0, k / steps)
+            hw.write(ServoCommand(name=(joint,), position=np.array([q]), velocity=np.zeros(1)))
+            hw.read()
+            if not hw.simulated:
+                time.sleep(hw.period_s)
+
+    def _play_session(self, hw, submission: Submission, key: str) -> None:
+        from bam_rack_twin.evidence import MODE_STOPPED  # noqa: PLC0415
+        from bam_rack_twin.hardware import board  # noqa: PLC0415
+        from robot_msgs import save_npz  # noqa: PLC0415
+        from robot_msgs.std import Header  # noqa: PLC0415
+        from robot_msgs.trajectory import JointTrajectory  # noqa: PLC0415
+
+        from .hardware.tape import play  # noqa: PLC0415
+
+        sysid_describe, oracle, _, _ = _sysid()
+        module, d = oracle.example_module(submission.twin), sysid_describe.load(submission.twin)
+        _, _, station = module._rack()
+        document = submission.document()
+        rows = {r["run"]: r for r in document["runs"]}
+        plan_view = SimpleNamespace(document=document)
+        opb = float(document["description"]["output_per_board"])
+        entry, plan = submission.sessions[key], submission.plan(key)
+        out = submission.session_out(key)
+        (out / "runs" / LINK_CAMERA_DIR).mkdir(parents=True, exist_ok=True)
+        started, names = time.time(), []
+        joint = hw.joint_names[0]
+        for index, step in enumerate(plan["steps"]):
+            if step.get("kind") == "pause":
+                if not hw.simulated:
+                    time.sleep(float(step.get("seconds", 0.0)))
+                continue
+            stamp = dict(step["schedule"])
+            run = rows[stamp["run"]]
+            synthetic = module.synthetic_runs(d, plan_view, [run])[run["run"]]
+            name = f"s{index + 1:02d}_can{submission.can_id}_{step['kind']}"
+            meta = {**TwinTransport._meta(step, stamp, synthetic, opb, index), "transport": "sim2real.real.HardwareTransport",
+                    "reason": f"complete (HardwareInterface {hw.backend_name})"}
+            self._approach(hw, float(synthetic.q_target[0]), joint)
+            wall0 = time.time()
+            rp = play(hw, synthetic, pid=station.output_pid(), pace=not hw.simulated)
+            output = dataclasses.replace(synthetic, t=rp.t, q=rp.q, qd=rp.qd, tau=rp.tau, mode=rp.mode)
+            columns = TwinTransport._columns(output, opb, wall0, rp, mode_stopped=MODE_STOPPED)
+            blank = np.full(columns["t"].size, np.nan)
+            table = np.column_stack([columns.get(f, blank) for f in board.FIELDS])
+            if "ticked" in inspect.signature(board.save).parameters:
+                board.save(out / "runs", name, np.column_stack([table, np.arange(table.shape[0])]).tolist(), meta, ticked=True)
+            else:
+                board.save(out / "runs", name, table.tolist(), meta)
+            link = rp.q_link if rp.q_link is not None else (rp.q if hw.simulated else None)
+            if link is not None:
+                save_npz(JointTrajectory(t=np.asarray(columns["t"], float), joint_names=(f"{submission.joint}_link",),
+                                         positions=np.asarray(link, float).reshape(-1, 1),
+                                         header=Header(stamp=float(wall0), frame_id="joint_output",
+                                                       meta={"units": "rad (the link angle after the gear, output frame)", "can_id": str(submission.can_id),
+                                                             "source": f"HardwareInterface {hw.backend_name}: the simulated truth's link angle"})),
+                         out / "runs" / LINK_CAMERA_DIR / f"{name}.npz")
+            names.append(name)
+        (out / "session.json").write_text(json.dumps({
+            "transport": "sim2real.real.HardwareTransport", "backend": hw.backend_name, "robot": hw.name, "simulated": hw.simulated,
+            "plan": entry["plan"], "plan_sha256": _sha256(submission.folder / entry["plan"]), "started_utc": _utc(started),
+            "ended_utc": _now(), "runs": names}, indent=1) + "\n")
+
+
 class RackTransport:
     """Hands a submission to the One Dof Test Rack's own session runner. ``out`` is the submission's folder; its sessions/ is where the
     runner writes. Without ``execute`` (the default) it writes nothing but the submission and its dry run (``dry_run.json``) and raises

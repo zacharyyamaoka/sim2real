@@ -1,0 +1,74 @@
+"""The CAN 11 pendulum as one concrete deployment: its RobotConfig (joint -> board, bus -> device) and its twin values -> the rack twin.
+
+    from sim2real.hardware import pendulum
+    hw = HardwareInterface.from_robot_description(rd, MujocoConfig(), config=pendulum.ROBOT_CONFIG)
+
+WHY a RobotConfig here and not in the description (Zach, Daily Note 2026-11-28: the RobotDescription is nominal and the same on every
+copy; the RobotConfig is what is unique to one copy, "I think the joints table is just like part of the RobotConfig maybe? idk"):
+CAN 11 on fdcanusb 272813EF is this copy's wiring. The joint is named as the twin's hinge (``can11_hinge``, bam_rack_twin.description
+JOINT[11]), so the description, the twin and the table agree on one name.
+"""
+
+from __future__ import annotations
+
+import functools
+from collections.abc import Mapping
+from typing import Any
+
+from robot_msgs.control import JointTable, Servo
+from robot_msgs.robot import RobotConfig
+
+NAME = "pendulum_can11"
+JOINT = "can11_hinge"
+CAN_ID = 11
+ADAPTER = "272813EF"
+BUS = f"fdcanusb:{ADAPTER}"
+DEVICE = f"/dev/serial/by-id/usb-mjbots_fdcanusb_{ADAPTER}-if00"
+ROBOT_CONFIG = RobotConfig.for_hardware(NAME, JointTable(bus=BUS, joints={JOINT: Servo(can_id=CAN_ID)}), {BUS: DEVICE})
+SERVO = "can11"  # the servo instance in the description / twin (its parameters are can11.<name>)
+
+
+@functools.lru_cache(maxsize=1)
+def _pipeline():
+    from ..twin import _sysid  # noqa: PLC0415  WHY lazy: sysid is an app folder on bam_rack_twin's venv (twin.py's WHY)
+
+    _, oracle, _, _ = _sysid()
+    return oracle.example_module(NAME)
+
+
+def board_pid():
+    """CAN 11's board gains of record (the station's output-frame PID, bam_rack_twin's stations record)."""
+    return _pipeline()._rack()[2].output_pid()
+
+
+def servo_values(source: Any) -> dict[str, float]:
+    """The servo's values as plain numbers from a mapping ({name or can11.name: Value | float}), a RobotTwin (its parameters) or a robot
+    description (rd.components: the integrated_servo's priors). None values (a description that states none) are left out."""
+    if hasattr(source, "parameters") and isinstance(getattr(source, "parameters"), Mapping) and SERVO in source.parameters:
+        source = source.parameters[SERVO]  # a RobotTwin: {instance: {name: Value}}
+    elif isinstance(source, Mapping) and isinstance(source.get(SERVO), Mapping):
+        source = source[SERVO]  # a RobotTwin's .parameters itself
+    elif hasattr(source, "components"):
+        servo = [c for c in source.components if getattr(c, "type", None) == "integrated_servo"]
+        if len(servo) != 1:
+            raise ValueError(f"{getattr(source, 'name', source)!r}: one integrated_servo, got {len(servo)}")
+        source = dict(servo[0].parameters or {})
+    if not isinstance(source, Mapping):
+        raise TypeError(f"servo values from a mapping, a RobotTwin or a description, not {type(source).__name__}")
+    out = {}
+    for key, value in source.items():
+        name = str(key).split(".", 1)[1] if str(key).startswith(f"{SERVO}.") else str(key)
+        if value is not None:
+            out[name] = float(value)
+    return out
+
+
+def twin_parameters(source: Any, version: str = "hardware-interface"):
+    """The rack twin (bam_rack_twin TwinParameters) at these servo values, on the twin of record's board knobs: the pipeline's own
+    mapping (sysid/examples/pendulum_can11/pipeline.py twin()), so the world, the fit and the HardwareInterface build one twin."""
+    if source is None:
+        raise TypeError("the MuJoCo rack twin needs values: a robot description (its priors), a RobotTwin or a mapping")
+    return _pipeline().twin(servo_values(source), version)
+
+
+__all__ = ["ADAPTER", "BUS", "CAN_ID", "DEVICE", "JOINT", "NAME", "ROBOT_CONFIG", "board_pid", "servo_values", "twin_parameters"]

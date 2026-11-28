@@ -146,12 +146,19 @@ def synthetic_runs(description, plan: Plan, rows: list[dict]) -> dict:
     return out
 
 
-def replay(runs: dict, twins: dict, *, workers: int) -> dict:
-    from bam_rack_twin.budget import Replayer  # noqa: PLC0415
+def replay(runs: dict, twins: dict, *, workers: int, world=None) -> dict:
+    """Every twin over every run, {(label, run): Replay}: each through a robot_msgs HardwareInterface (sim2real.hardware.tape).
+
+    WHY a HardwareInterface and not bam_rack_twin's Replayer (2026-11-28; Zach, Daily Note 2026-11-28: "sim2real should be using the
+    same hardware interface... actually all the code should be"): the hidden-truth world, the rungs eval scores, the fit's friction
+    polish and the drift study all replay here, so this is the one seam. The default backend is MuJoCo on the same twin, stepped row
+    for row as the Replayer stepped it (bit-identical: tests/test_hardware_interface.py, tests/test_hardware_interface_golden.py);
+    `world` swaps the backend config (AnalyticalConfig, KinematicConfig, an attached core)."""
+    from sim2real.hardware.tape import replay_runs  # noqa: PLC0415
 
     _, _, station = _rack()
     SCENES.mkdir(parents=True, exist_ok=True)
-    return Replayer(runs, JOINT, station.output_pid(), SCENES, workers, 0.0).replays(twins, sorted(runs))
+    return replay_runs(runs, twins, joint=JOINT, pid=station.output_pid(), workers=workers, scene_dir=SCENES, world=world)
 
 
 def twin(values: dict, version: str):
@@ -212,6 +219,9 @@ class RealWorld:
         self.noise = doc["noise"]
         self.seed = doc["seed"]
         self.drift = doc.get("drift", {})
+        # the backend the hidden truth is played on (a robot_msgs BackendConfig; None = MuJoCo, the rack twin): the one value a
+        # backend swap changes (RobotTwin.calibrate(on="sim", hardware=...))
+        self.hardware = None
 
     def twin(self, backlash_rad: float | None = None, version: str = "truth"):
         values = {key.split(".", 1)[1]: value for key, value in self.truth.items()}
@@ -222,7 +232,7 @@ class RealWorld:
     def measure(self, plan: Plan) -> Measured:
         rows = plan.train + plan.held_out
         runs = synthetic_runs(self.description, plan, rows)
-        replays = replay(runs, {"truth": self.twin()}, workers=self.workers)
+        replays = replay(runs, {"truth": self.twin()}, workers=self.workers, world=self.hardware)
         by_id = {t["id"]: t for t in plan.document["trajectories"]}
         train, held, repeat = {}, {}, {}
         for run in rows:

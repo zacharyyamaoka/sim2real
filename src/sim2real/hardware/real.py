@@ -1,0 +1,268 @@
+"""The real CAN 11 board behind a robot_msgs HardwareInterface: a thin layer over the rack's OWN guarded board stack.
+
+    hw = HardwareInterface.from_robot_description(rd, RealConfig(), config=pendulum.ROBOT_CONFIG)   # the rack owner, the bus free
+
+WHY over bam_rack_twin.hardware and never a raw moteus opener (the coordinator's ruling on a Codex review, 2026-11-28): the bench's
+real backend (like_keras examples/hw_backends, before its fix) took only the adapter's lock file and opened moteus itself, skipping
+the rack's stock guard. This one opens the board exactly the way the rack's session runner does (bam_rack_twin.hardware.session.run),
+every step its own, in its order, and nothing else:
+
+1. ``board.refuse_port`` (a device-free lane never opens a bus), the record's adapter for the CAN id (rackmap.port_of), which must be
+   the device the RobotConfig names for the joint's bus (a config that disagrees with the record is refused);
+2. ``board.hold_bus_lock`` (the rack bus lock; on a tree with the real-open guard, ``open_real_fdcanusb`` then also requires this
+   process to hold that lock or run inside a rackq lease, and no other process on the port);
+3. ``configcheck.check_boards([can_id], frame_reference=True)``: the board's live config against the deployment record, and its frame
+   against its last known frame (the admission; it records the frame pass), then ``board.require_frame_pass``;
+4. ``session.open_session_transport`` (the one guarded, non-blocking transport), ``board._real_controller`` and ``board.Board`` (the
+   port-holder check, the record's voltage window), all inside this backend's own event loop;
+5. ``board.preflight(..., allow_holding=True)``: fault, voltage and mode before anything is written.
+
+Any failure on the way releases what was opened (transport, its reader task, the loop, the lock this backend took) and re-raises, so
+a new instance can open at once. Every reply is checked before it is returned (ReadInvalid: empty, partial, non-finite, another
+board's, out of order) and run past the stock abort guard (``board.abort_reason``: fault, watchdog, travel, overspeed), which holds and
+raises GuardAbort. close() holds where the arm is (``board.hold_here``: a rack tool never ends limp) and is idempotent, with or without
+a current event loop (Python 3.14 has none by default).
+
+What it does NOT do: plan, check a step's limits or run a session (the rack runner's), or move anything in a test (tests use a fake
+stack). Dry run stays the default one level up: twin.calibrate(on="real", hardware=RealConfig(...)) writes the submission and opens
+nothing unless execute=True (sim2real.hardware.transport).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+from robot_msgs.control import BackendUnavailable, ServoCommand, ServoState
+from robot_msgs.std import Header
+
+from .commands import capped, optional, servo_mode
+
+
+class ReadInvalid(RuntimeError):
+    """A board reply that cannot be a sample of this joint: empty, partial, non-finite, another board's, or out of order."""
+
+
+@dataclass(frozen=True)
+class RealConfig:
+    """How a real run happens. `travel_rad`: the stock travel guard around the opening position (default 3 deg: Zach's "hold in place,
+    no motion beyond a few degrees" for a probe; a calibration tape names its own), `overspeed_rad_s` the stock overspeed guard
+    (10-sample mean); `cap_nm` the board's torque cap when a command names none; `integral_scale` the moteus ilimit_scale sent (0 =
+    the integral never acts unless asked: board.position's default); `period_s` the loop period the caller keeps."""
+
+    can_id: int = 11
+    cap_nm: float = 3.0
+    travel_rad: float = math.radians(3.0)
+    overspeed_rad_s: float = 2.0
+    integral_scale: float = 0.0
+    period_s: float = 0.01
+    lock_path: str | None = None  # None = the tree's BUS_LOCK
+
+    def build(self, rd: Any, config: Any, parameters: Any = None, *, stack: Any = None) -> RackBoardBackend:
+        if parameters is not None:
+            raise ValueError("RealConfig: the robot is the parameters; connect with parameters=None")
+        if len(config.joints) != 1:
+            raise BackendUnavailable(f"RealConfig drives one board; {config.name!r} has {list(config.joints.names)}")
+        joint = config.joints.names[0]
+        bus, can_id = config.joints.address(joint)
+        if can_id != self.can_id:
+            raise BackendUnavailable(f"RealConfig is for CAN {self.can_id}; {config.name!r} puts {joint} on CAN {can_id}")
+        device = config.transport(bus) if bus is not None else None
+        return RackBoardBackend(self, key=config.joints.key(joint), device=device, stack=stack or rack_stack())
+
+
+def rack_stack() -> SimpleNamespace:
+    """The rack's own modules (bam_rack_twin.hardware: board, configcheck, session, rackmap; the station record for the board gains)."""
+    from bam_rack_twin import stations  # noqa: PLC0415
+    from bam_rack_twin.hardware import board, configcheck, rackmap, session  # noqa: PLC0415
+
+    def station(can_id: int):
+        return next(s for s in stations.load_stations(stations.DEFAULT_RECORD_PATH) if s.can_id == can_id)
+
+    return SimpleNamespace(board=board, configcheck=configcheck, session=session, rackmap=rackmap, station=station)
+
+
+class RackBoardBackend:
+    """One rack board as a HardwareBackend (module WHY). Servo-keyed, in the joint OUTPUT frame (the station's output_per_board)."""
+
+    simulated = False
+
+    def __init__(self, config: RealConfig, *, key: str, device: str | None, stack: Any) -> None:
+        self.config, self.key, self.stack, self.period_s = config, key, stack, float(config.period_s)
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._transport = self.board = None
+        self._took_lock = False
+        self._closed = False
+        b, can_id = stack.board, int(config.can_id)
+        self._lock_path = config.lock_path if config.lock_path is not None else b.BUS_LOCK
+        try:
+            refuse = getattr(b, "refuse_port", None)
+            port = stack.rackmap.port_of(can_id)
+            if callable(refuse):
+                refuse(port)
+            if device is not None and not _same_device(device, port):
+                raise BackendUnavailable(f"the RobotConfig puts CAN {can_id} on {device}, the rack's record on {port}: refusing to guess")
+            self.port = port
+            station = stack.station(can_id)
+            self._opb = float(station.output_per_board)
+            pid = station.output_pid()
+            self._kp_out, self._kd_out = float(pid.kp) / (2.0 * math.pi), float(pid.kd) / (2.0 * math.pi)
+            held = getattr(b, "_lock_handles", {})
+            self._took_lock = str(self._lock_path) not in held
+            b.hold_bus_lock(self._lock_path)
+            stack.configcheck.check_boards([can_id], port=port, lock_path=self._lock_path, frame_reference=True)
+            b.require_frame_pass(port, can_id)
+            self._loop = asyncio.new_event_loop()
+
+            async def open_board():  # WHY inside the loop: moteus.Fdcanusb starts its reader task when it is built
+                self._transport = stack.session.open_session_transport(port)
+                controller = b._real_controller(can_id, port, transport=self._transport)
+                return b.Board(can_id, port=port, controller=controller, lock_path=self._lock_path,
+                               port_holders=b.find_other_port_holders, voltage_window=stack.rackmap.voltage_window_of(can_id))
+
+            self.board = self._loop.run_until_complete(open_board())
+            first = self._loop.run_until_complete(b.preflight(self.board, 0.0, "sim2real HardwareInterface", allow_holding=True))
+            self._check(first, "preflight")
+            self.home_rad = float(first["q"]) * self._opb
+            self._speeds: list[float] = []
+            self._last_stamp = -math.inf
+            self._seq = 0
+        except BaseException:
+            self._release()
+            raise
+
+    # ------------------------------------------------------------------ replies
+
+    def _check(self, reply: Any, what: str) -> dict[str, float]:
+        """A reply that is a whole, finite sample, else ReadInvalid (never NaN positions or a fault=0 made up for a missing field)."""
+        if not isinstance(reply, Mapping) or not reply:
+            raise ReadInvalid(f"CAN {self.config.can_id} {what}: no reply ({reply!r})")
+        missing = [k for k in ("q", "qd", "tau", "mode", "fault") if k not in reply]
+        if missing:
+            raise ReadInvalid(f"CAN {self.config.can_id} {what}: a partial reply, missing {missing}")
+        bad = [k for k in ("q", "qd", "tau", "mode", "fault") if not math.isfinite(float(reply[k]))]
+        if bad:
+            raise ReadInvalid(f"CAN {self.config.can_id} {what}: non-finite {bad} in the reply")
+        return dict(reply)
+
+    def _open_or_raise(self) -> None:
+        if self._closed or self._loop is None or self.board is None:
+            raise RuntimeError(f"CAN {self.config.can_id}: the backend is closed")
+
+    def _run(self, coroutine):
+        self._open_or_raise()
+        return self._loop.run_until_complete(coroutine)
+
+    def _guard(self, reply: Mapping[str, float]) -> None:
+        self._speeds.append(float(reply["qd"]))
+        b = self.stack.board
+        why = b.abort_reason(reply, self._speeds, self.home_rad / self._opb, self.config.travel_rad / self._opb,
+                             self.config.overspeed_rad_s / self._opb)
+        if why is not None:
+            try:
+                self._run(b.hold_here(self.board, self.config.cap_nm / self._opb))
+            finally:
+                raise b.GuardAbort(f"CAN {self.config.can_id}: {why}; holding where it is")
+
+    def read(self) -> ServoState:
+        """One query, checked (ReadInvalid) and guarded (GuardAbort), in the joint output frame."""
+        self._open_or_raise()
+        b = self.stack.board
+        result = self._run(asyncio.wait_for(self.board.controller.query(), b.REPLY_TIMEOUT_S))
+        if result is None:
+            raise ReadInvalid(f"CAN {self.config.can_id}: no reply to a query")
+        source = getattr(result, "id", None)
+        if source is not None and int(source) != int(self.config.can_id):
+            raise ReadInvalid(f"CAN {self.config.can_id}: a reply from board {source}, not this one")
+        reply = self._check(self.board.unpack(result), "query")
+        stamp = time.monotonic()
+        if stamp <= self._last_stamp:
+            raise ReadInvalid(f"CAN {self.config.can_id}: a sample at {stamp} is not after the last ({self._last_stamp})")
+        self._last_stamp = stamp
+        self._guard(reply)
+        self._seq += 1
+        opb = self._opb
+        return ServoState(name=(self.key,), position=np.array([reply["q"] * opb]), velocity=np.array([reply["qd"] * opb]),
+                          effort=np.array([reply["tau"] / opb]), fault=np.array([int(reply["fault"])], dtype=np.int64),
+                          voltage=np.array([float(reply.get("voltage", math.nan))]), seq=self._seq, header=Header(stamp=stamp))
+
+    def write(self, command: ServoCommand, defines: Mapping[str, float] | None = None) -> None:
+        """stop = limp (set_stop), brake = set_brake, else one position command through Board.position (its byte-identical frame)."""
+        self._open_or_raise()
+        if defines:
+            raise BackendUnavailable("RealConfig does not set encoder zeros (defines): homing owns that, through its own tools")
+        mode = servo_mode(command)
+        opb = self._opb
+        if mode == "stop":
+            self._run(self.board.stop())
+            return
+        if mode == "brake":
+            self._run(self.board.controller.set_brake())
+            return
+        cap = capped(command, self.config.cap_nm)
+        q = float(command.position[0])
+        if abs(q - self.home_rad) > self.config.travel_rad:
+            # WHY refused before it is sent: the stock travel guard reads replies; a target outside the window is not sent at all
+            raise self.stack.board.GuardAbort(f"CAN {self.config.can_id}: target {q:+.4f} rad is {abs(q - self.home_rad):.4f} rad from "
+                                              f"where it opened, past travel_rad {self.config.travel_rad:.4f}")
+        reply = self._run(self.board.position(
+            q / opb, optional(command.velocity) / opb, cap * opb,
+            kp_scale=optional(command.stiffness, default=self._kp_out) / self._kp_out,
+            kd_scale=optional(command.damping, default=self._kd_out) / self._kd_out,
+            feedforward_nm=optional(command.feedforward_effort) * opb, ilimit_scale=float(self.config.integral_scale)))
+        self._guard(self._check(reply, "position"))
+
+    # ------------------------------------------------------------------ close
+
+    def close(self) -> None:
+        """Hold where it is, then release everything this backend opened. Idempotent; needs no current event loop."""
+        if self._closed:
+            return
+        try:
+            if self.board is not None and self._loop is not None and not self._loop.is_closed():
+                self._loop.run_until_complete(self.stack.board.hold_here(self.board, self.config.cap_nm / self._opb))
+        finally:
+            self._release()
+
+    def _release(self) -> None:
+        self._closed = True
+        loop, transport, board = self._loop, self._transport, self.board
+        self._transport = self.board = None
+        try:
+            if board is not None:
+                board.close()
+            if transport is not None:
+                close = getattr(transport, "close", None)
+                if callable(close):
+                    close()
+        finally:
+            try:
+                if loop is not None and not loop.is_closed():
+                    tasks = asyncio.all_tasks(loop)
+                    for task in tasks:  # the transport's reader task: cancel it so the loop closes clean
+                        task.cancel()
+
+                    async def drain():  # WHY inside a coroutine: gather() with no current loop raises on Python 3.14
+                        await asyncio.gather(*tasks, return_exceptions=True)
+
+                    loop.run_until_complete(drain())
+                    loop.close()
+            finally:
+                if self._took_lock:
+                    self._took_lock = False
+                    self.stack.board.release_bus_lock(self._lock_path)
+
+
+def _same_device(a: str, b: str) -> bool:
+    import os  # noqa: PLC0415
+
+    return a == b or os.path.realpath(a) == os.path.realpath(b)
+
+
+__all__ = ["RackBoardBackend", "ReadInvalid", "RealConfig", "rack_stack"]
