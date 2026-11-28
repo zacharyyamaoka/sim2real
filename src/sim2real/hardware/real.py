@@ -13,7 +13,7 @@ every step its own, in its order, and nothing else:
    (`station_identity`), and a record that names no board uuid is refused (it cannot say WHICH board answers);
 1. ``board.refuse_port`` (a device-free lane never opens a bus), the record's adapter for the CAN id (rackmap.port_of), which must be
    the device the RobotConfig names for the joint's bus (a config that disagrees with the record is refused);
-2. ``board.hold_bus_lock`` (the rack bus lock; on a tree with the real-open guard, ``open_real_fdcanusb`` then also requires this
+2. ``board.hold_bus_lock`` on the station adapter's own lock (``bus_lock_for``: always a Path; on a tree with the real-open guard, ``open_real_fdcanusb`` then also requires this
    process to hold that lock or run inside a rackq lease, and no other process on the port);
 3. ``configcheck.check_boards([can_id], frame_reference=True)``: the board's live config against the deployment record, and its frame
    against its last known frame (the admission; it records the frame pass), then ``board.require_frame_pass``;
@@ -67,7 +67,7 @@ class RealConfig:
     overspeed_rad_s: float = 2.0
     integral_scale: float = 0.0
     period_s: float = 0.01
-    lock_path: str | None = None  # None = the tree's BUS_LOCK
+    lock_path: str | Path | None = None  # None = the station's adapter lock (board.rack_bus_lock) where the tree has one, else its BUS_LOCK
 
     def build(self, rd: Any, config: Any, parameters: Any = None, *, stack: Any = None) -> RackBoardBackend:
         if parameters is not None:
@@ -128,7 +128,7 @@ class RackBoardBackend:
         self._took_lock = False
         self._closed = False
         b, can_id = stack.board, int(config.can_id)
-        self._lock_path = config.lock_path if config.lock_path is not None else b.BUS_LOCK
+        self._lock_path: Path | None = None  # set once the record names the adapter (below); _release() reads it
         # 0. the record first: an unknown or retired id is refused before anything is opened (nothing to clean up)
         stations = stack.stations()
         if can_id not in stations:
@@ -138,6 +138,7 @@ class RackBoardBackend:
         if not self.identity.get("board_uuid") or not self.identity.get("adapter_serial"):
             raise b.Refused(f"REFUSED: the station record {stack.record_path} names no board uuid / adapter for CAN {can_id}: it cannot say "
                             "which board would answer; nothing was opened")
+        self._lock_path = bus_lock_for(config.lock_path, b, self.identity["adapter_serial"])
         try:
             refuse = getattr(b, "refuse_port", None)
             port = stack.rackmap.port_of(can_id)
@@ -294,6 +295,24 @@ class RackBoardBackend:
                 if self._took_lock:
                     self._took_lock = False
                     self.stack.board.release_bus_lock(self._lock_path)
+
+
+def bus_lock_for(lock_path: str | Path | None, board: Any, adapter_serial: str) -> Path:
+    """The bus lock this backend takes, ALWAYS a Path: the rack's board functions call ``.parent`` / ``.with_name`` on it.
+
+    WHY a Path at this boundary (2026-11-28, attempt 1 on the real CAN 11): RealConfig(lock_path=<str>) reached board.hold_bus_lock
+    as a str and crashed (``'str' object has no attribute 'parent'``) before the bus was opened.
+    WHY the adapter's own lock by default (same day): the full arm's arm-hold holds the shared bus.lock for as long as it is powered,
+    so a rack session that took it would wait on, or block, a different adapter's rig. A tree with per-adapter locks
+    (``board.rack_bus_lock``, bam_ws fb236bb5f) names the record's adapter's lock (bus.272813EF.lock for CAN 11); a tree without one
+    keeps its BUS_LOCK (which honours BAM_RACK_BUS_LOCK)."""
+
+    if lock_path is not None:
+        return Path(lock_path)
+    per_adapter = getattr(board, "rack_bus_lock", None)
+    if callable(per_adapter):
+        return Path(per_adapter(adapter_serial))
+    return Path(board.BUS_LOCK)
 
 
 def _same_device(a: str, b: str) -> bool:

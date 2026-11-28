@@ -255,7 +255,7 @@ class GuardAbort(RuntimeError):
 class FakeRack:
     """The slice of bam_rack_twin.hardware a RackBoardBackend uses, recording every call; nothing opens a device."""
 
-    BUS_LOCK = "/nonexistent/bus.lock"
+    BUS_LOCK = Path("/nonexistent/bus.lock")  # a Path, as bam_rack_twin's: a str default once hid RealConfig's str lock_path
     REPLY_TIMEOUT_S = 0.5
 
     def __init__(self, *, fail_at: str | None = None, replies=None, uuid: str | None = "e68d08fb-bc19-4e80-9d59-26e1c9624cde"):
@@ -275,12 +275,14 @@ class FakeRack:
         self.fail_at = fail_at
         self.replies = list(replies or [])
         self._lock_handles: dict[str, object] = {}
+        self.lock_args: list[tuple[str, object]] = []
         self.transports: list[FakeTransport] = []
         self.Refused, self.GuardAbort = Refused, GuardAbort
         stack = self
 
         class Board:
             def __init__(self, can_id, *, port, controller, lock_path, port_holders, voltage_window):
+                stack._lock_arg("Board", lock_path)
                 stack._step("Board")
                 self.can_id, self.controller = can_id, controller
 
@@ -313,11 +315,19 @@ class FakeRack:
     def refuse_port(self, port):
         self._step("refuse_port")
 
+    def _lock_arg(self, who, path):
+        """The real board's lock functions call ``path.parent`` / ``path.with_name``: a str crashed attempt 1 (2026-11-28)."""
+        if not isinstance(path, Path):
+            raise AttributeError(f"{who}: lock_path {path!r} is a {type(path).__name__}, not a Path ('str' object has no attribute 'parent')")
+        self.lock_args.append((who, path))
+
     def hold_bus_lock(self, path):
+        self._lock_arg("hold_bus_lock", path)
         self._step("hold_bus_lock")
         self._lock_handles[str(path)] = object()
 
     def release_bus_lock(self, path):
+        self._lock_arg("release_bus_lock", path)
         self.calls.append("release_bus_lock")
         self._lock_handles.pop(str(path), None)
 
@@ -354,6 +364,7 @@ class FakeRack:
 
     # configcheck / session / rackmap
     def check_boards(self, can_ids, *, port, lock_path, frame_reference):
+        self._lock_arg("check_boards", lock_path)
         self._step("check_boards")
 
     def open_session_transport(self, port):
@@ -596,3 +607,27 @@ def test_calibrate_on_real_through_a_hardware_interface_fits(tmp_path):
     hw.close()
     print(fitted.summary(), flush=True)
     assert fitted.values_ and fitted.submission_ is not None
+
+
+def test_real_backend_takes_a_str_lock_path_as_a_path_at_the_boundary():
+    """Attempt 1 on the real CAN 11 (2026-11-28) crashed in board.hold_bus_lock: RealConfig(lock_path=<str>) reached it as a str. The
+    boundary (RackBoardBackend) turns it into a Path once, and every lock function gets that Path."""
+    rack = FakeRack()
+    backend = _open(rack, lock_path="/home/bam/.cache/rack-commissioning/bus.272813EF.lock")
+    backend.close()
+    want = Path("/home/bam/.cache/rack-commissioning/bus.272813EF.lock")
+    assert [who for who, _ in rack.lock_args] == ["hold_bus_lock", "check_boards", "Board", "release_bus_lock"]
+    assert all(path == want and isinstance(path, Path) for _, path in rack.lock_args)
+
+
+def test_real_backend_defaults_to_the_adapters_own_lock_when_the_tree_has_one():
+    """lock_path None on a tree with per-adapter locks (board.rack_bus_lock, bam_ws fb236bb5f): the lock of the adapter the station record
+    names (bus.272813EF.lock for CAN 11), never the shared bus.lock the full arm's arm-hold holds while powered. A tree without
+    rack_bus_lock keeps its BUS_LOCK."""
+    rack = FakeRack()
+    rack.rack_bus_lock = lambda serial: Path(f"/locks/bus.{serial}.lock")
+    _open(rack).close()
+    assert {path for _, path in rack.lock_args} == {Path("/locks/bus.272813EF.lock")}
+    plain = FakeRack()
+    _open(plain).close()
+    assert {path for _, path in plain.lock_args} == {Path("/nonexistent/bus.lock")}
