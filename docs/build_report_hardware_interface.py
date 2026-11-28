@@ -130,7 +130,7 @@ def trace_svg(live: dict) -> str:
     t_max = float(max(s[1][-1] for s in series))
     q_all = np.concatenate([s[2] for s in series])
     lo, hi = float(np.degrees(q_all.min())), float(np.degrees(q_all.max()))
-    W, H, L, B = 700, 260, 50, 30
+    W, H, L, B = 700, 260, 66, 30
 
     def xy(t, q):
         return L + (W - L - 10) * t / t_max, 10 + (H - B - 10) * (1 - (math.degrees(q) - lo) / (hi - lo or 1))
@@ -138,14 +138,14 @@ def trace_svg(live: dict) -> str:
     p = [f"<svg viewBox='0 0 {W} {H + 30}' role='img' aria-label='one tape on two backends'>"]
     for frac in (0, 0.5, 1):
         y = 10 + (H - B - 10) * (1 - frac)
-        p.append(f"<line class='grid' x1='{L}' x2='{W - 10}' y1='{y}' y2='{y}'/><text class='ax' x='{L - 6}' y='{y + 4}' text-anchor='end'>{lo + frac * (hi - lo):.1f}°</text>")
-    p.append(f"<text class='ax' x='{W - 10}' y='{H - 8}' text-anchor='end'>{t_max:.1f} s</text><text class='ax' x='{L}' y='{H - 8}'>0 s</text>")
+        p.append(f"<line class='grid' x1='{L}' x2='{W - 10}' y1='{y}' y2='{y}'/><text class='ax' x='{L - 6}' y='{y + 4}' style='text-anchor:end'>{lo + frac * (hi - lo):.1f}°</text>")
+    p.append(f"<text class='ax' x='{W - 10}' y='{H - 8}' style='text-anchor:end'>{t_max:.1f} s</text><text class='ax' style='text-anchor:start' x='{L}' y='{H - 8}'>0 s</text>")
     for i, (label, t, q, color) in enumerate(series):
         step = max(1, len(t) // 600)
         pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in (xy(float(a), float(b)) for a, b in zip(t[::step], q[::step])))
         dash = " stroke-dasharray='4 3'" if i == 0 else ""
         p.append(f"<polyline fill='none' stroke='{color}' stroke-width='1.6'{dash} points='{pts}'/>")
-        p.append(f"<rect x='{L + 10 + i * 220}' y='{H + 8}' width='14' height='4' fill='{color}'/><text class='ax' x='{L + 30 + i * 220}' y='{H + 14}'>{e(label)}</text>")
+        p.append(f"<rect x='{L + 10 + i * 220}' y='{H + 8}' width='14' height='4' fill='{color}'/><text class='ax' style='text-anchor:start' x='{L + 30 + i * 220}' y='{H + 14}'>{e(label)}</text>")
     p.append("</svg>")
     return "".join(p)
 
@@ -188,7 +188,7 @@ svg{width:100%;height:auto}svg .node rect{fill:var(--card);stroke:var(--line)}sv
 svg .seam rect{fill:var(--seam);stroke:var(--a);stroke-width:2}svg .proto rect{fill:var(--card);stroke:var(--a);stroke-dasharray:4 3}
 svg text{fill:var(--fg);text-anchor:middle}svg .t{font-size:13px;font-weight:600}svg .s{font-size:10.5px;fill:var(--muted)}
 svg .note{font-size:12px;fill:var(--muted)}svg .edge{stroke:var(--muted);stroke-width:1.2}svg .headfill{fill:var(--muted)}
-svg .grid{stroke:var(--line)}svg .ax{font-size:11px;fill:var(--muted);text-anchor:start}
+svg .grid{stroke:var(--line)}svg .ax{font-size:11px;fill:var(--muted)}
 table{border-collapse:collapse;width:100%;font-size:13.5px}td,th{border-bottom:1px solid var(--line);padding:5px 8px;text-align:left}
 td.n{font-variant-numeric:tabular-nums;text-align:right}.ok{color:var(--ok)}.bad{color:var(--bad)}code,pre{font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
 pre{background:var(--bg);border:1px solid var(--line);padding:10px;border-radius:6px;overflow-x:auto;white-space:pre}
@@ -250,6 +250,8 @@ gear gap, so it hangs further from the target: a different robot, the same code.
 <li><code>calibrate(on="real", hardware=RealConfig(), out=...)</code> is a dry run: the submission and <code>dry_run.json</code> are written, <code>RunsPending</code> is raised, the config's <code>build</code> is never called (test: a config whose build raises).</li>
 <li><code>RealConfig</code> wraps the rack's own guarded stack in the session runner's order: <code>refuse_port</code> → <code>hold_bus_lock</code> → <code>configcheck.check_boards(frame_reference=True)</code> → <code>require_frame_pass</code> → <code>open_session_transport</code> (the guarded, non-blocking open; the rackq lease on a tree that has it) → <code>Board</code> → <code>preflight</code>. Never a raw moteus open.</li>
 <li>Held on a fake stack: every reply validated (empty, partial, non-finite, another board's, out of order → <code>ReadInvalid</code>); a constructor failing at any of 7 stages releases lock, transport, reader task and loop, and a new instance opens at once; <code>close()</code> holds, is idempotent and needs no current event loop; ServoCommand.mode honoured (stop → set_stop, brake → set_brake, NaN position or max_effort 0 → stop, cap = min(cap, max_effort)); a target past <code>travel_rad</code> is never sent.</li>
+<li><b>Retired and unknown ids</b> (CAN 4 and 21 were removed; their boards are the five-bar's J2 and C1): the stock <code>configcheck.refuse_retired</code> and an unknown-id refusal run first, before the lock, the port or a transport; a record that names no board uuid is refused too.</li>
+<li><b>Station evidence</b>: every run's meta, the session and the dry run carry <code>station</code> = <code>{{can_id, station, adapter_serial, board_uuid, deployment, frame, retired, record}}</code> from the stock station record (<code>controller_uuid_full</code>), never the CAN id alone. Note: origin/main's record still lists CAN 11 retired on 0607623A (the 11-15 rack-back record is on branch claude/1dof-rack-sim-to-real-435fc0), so RealConfig refuses CAN 11 there today, by the stock rule.</li>
 <li><code>real.HardwareTransport</code> played the whole 80-run submission through ONE connected (kinematic) HardwareInterface and <code>ingest()</code> read every planned run back.</li>
 </ul></div>
 
