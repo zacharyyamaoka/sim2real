@@ -233,11 +233,21 @@ class RealWorld:
         rows = plan.train + plan.held_out
         runs = synthetic_runs(self.description, plan, rows)
         replays = replay(runs, {"truth": self.twin()}, workers=self.workers, world=self.hardware)
+        return self.observed(plan, {name: rp for (_, name), rp in replays.items()}, runs)
+
+    def observed(self, plan: Plan, replays: dict, runs: dict | None = None) -> Measured:
+        """The hidden-truth world's sensors over what the robot did ({run: Replay}: replay()'s, or the runs RobotTwin.calibrate played
+        through the JointCommandController, sim2real.hardware.tape.replay_of):
+        the encoder, speed, torque and link-camera noise, each run's draw seeded by its name, so the order runs were played in moves
+        nothing. `runs` the synthetic tapes (rebuilt from the plan when not given)."""
+        rows = plan.train + plan.held_out
+        if runs is None:
+            runs = synthetic_runs(self.description, plan, rows)
         by_id = {t["id"]: t for t in plan.document["trajectories"]}
         train, held, repeat = {}, {}, {}
         for run in rows:
             name = run["run"]
-            rp = replays[("truth", name)]
+            rp = replays[name]
             rng = noise_rng(self.seed, "commissioning", name)
             data = measured_run(name, run["family"], by_id[run["trajectory"]]["runner_kind"] or "", runs[name], rp, self.noise, rng)
             (train if run["split"] == "train" else held)[name] = data

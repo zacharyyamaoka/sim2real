@@ -87,6 +87,22 @@ def _sysid():
     return sysid_describe, oracle, result, hidden
 
 
+def _robot_skills():
+    """robot_skills: the installed package, else its checkout's src (sim2real.paths.ROBOT_SKILLS), as the other
+    sibling repos load. WHY lazy and only from the calibrate delegate (2026-11-28, migration step 1): skills sit above sim2real, so this
+    one upward call is the transitional bridge. robot_skills reaches sim2real only inside calibration_sequence(), at call time, so
+    neither package imports the other when it loads and no import cycle forms (tests/test_calibration_sequence.py)."""
+    try:
+        import robot_skills  # noqa: PLC0415
+    except ModuleNotFoundError:
+        from .paths import ROBOT_SKILLS  # noqa: PLC0415
+
+        if str(ROBOT_SKILLS / "src") not in sys.path:
+            sys.path.append(str(ROBOT_SKILLS / "src"))
+        import robot_skills  # noqa: PLC0415
+    return robot_skills
+
+
 # --- the description: typed instances with parameter values ------------------------------------------------------------------------
 
 
@@ -572,7 +588,6 @@ class SimRunner:
             noise = dict(data.noise) if data.noise else {"sources": {"all": "recorded runs whose noise their data does not state"}}
             level = noise.get("level")
             noise_level = f"{level:g}x" if isinstance(level, (int, float)) else "recorded"
-            played = _played_from_data(data)
         else:
             real = module.RealWorld(d, workers=self.workers)
             unknown = sorted(set(moved) - set(real.truth))
@@ -585,34 +600,84 @@ class SimRunner:
             noise = {**real.noise, "level": scale, "seed": real.seed,
                      "sources": {name: f"sysid/examples/{self.description.id}/world.json noise block x{scale:g} (sysid.hidden.load)" for name in real.noise}}
             noise_level = f"{scale:g}x"
-            measured = real.measure(plan)
-            played = _played_from(measured)
-        measure_s = round(time.monotonic() - started, 1)
-        if on_collect is not None:
-            on_collect({"collected": "recorded" if data is not None else "measured", "seconds": time.monotonic() - started,
-                        "runs": {"train": len(measured.train), "held_out": len(measured.held_out),
-                                 "repeat": len(getattr(measured, "repeat", None) or {})}})
-        shipped = self.schedule()
-        if routines is None:
-            if shipped is None:
-                raise NotImplementedError(f"{self.description.id} ships no routines (sysid/examples/{self.description.id}/routines.py): "
-                                          "nothing here runs the catalog's routines plan() would show")
-            names = {f"{i.id}.{n}": n for i in self.description.instances for n in i.parameters}
-            routines = order(shipped.routines(), names)
-        # the values each routine sees: the description's priors, then what each routine before it found
-        values = {k: float(v) for k, v in self.description.values().items() if v is not None}
-        # WHY workers passed (2026-11-17): without it the pendulum's identify() polishes friction on its default 8-worker pool, which
-        # opened 8 processes beside the powered arm at host load 35; the runner's workers caps every pool it opens (tests/test_workers_cap.py)
-        handle = PipelineHandle(module, d, self.workers, rung)
-        settings, proposals = {}, {}
-        fit, steps, handed = _play_routines(routines, played, values, handle, servo=servo.id, on_step=on_step,
-                                            collected="recorded" if data is not None else "measured", settings=settings,
-                                            proposals=proposals)
-        ruler = json.loads(hidden.path(self.description.id).read_text(encoding="utf-8"))["truth"]  # world.json as committed: the ruler
-        recovered = {f"{servo.id}.{name}": {"value": value, "ci95": fit.ci95[rung].get(name), "rung": f"fitted with {rung}",
-                                              "method": handed.get(name, fit.methods[rung])} for name, value in fit.values[rung].items()}
-        rows = result.parameter_rows(self.description.id, d, ruler, recovered)
-        _mark_unplanned_rows(rows, routines, shipped)
+        found: dict = {}
+
+        def fit_measured(measured):
+            """What the runs say, fitted: on_collect told, the routines ordered and played over them (the sealed fit)."""
+            nonlocal routines
+            played = _played_from_data(data) if data is not None else _played_from(measured)
+            found["measure_s"] = round(time.monotonic() - started, 1)
+            if on_collect is not None:
+                on_collect({"collected": "recorded" if data is not None else "measured", "seconds": time.monotonic() - started,
+                            "runs": {"train": len(measured.train), "held_out": len(measured.held_out),
+                                     "repeat": len(getattr(measured, "repeat", None) or {})}})
+            shipped = self.schedule()
+            if routines is None:
+                if shipped is None:
+                    raise NotImplementedError(f"{self.description.id} ships no routines (sysid/examples/{self.description.id}/routines.py): "
+                                              "nothing here runs the catalog's routines plan() would show")
+                names = {f"{i.id}.{n}": n for i in self.description.instances for n in i.parameters}
+                routines = order(shipped.routines(), names)
+            # the values each routine sees: the description's priors, then what each routine before it found
+            values = {k: float(v) for k, v in self.description.values().items() if v is not None}
+            # WHY workers passed (2026-11-17): without it the pendulum's identify() polishes friction on its default 8-worker pool, which
+            # opened 8 processes beside the powered arm at host load 35; the runner's workers caps every pool it opens (tests/test_workers_cap.py)
+            handle = PipelineHandle(module, d, self.workers, rung)
+            settings, proposals = {}, {}
+            fit, steps, handed = _play_routines(routines, played, values, handle, servo=servo.id, on_step=on_step,
+                                                collected="recorded" if data is not None else "measured", settings=settings,
+                                                proposals=proposals)
+            found.update(measured=measured, shipped=shipped, steps=steps, handed=handed, settings=settings, proposals=proposals)
+            return fit
+
+        def score(fit, records=None):
+            """The fitted values against world.json as committed (the ruler): the parameter rows and their verdict."""
+            ruler = json.loads(hidden.path(self.description.id).read_text(encoding="utf-8"))["truth"]
+            recovered = {f"{servo.id}.{name}": {"value": value, "ci95": fit.ci95[rung].get(name), "rung": f"fitted with {rung}",
+                                                  "method": found["handed"].get(name, fit.methods[rung])} for name, value in fit.values[rung].items()}
+            rows = result.parameter_rows(self.description.id, d, ruler, recovered)
+            _mark_unplanned_rows(rows, routines, found["shipped"])
+            found["ruler"] = ruler
+            return {"rows": rows, "passed": any(r["pass"] is True for r in rows) and not any(r["pass"] is False for r in rows)}
+
+        if data is not None:
+            fit = fit_measured(measured)
+            rows = score(fit)["rows"]
+            measured_by = "recorded runs (calibrate(data=)): nothing played"
+        elif callable(getattr(real, "observed", None)):
+            # WHY a delegate to robot skills over the generic executor (Zach, Daily Note 2026-11-28, "## APi feedback": "why would we be
+            # calling calibrate on twin? Twin almost seems like just a static description... it holds the data... robot skills live above
+            # the hardware interface. Everything we want to have the robot do is basically a robot skill (and that's what makes it so easy to
+            # compose afterwards)"; then: "All of our skills basically will output a static description... we pass that to the controllers
+            # or directly to the hardware interface... So the calibration skill should... output a joint command sequence, which we pass
+            # the joint command controller... This is a classic tiered architecture."): the skill's sequences are played by robot_msgs'
+            # run_sequence (a JointCommandController ticked on a HardwareInterface) on the hidden-truth world, then robot_skills.identify
+            # fits the states with this runner's routines and scores them against the ruler; sim2real hands over only its math.
+            # WHY the import points up from here, and only here (migration step 1, robot_sdk reports/robot-layers-skills-2026-11-28.html):
+            # a lazy call at run time on both sides, never at import, so no cycle forms; the delegate goes when RobotTwin's verbs retire.
+            skills = _robot_skills()
+            from .calibration.sequence import tapes as tapes_of  # noqa: PLC0415
+            from .hardware.tape import replay_jobs, replay_of, run_all  # noqa: PLC0415
+
+            sequences = skills.calibration_sequence(self.description)
+            tapes = tapes_of(self.description)
+            # where the world starts each run: the very jobs replay() plays (scene, physics step, start pose, integral scale)
+            jobs, keys = replay_jobs(tapes, {"truth": real.twin()}, joint=module.JOINT, pid=module._rack()[2].output_pid(),
+                                     scene_dir=module.SCENES, world=hardware)
+            played = run_all([(jobs[keys[("truth", s.name)]][0], jobs[keys[("truth", s.name)]][1], module.JOINT, s) for s in sequences],
+                             self.workers)
+            runs = {s.name: tuple(states) for s, states in zip(sequences, played, strict=True)}
+            outcome = skills.identify(self.description, runs, fit=fit_measured, score=score,
+                                      sensors=lambda states: real.observed(plan, {n: replay_of(tapes[n].t, v) for n, v in states.items()}, tapes))
+            fit, rows = outcome.parameters, outcome.score["rows"]
+            measured_by = "robot_skills.calibration_sequence -> robot_msgs.control.run_sequence -> robot_skills.identify"
+        else:
+            # a world that predates the calibration sequence (no observed()): it measures itself, as before
+            fit = fit_measured(real.measure(plan))
+            rows = score(fit)["rows"]
+            measured_by = "RealWorld.measure"
+        measured, steps, handed, ruler = found["measured"], found["steps"], found["handed"], found["ruler"]
+        settings, proposals, measure_s = found["settings"], found["proposals"], found["measure_s"]
         values = {}
         for name, value in fit.values[rung].items():
             unit = d.nominal[f"{servo.id}.{name}"].unit if f"{servo.id}.{name}" in d.nominal else None
@@ -628,7 +693,7 @@ class SimRunner:
         state = {"d": d, "plan": plan, "measured": measured, "fit": fit, "ruler": ruler, "model": model, "rung": rung, "module": module,
                  "servo": servo, "noise": noise, "fits": fits, "noise_level": noise_level, "routines": steps, "measure_seconds": measure_s,
                  "settings": settings, "proposals": proposals,
-                 "world_backend": "MujocoConfig" if hardware is None else type(hardware).__name__}
+                 "world_backend": "MujocoConfig" if hardware is None else type(hardware).__name__, "measured_by": measured_by}
         held = {"train_runs": len(plan.train), "held_out_runs": len(plan.held_out)}
         if data is not None:
             # WHY counted from the data on a refit: grown data holds more runs than the pipeline's plan names, and the summary says what was fitted
