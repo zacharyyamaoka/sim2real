@@ -141,7 +141,12 @@ class RackBoardBackend:
         self._lock_path = bus_lock_for(config.lock_path, b, self.identity["adapter_serial"])
         try:
             refuse = getattr(b, "refuse_port", None)
-            port = stack.rackmap.port_of(can_id)
+            # WHY the record's adapter, named (2026-11-28): CAN 11 is also the five-bar's J1 on 0607623A, so on a tree whose records both
+            # name it active the CAN id alone is refused (rackmap.refuse_ambiguous); the station record states the adapter, and
+            # config_target(--adapter) refuses if that record puts the station on another one. A tree without config_target keeps port_of.
+            target = getattr(stack.rackmap, "config_target", None)
+            port = (target(can_id, self.identity["adapter_serial"], record_path=stack.record_path)[0] if callable(target)
+                    else stack.rackmap.port_of(can_id))
             if callable(refuse):
                 refuse(port)
             if device is not None and not _same_device(device, port):

@@ -631,3 +631,22 @@ def test_real_backend_defaults_to_the_adapters_own_lock_when_the_tree_has_one():
     plain = FakeRack()
     _open(plain).close()
     assert {path for _, path in plain.lock_args} == {Path("/nonexistent/bus.lock")}
+
+
+def test_real_backend_names_the_records_adapter_explicitly_when_the_tree_can():
+    """CAN 11 is also the five-bar's J1 on 0607623A, so the CAN id alone is refused (rackmap.port_of -> refuse_ambiguous) once main's record
+    has the pendulum active on 272813EF (2026-11-28). The backend names the adapter the station record states (config_target(can_id,
+    adapter, record_path=...), the --adapter path, which fails closed when that record puts the station elsewhere)."""
+    rack = FakeRack()
+    asked = []
+
+    def port_of(can_id):
+        raise Refused(f"REFUSED: CAN {can_id} is an active station in more than one record")
+
+    def config_target(can_id, adapter=None, record_path=None, records_dir=None):
+        asked.append((can_id, adapter, str(record_path)))
+        return pendulum.DEVICE, Path(record_path)
+
+    rack.port_of, rack.config_target = port_of, config_target
+    _open(rack).close()
+    assert asked == [(11, "272813EF", rack.record_path)]
