@@ -443,6 +443,13 @@ class HardwareTransport:
     def recorded(self, submission: Submission) -> dict[str, bool]:
         return RackTransport.recorded(self, submission)  # the same stamp check: a session with runs of this schedule is done
 
+    def station(self, submission: Submission) -> dict[str, Any]:
+        """The station as every run and the session name it (sim2real.hardware.real.station_identity): adapter serial, board uuid,
+        deployment and frame from the stock station record, never the CAN id alone."""
+        from .hardware.real import station_identity  # noqa: PLC0415
+
+        return station_identity(submission.can_id)
+
     def connect(self):
         """The HardwareInterface this plays through: `hardware` itself when it is one, else built from it (a BackendConfig) for the
         CAN 11 deployment of record (sim2real.hardware.pendulum.ROBOT_CONFIG) unless `config` names another."""
@@ -459,7 +466,15 @@ class HardwareTransport:
         missing = [key for key, done in recorded.items() if not done]
         if missing and not self.execute:
             what = "a connected HardwareInterface" if not hasattr(self.hardware, "build") else type(self.hardware).__name__
-            checks = {"backend": what, "sessions": missing, "runs": len(submission.runs), "written_utc": _now(), "refusals": []}
+            station = self.station(submission)
+            refusals = []
+            if not station.get("known"):
+                refusals.append(f"CAN {submission.can_id} is not in the station record {station.get('record')}")
+            elif station.get("retired"):
+                refusals.append(f"CAN {submission.can_id} is a retired station in {station['record']} ({station['retired'].get('reason', '')}): "
+                                "a RealConfig refuses it before anything opens")
+            checks = {"backend": what, "station": station, "sessions": missing, "runs": len(submission.runs), "written_utc": _now(),
+                      "refusals": refusals}
             (submission.folder / "dry_run.json").write_text(json.dumps(checks, indent=1, default=str) + "\n", encoding="utf-8")
             raise RunsPending(submission, [f"twin.calibrate(on='real', hardware={what}, out={str(self.out)!r}, execute=True)"], checks)
         if missing:
@@ -511,6 +526,7 @@ class HardwareTransport:
         (out / "runs" / LINK_CAMERA_DIR).mkdir(parents=True, exist_ok=True)
         started, names = time.time(), []
         joint = hw.joint_names[0]
+        identity = getattr(hw.backend, "identity", None) or self.station(submission)
         for index, step in enumerate(plan["steps"]):
             if step.get("kind") == "pause":
                 if not hw.simulated:
@@ -521,7 +537,7 @@ class HardwareTransport:
             synthetic = module.synthetic_runs(d, plan_view, [run])[run["run"]]
             name = f"s{index + 1:02d}_can{submission.can_id}_{step['kind']}"
             meta = {**TwinTransport._meta(step, stamp, synthetic, opb, index), "transport": "sim2real.real.HardwareTransport",
-                    "reason": f"complete (HardwareInterface {hw.backend_name})"}
+                    "reason": f"complete (HardwareInterface {hw.backend_name})", "station": identity, "simulated": hw.simulated}
             self._approach(hw, float(synthetic.q_target[0]), joint)
             wall0 = time.time()
             rp = play(hw, synthetic, pid=station.output_pid(), pace=not hw.simulated)
@@ -544,6 +560,7 @@ class HardwareTransport:
             names.append(name)
         (out / "session.json").write_text(json.dumps({
             "transport": "sim2real.real.HardwareTransport", "backend": hw.backend_name, "robot": hw.name, "simulated": hw.simulated,
+            "station": identity,
             "plan": entry["plan"], "plan_sha256": _sha256(submission.folder / entry["plan"]), "started_utc": _utc(started),
             "ended_utc": _now(), "runs": names}, indent=1) + "\n")
 

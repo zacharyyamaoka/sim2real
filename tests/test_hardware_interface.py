@@ -258,8 +258,20 @@ class FakeRack:
     BUS_LOCK = "/nonexistent/bus.lock"
     REPLY_TIMEOUT_S = 0.5
 
-    def __init__(self, *, fail_at: str | None = None, replies=None):
+    def __init__(self, *, fail_at: str | None = None, replies=None, uuid: str | None = "e68d08fb-bc19-4e80-9d59-26e1c9624cde"):
+        import json
+        import tempfile
+
         self.calls: list[str] = []
+        record = {"schema": "bam-deployment/1", "id": "one-dof-test-rack", "components": [
+            {"id": "can11", "type": "moteus_servo", "can_id": 11, "adapter_serial": "272813EF",
+             "frame": {"board_frame": "output", "output_per_board": 1.0}, **({"controller_uuid_full": uuid} if uuid else {})},
+            {"id": "can4", "type": "moteus_servo", "can_id": 4, "adapter_serial": "0607623A", "controller_uuid": "192551cb",
+             "retired": {"since_utc": "2026-11-10T18:00:22Z", "reason": "its board is the five-bar's J2"}}]}
+        handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        json.dump(record, handle)
+        handle.close()
+        self.record_path = handle.name
         self.fail_at = fail_at
         self.replies = list(replies or [])
         self._lock_handles: dict[str, object] = {}
@@ -357,11 +369,22 @@ class FakeRack:
     def voltage_window_of(self, can_id):
         return (30.0, 45.0)
 
-    def station(self, can_id):
-        return SimpleNamespace(output_per_board=1.0, output_pid=lambda: SimpleNamespace(kp=200.0, kd=4.0))
+    def stations(self):
+        def station(retired=None):
+            return SimpleNamespace(output_per_board=1.0, retired=retired, output_pid=lambda: SimpleNamespace(kp=200.0, kd=4.0))
+
+        return {11: station(), 4: station({"since_utc": "2026-11-10T18:00:22Z", "reason": "its board is the five-bar's J2"})}
+
+    def refuse_retired(self, can_ids, stations, record_path):
+        """configcheck.refuse_retired's rule: a retired station refuses before the bus is read."""
+        self.calls.append("refuse_retired")
+        retired = [c for c in can_ids if stations[c].retired]
+        if retired:
+            raise Refused(f"REFUSED: CAN {retired} is a retired station in {record_path}")
 
     def stack(self):
-        return SimpleNamespace(board=self, configcheck=self, session=self, rackmap=self, station=self.station)
+        return SimpleNamespace(board=self, configcheck=self, session=self, rackmap=self, stations=self.stations,
+                               record_path=self.record_path)
 
 
 class FakeTransport:
@@ -382,14 +405,39 @@ def _open(rack, **config):
 def test_real_backend_opens_through_the_stock_guard_in_its_order():
     rack = FakeRack()
     backend = _open(rack)
-    assert rack.calls == ["refuse_port", "hold_bus_lock", "check_boards", "require_frame_pass", "open_transport", "transport_open",
+    assert rack.calls == ["refuse_retired", "refuse_port", "hold_bus_lock", "check_boards", "require_frame_pass", "open_transport", "transport_open",
                           "controller", "Board", "preflight"]
     assert not backend.simulated and backend.home_rad == pytest.approx(0.1)
+    # named by adapter serial, board uuid, deployment and frame (never the CAN id alone)
+    assert {k: backend.identity[k] for k in ("adapter_serial", "board_uuid", "deployment", "station")} == {
+        "adapter_serial": "272813EF", "board_uuid": "e68d08fb-bc19-4e80-9d59-26e1c9624cde", "deployment": "one-dof-test-rack", "station": "can11"}
+    assert backend.identity["frame"] == {"board_frame": "output", "output_per_board": 1.0}
     hw = HardwareInterface(pendulum.ROBOT_CONFIG.joints, backend=backend)
     assert hw.read().truth is None  # real: never a truth
     hw.close()
     assert rack.calls[-3:] == ["hold_here", "board.close", "release_bus_lock"]  # a rack tool ends holding, never limp
     assert rack.transports[0].closed and rack.transports[0].reader.cancelled()
+
+
+@pytest.mark.parametrize("can_id, match", [(4, "retired station"), (99, "not in the station record")])
+def test_a_retired_or_unknown_id_is_refused_before_anything_opens(can_id, match):
+    """CAN 4 and 21 were removed from the rack (their boards are the five-bar's J2 and C1): the stock retired-station refusal still
+    refuses through the HardwareInterface wrapper, before the lock, the port or a transport."""
+    from robot_msgs.control import JointTable, Servo
+    from robot_msgs.robot import RobotConfig
+
+    rack = FakeRack()
+    config = RobotConfig.for_hardware("x", JointTable(bus=pendulum.BUS, joints={"j": Servo(can_id=can_id)}), {pendulum.BUS: pendulum.DEVICE})
+    with pytest.raises(Refused, match=match):
+        RealConfig(can_id=can_id).build(None, config, stack=rack.stack())
+    assert not {"hold_bus_lock", "open_transport", "refuse_port", "check_boards"} & set(rack.calls) and rack.transports == []
+
+
+def test_a_record_that_names_no_board_uuid_is_refused():
+    rack = FakeRack(uuid=None)
+    with pytest.raises(Refused, match="no board uuid"):
+        _open(rack)
+    assert "hold_bus_lock" not in rack.calls
 
 
 def test_real_backend_refuses_a_config_that_disagrees_with_the_record():
@@ -525,8 +573,15 @@ def test_a_hardware_transport_plays_a_whole_submission_through_one_interface_and
         assert transport.connected is hw
     got = real.ingest(recording, submission, station=module._rack()[2], module=module)
     assert got.received == len(submission.runs) == len(planned) and not got.missing
-    session = (recording.folders[0] / "session.json").read_text()
-    assert '"backend": "KinematicConfig"' in session and '"simulated": true' in session
+    import json
+
+    session = json.loads((recording.folders[0] / "session.json").read_text())
+    assert session["backend"] == "KinematicConfig" and session["simulated"] is True
+    # every run and the session name the station by adapter, board uuid, deployment and frame, from the stock record
+    identity = session["station"]
+    assert set(identity) >= {"adapter_serial", "board_uuid", "deployment", "frame", "can_id"} and identity["deployment"] == "one-dof-test-rack"
+    run_meta = json.loads(next((recording.folders[0] / "runs").glob("*.json")).read_text())
+    assert run_meta["station"] == identity
 
 
 @pytest.mark.skipif(not SLOW, reason="the real path's whole calibrate on a MuJoCo robot stand-in (~15 min): SIM2REAL_SLOW=1")

@@ -7,6 +7,10 @@ real backend (like_keras examples/hw_backends, before its fix) took only the ada
 the rack's stock guard. This one opens the board exactly the way the rack's session runner does (bam_rack_twin.hardware.session.run),
 every step its own, in its order, and nothing else:
 
+0. the station record (bam_rack_twin.stations, the record the rack's tools read): an id the record does not hold is refused, and a
+   retired station (``configcheck.refuse_retired``: CAN 4 and 21 were removed; an id may name another board now) is refused, before
+   anything is opened; the board is named by the record's adapter serial, board uuid (controller_uuid_full), deployment and frame
+   (`station_identity`), and a record that names no board uuid is refused (it cannot say WHICH board answers);
 1. ``board.refuse_port`` (a device-free lane never opens a bus), the record's adapter for the CAN id (rackmap.port_of), which must be
    the device the RobotConfig names for the joint's bus (a config that disagrees with the record is refused);
 2. ``board.hold_bus_lock`` (the rack bus lock; on a tree with the real-open guard, ``open_real_fdcanusb`` then also requires this
@@ -35,6 +39,7 @@ import math
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -78,14 +83,37 @@ class RealConfig:
 
 
 def rack_stack() -> SimpleNamespace:
-    """The rack's own modules (bam_rack_twin.hardware: board, configcheck, session, rackmap; the station record for the board gains)."""
+    """The rack's own modules (bam_rack_twin.hardware: board, configcheck, session, rackmap) and its station record (stations: the
+    record every rack tool reads, BAM_RACK_TWIN_RECORD honoured)."""
     from bam_rack_twin import stations  # noqa: PLC0415
     from bam_rack_twin.hardware import board, configcheck, rackmap, session  # noqa: PLC0415
 
-    def station(can_id: int):
-        return next(s for s in stations.load_stations(stations.DEFAULT_RECORD_PATH) if s.can_id == can_id)
+    record = Path(stations.DEFAULT_RECORD_PATH)
 
-    return SimpleNamespace(board=board, configcheck=configcheck, session=session, rackmap=rackmap, station=station)
+    def all_stations() -> dict[int, Any]:
+        return {s.can_id: s for s in stations.load_stations(record)}
+
+    return SimpleNamespace(board=board, configcheck=configcheck, session=session, rackmap=rackmap, stations=all_stations,
+                           record_path=record, station=lambda can_id: all_stations()[can_id])
+
+
+def station_identity(can_id: int, *, stack: Any = None) -> dict[str, Any]:
+    """How every run and evidence record names the station: adapter serial, board uuid, deployment and frame (never the CAN id alone).
+
+    WHY (Robot Activity, 2026-11-28): a CAN id is reused (CAN 11 on 0607623A has named the five-bar's J1 since 2026-11-10), so an id
+    alone does not say which board answered. The values are the stock station record's (bam_rack_twin's deployment.json, which keys
+    boards by uuid: ``controller_uuid_full``, else ``controller_uuid``); a field the record does not state is None, never guessed."""
+    import json  # noqa: PLC0415
+
+    stack = stack or rack_stack()
+    record = Path(stack.record_path)
+    document = json.loads(record.read_text(encoding="utf-8"))
+    component = next((c for c in document.get("components", []) if c.get("type") == "moteus_servo" and c.get("can_id") == int(can_id)), None)
+    if component is None:
+        return {"can_id": int(can_id), "known": False, "deployment": document.get("id"), "record": str(record)}
+    return {"can_id": int(can_id), "known": True, "station": component.get("id"), "adapter_serial": component.get("adapter_serial"),
+            "board_uuid": component.get("controller_uuid_full") or component.get("controller_uuid"), "deployment": document.get("id"),
+            "frame": component.get("frame"), "retired": component.get("retired"), "record": str(record)}
 
 
 class RackBoardBackend:
@@ -101,6 +129,15 @@ class RackBoardBackend:
         self._closed = False
         b, can_id = stack.board, int(config.can_id)
         self._lock_path = config.lock_path if config.lock_path is not None else b.BUS_LOCK
+        # 0. the record first: an unknown or retired id is refused before anything is opened (nothing to clean up)
+        stations = stack.stations()
+        if can_id not in stations:
+            raise b.Refused(f"REFUSED: CAN {can_id} is not in the station record {stack.record_path}; nothing was opened")
+        stack.configcheck.refuse_retired([can_id], stations, stack.record_path)
+        self.identity = station_identity(can_id, stack=stack)
+        if not self.identity.get("board_uuid") or not self.identity.get("adapter_serial"):
+            raise b.Refused(f"REFUSED: the station record {stack.record_path} names no board uuid / adapter for CAN {can_id}: it cannot say "
+                            "which board would answer; nothing was opened")
         try:
             refuse = getattr(b, "refuse_port", None)
             port = stack.rackmap.port_of(can_id)
@@ -109,7 +146,7 @@ class RackBoardBackend:
             if device is not None and not _same_device(device, port):
                 raise BackendUnavailable(f"the RobotConfig puts CAN {can_id} on {device}, the rack's record on {port}: refusing to guess")
             self.port = port
-            station = stack.station(can_id)
+            station = stations[can_id]
             self._opb = float(station.output_per_board)
             pid = station.output_pid()
             self._kp_out, self._kd_out = float(pid.kp) / (2.0 * math.pi), float(pid.kd) / (2.0 * math.pi)
@@ -265,4 +302,4 @@ def _same_device(a: str, b: str) -> bool:
     return a == b or os.path.realpath(a) == os.path.realpath(b)
 
 
-__all__ = ["RackBoardBackend", "ReadInvalid", "RealConfig", "rack_stack"]
+__all__ = ["RackBoardBackend", "ReadInvalid", "RealConfig", "rack_stack", "station_identity"]
