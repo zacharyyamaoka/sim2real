@@ -1,0 +1,132 @@
+{
+ "sim2real": "7355462",
+ "captured_utc": "2026-11-28T14:43:19Z",
+ "calibration": {
+  "model": "M4.dynamics.twin",
+  "rung": "M4",
+  "values": {
+   "armature_kg_m2": 0.13863632402568205,
+   "gravity_nm": 5.066218703821104,
+   "gravity_bottom_rad": -0.35005856747636094,
+   "frictionloss_nm": 1.0514325127646313,
+   "damping_nm_s_rad": 0.30468094226739806,
+   "friction_stribeck_drop_nm": 0.3565868940787148,
+   "friction_stribeck_speed_rad_s": 0.10413582256883064,
+   "backlash_rad": 0.0019570825511019962
+  },
+  "rungs": {
+   "M0": {
+    "armature_kg_m2": 0.16994345015278745,
+    "gravity_nm": 6.335861893520085,
+    "gravity_bottom_rad": -0.35320198604229586,
+    "frictionloss_nm": 0.0,
+    "damping_nm_s_rad": 0.0,
+    "friction_stribeck_drop_nm": 0.0,
+    "friction_stribeck_speed_rad_s": null,
+    "backlash_rad": 0.0
+   },
+   "M2": {
+    "armature_kg_m2": 0.1356759676938716,
+    "gravity_nm": 4.832372764044409,
+    "gravity_bottom_rad": -0.34975198868839114,
+    "frictionloss_nm": 0.7553398246474736,
+    "damping_nm_s_rad": 0.2358537283062188,
+    "friction_stribeck_drop_nm": 0.0,
+    "friction_stribeck_speed_rad_s": null,
+    "backlash_rad": 0.0
+   },
+   "M3": {
+    "armature_kg_m2": 0.13593969001139442,
+    "gravity_nm": 4.863235015407286,
+    "gravity_bottom_rad": -0.3497014728220735,
+    "frictionloss_nm": 1.3449683637325187,
+    "damping_nm_s_rad": 0.271928353835725,
+    "friction_stribeck_drop_nm": 0.6175333836363658,
+    "friction_stribeck_speed_rad_s": 0.08259677817859079,
+    "backlash_rad": 0.0
+   },
+   "M4": {
+    "armature_kg_m2": 0.13863632402568205,
+    "gravity_nm": 5.066218703821104,
+    "gravity_bottom_rad": -0.35005856747636094,
+    "frictionloss_nm": 1.0514325127646313,
+    "damping_nm_s_rad": 0.30468094226739806,
+    "friction_stribeck_drop_nm": 0.3565868940787148,
+    "friction_stribeck_speed_rad_s": 0.10413582256883064,
+    "backlash_rad": 0.0019570825511019962
+   }
+  },
+  "rows": [
+   {
+    "key": "can11.gravity_nm",
+    "recovered": 5.066218703821104,
+    "pass": true
+   },
+   {
+    "key": "can11.gravity_bottom_rad",
+    "recovered": -0.35005856747636094,
+    "pass": true
+   },
+   {
+    "key": "can11.armature_kg_m2",
+    "recovered": 0.13863632402568205,
+    "pass": true
+   },
+   {
+    "key": "can11.frictionloss_nm",
+    "recovered": 1.0514325127646313,
+    "pass": true
+   },
+   {
+    "key": "can11.damping_nm_s_rad",
+    "recovered": 0.30468094226739806,
+    "pass": true
+   },
+   {
+    "key": "can11.friction_stribeck_drop_nm",
+    "recovered": 0.3565868940787148,
+    "pass": true
+   },
+   {
+    "key": "can11.friction_stribeck_speed_rad_s",
+    "recovered": 0.10413582256883064,
+    "pass": true
+   },
+   {
+    "key": "can11.backlash_rad",
+    "recovered": 0.0019570825511019962,
+    "pass": true
+   }
+  ],
+  "passed": true
+ },
+ "evaluate": {
+  "floor_mrad": 0.4257950044764132,
+  "ratios": {
+   "nominal": 17.466777257647752,
+   "M0": 73.218252217592,
+   "M2": 16.4639682254538,
+   "M3": 25.056313886834577,
+   "M4": 1.3381967216332513
+  },
+  "selected": "M4",
+  "runs": 29,
+  "gates": {
+   "twinned": {
+    "value": "1.34",
+    "passed": true
+   },
+   "held_out_link_fidelity": {
+    "value": "13.1",
+    "passed": true
+   },
+   "recovery": {
+    "value": "8/8",
+    "passed": true
+   }
+  },
+  "passed": true
+ },
+ "summary": "eval: 29 held-out runs (424.5 s of motion), floor 0.426 mrad (two camera draws of one run)\n  held-out link error / floor: nominal 17.5x, M0 73.2x, M2 16.5x, M3 25.1x, M4 1.34x\n  the selection rule picks M4; the twin is M4.dynamics.twin (M4)\n  gate twinned                  pass  M4.dynamics.twin held-out link error / floor: 1.34 (<= 1.5x; sim2real.cards.registry.TWINNED_LIMIT)\n  gate held_out_link_fidelity   pass  held-out link error, nominal / calibrated: 13.1 (>= 4x; sysid/acceptance.json)\n  gate recovery                 pass  every hidden value within its tolerance (the sim oracle only): 8/8 (all; sysid/examples/<id>/world.json + sysid/acceptance.json)\n  => PASS: 3/3 gates",
+ "seconds": 593.4
+}
