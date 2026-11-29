@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CAN 11 replay through the arm wrapper</title>
+<style>
+:root { color-scheme: light; font: 16px/1.55 system-ui, sans-serif; color: #19312f; background: #f4f5f0; }
+body { margin: 0; }
+main { max-width: 1024px; margin: auto; padding: 58px 24px; }
+h1 { margin: .15em 0; font-size: clamp(2rem,6vw,3.7rem); letter-spacing: -.06em; line-height: 1.05; }
+h2 { margin-bottom: .3em; font-size: 1.33rem; }
+p { max-width: 72ch; }
+.context { color: #44605b; margin: 0; }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit,minmax(185px,1fr)); gap: 12px; margin: 34px 0; }
+.metrics div, section { background: #fff; border: 1px solid #dbe2d9; border-radius: 12px; padding: 18px 20px; }
+.metrics strong { display: block; font-size: 1.85rem; letter-spacing: -.04em; }
+section { margin: 14px 0; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; white-space: nowrap; font-variant-numeric: tabular-nums; }
+th,td { text-align: left; border-bottom: 1px solid #e4e9e2; padding: 9px 12px 9px 0; }
+th { font-size: .92rem; }
+meter { width: 105px; height: 1rem; vertical-align: middle; margin-right: 10px; accent-color: #a64b2b; }
+meter::-webkit-meter-optimum-value { background: #a64b2b; }
+.match { font-weight: 650; color: #14614c; }
+a { color: #155f51; text-underline-offset: 3px; }
+</style>
+</head>
+<body><main>
+<header><p class="context">Trajectory Tracking · Device-free verification · 29 Nov 2026</p>
+<h1>CAN 11 replay through the arm wrapper</h1>
+<p>The shared MuJoCo replay now carries the archived 11 N·m torque cap and board watchdog into each run. The legacy twin and wrapper give the same result on all three archived 1.0× development tours, for both friction models.</p></header>
+<div class="metrics">
+<div><strong>27,858</strong>replay rows checked</div>
+<div><strong>104.10°</strong>largest prior angle mismatch</div>
+<div><strong>0°</strong>largest corrected angle mismatch</div>
+</div>
+<section><h2>Replay parity against the legacy twin</h2>
+<p>Exact means every timestamp, motor angle, velocity, requested torque, board mode and modeled load-side angle matched. Each model received the same recorded tape, start angle, frame offset, gains and supply model.</p>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Archive step</th><th scope="col">Friction model</th><th scope="col">Before · angle max</th><th scope="col">Before · torque max</th><th scope="col">Rows</th><th scope="col">After · all channels</th></tr></thead>
+<tbody><tr><th scope='row'>1</th><td>local friction trial</td><td><meter min='0' max='110' value='104.101607' aria-label='Previous maximum motor-angle mismatch'></meter><span>104.10°</span></td><td>9.156 N·m</td><td>4,643</td><td class='match'>Exact</td></tr><tr><th scope='row'>1</th><td>locked</td><td><meter min='0' max='110' value='92.238703' aria-label='Previous maximum motor-angle mismatch'></meter><span>92.24°</span></td><td>9.016 N·m</td><td>4,643</td><td class='match'>Exact</td></tr><tr><th scope='row'>3</th><td>local friction trial</td><td><meter min='0' max='110' value='103.962662' aria-label='Previous maximum motor-angle mismatch'></meter><span>103.96°</span></td><td>9.279 N·m</td><td>4,643</td><td class='match'>Exact</td></tr><tr><th scope='row'>3</th><td>locked</td><td><meter min='0' max='110' value='92.234621' aria-label='Previous maximum motor-angle mismatch'></meter><span>92.23°</span></td><td>8.986 N·m</td><td>4,643</td><td class='match'>Exact</td></tr><tr><th scope='row'>5</th><td>local friction trial</td><td><meter min='0' max='110' value='104.043889' aria-label='Previous maximum motor-angle mismatch'></meter><span>104.04°</span></td><td>9.257 N·m</td><td>4,643</td><td class='match'>Exact</td></tr><tr><th scope='row'>5</th><td>locked</td><td><meter min='0' max='110' value='92.235390' aria-label='Previous maximum motor-angle mismatch'></meter><span>92.24°</span></td><td>8.884 N·m</td><td>4,643</td><td class='match'>Exact</td></tr></tbody>
+</table></div></section>
+<section><h2>What the archive reproduces</h2>
+<p>The rerun preserves the existing friction result. The trial improves archived motor-encoder RMS in <strong>93 of 120 route repeats</strong>. The measured encoder and drive replies remain the scoring reference. Load-side angles in the table are simulated. Physical TCP and hardware performance remain unverified by this run.</p>
+<p>A separate regression injects a 30 ms watchdog and a 100 ms extra gap before the final sample. The sample must see timeout and the complete replay must agree with the legacy result. The final row closes the observation window.</p>
+<p><a href="../src/sim2real/hardware/tape.py">Shared playback code</a> · <a href="../tests/test_hardware_interface.py">Regression</a></p>
+</section></main></body></html>

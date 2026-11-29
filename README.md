@@ -95,6 +95,8 @@ as they are written. `tools/trajectory.py` computes difference(a, b) and reprodu
 | `src/sim2real/masses/` | bam_fb_v2's MEASURED masses (2026-11-17, bam_ws PEP 0060 addendum): a byte copy of the mass-overrides file its description names (`SOURCE`: path, bam_ws sha, sha256) and the rule that applies it (`apply`, held equal to bam_pid_tunning's `apply_mass_file`). Every bam_fb_v2 twin builder (`fullarm_home.build_rig`, `fullarm_plant.build_rig`, `FullArmHomingPlant`) loads them by default; `masses="cad"` is the opt-out. WHY: on the CAD the twin hangs J1 at +24 deg where the arm hangs at -11.2 (`tests/test_twin_j1_hang_1117.py`). Refresh after the description moves: `python -m sim2real.masses --write --bam-ws <checkout>` |
 | `type_cards/` | a shim: `type_cards.<name>` is `sim2real.cards.<name>`, `python -m type_cards.report` still runs, its data paths link to the moved files, and `type_cards/tests` stays here as the ruler that held the move |
 
+[CAN 11 archived replay evidence](reports/can11-archived-wrapper-replay-2026-11-29.html) shows agreement with the legacy twin after carrying the recorded torque cap and watchdog into the default MuJoCo replay.
+
 ## Deployment tree, run tags, config snapshots
 
 `site/deploy_tree.py` (run by `site/build.py`) gives each deployment a tree in RobotDx's shape: the deployment, each fdcanusb

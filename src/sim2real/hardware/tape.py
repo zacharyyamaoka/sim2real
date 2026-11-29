@@ -14,8 +14,8 @@ A row is a command: position = q_target, velocity = qd_target, feedforward_effor
 coulomb + logged feed-forward), stiffness / damping = the run's kp / kd scale x the board's gains, max_effort = the run's cap,
 header.stamp = the row's time. A simulator with a stamps clock (MujocoConfig(clock="stamps")) is moved to each row's stamp
 (advance), so a logged tape replays on its own clock exactly as JointTwin.replay rounds it; any other backend runs one period per
-write (a stepped core, a kinematic plant). What robot_msgs cannot say per command (the integral scale, the watchdog) is the backend
-config's, so a tape that varies them within a run is refused, never silently flattened.
+write (a stepped core, a kinematic plant). The default MuJoCo replay config uses the recorded cap and watchdog. Integral scale
+also lives in that config, so a tape that varies it within a run is refused.
 """
 
 from __future__ import annotations
@@ -155,9 +155,11 @@ def replay_jobs(runs: Mapping[str, Any], twins: Mapping[str, Any], *, joint: str
                     if not scene.is_file():
                         scene.parent.mkdir(parents=True, exist_ok=True)
                         rack.write_twin_scene(None, joint, twin, scene, physics_dt_s=dt)
+                    # WHY replay uses the logged settings: a live default can clip a recorded command or shift its timeout.
                     config = MujocoConfig(period_s=round(period / dt) * dt, physics_dt_s=dt, initial_rad=float(run.q[0]), pid=run_pid,
                                           scene=str(scene), frame_offset_rad=float(frame_offset_rad), clock="stamps",
-                                          integral_scale=integral_scale(run))
+                                          integral_scale=integral_scale(run), cap_nm=float(run.maximum_torque_nm),
+                                          watchdog_s=float(run.run.semantics.watchdog_timeout_s))
                     jobs[key] = (config, twin, run, joint, run_pid)
             else:
                 key = (twin.digest() if hasattr(twin, "digest") else repr(twin), type(world).__name__, name)

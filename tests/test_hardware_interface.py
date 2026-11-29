@@ -84,6 +84,34 @@ def test_mujoco_backend_replays_bit_for_bit_as_the_replayer(tracer):
             assert np.array_equal(getattr(old[key], channel), getattr(new[key], channel)), (key, channel)
 
 
+def test_mujoco_replay_preserves_recorded_cap_and_watchdog(tracer, tmp_path):
+    from bam_rack_twin.budget import Replayer
+    from bam_rack_twin.twin import MODE_TIMEOUT
+
+    from sim2real.hardware.tape import replay_runs
+
+    module = tracer.module
+    [run] = module.synthetic_runs(tracer.d, tracer.plan, tracer.plan.train[:1]).values()
+    semantics = dataclasses.replace(run.run.semantics, watchdog_timeout_s=0.03, maximum_torque_board_nm=11.0)
+    times = run.t.copy()
+    times[-1] += 0.10
+    run = dataclasses.replace(
+        run, run=dataclasses.replace(run.run, semantics=semantics), t=times,
+        q_target=np.full_like(run.q_target, run.q[0] + 0.5), maximum_torque_nm=11.0,
+    )
+    runs = {"long_gap": run}
+    twins = {"truth": module.RealWorld(tracer.d).twin()}
+    pid = tracer.station.output_pid()
+    old = Replayer(runs, module.JOINT, pid, tmp_path, 1, 0.0).replays(twins, sorted(runs))[("truth", "long_gap")]
+    new = replay_runs(runs, twins, joint=module.JOINT, pid=pid, workers=1,
+                      scene_dir=tmp_path)[("truth", "long_gap")]
+
+    assert np.max(np.abs(old.tau)) > 4.0
+    assert old.mode[-1] == MODE_TIMEOUT
+    for channel in ("t", "q", "qd", "tau", "mode", "q_link"):
+        np.testing.assert_array_equal(getattr(new, channel), getattr(old, channel), err_msg=channel)
+
+
 def test_the_pipeline_replays_through_a_hardware_interface(tracer, monkeypatch):
     """sysid's pipeline.replay (the world, eval's rungs, the friction polish, drift, preflight all call it) builds HardwareInterfaces."""
     built = []
