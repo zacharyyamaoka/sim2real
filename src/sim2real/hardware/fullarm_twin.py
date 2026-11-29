@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class FullArmContactWorld:
-    """Stock homing world with a selected start, belt plane and optional encoder offsets."""
+    """Stock homing world with optional physical contact and encoder offsets."""
 
     start: ArmStart | None = None
     kind: str = "B0"
@@ -32,6 +32,7 @@ class FullArmContactWorld:
     settle_s: float = 0.5
     cogging: bool = True
     start_held: bool = False
+    c1_contact_offset_rad: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -173,6 +174,25 @@ class _FullArmTwin:
 _STOCK_ALIAS = FrozenDict({role: joint for joint, role in BAM_JOINT_ROLES.items()})
 
 
+def _shift_c1_upper_stop(mujoco, model, name: str, angle: float) -> None:
+    joint = model.joint(name)
+    moving = model.geom(f"stopprim_{name}_upper_moving")
+    if moving.bodyid[0] != joint.bodyid[0]:
+        raise ValueError(f"{name} upper stop must be on the hinge body")
+
+    # WHY rotate the moving surface backwards: the joint must travel the requested extra
+    # angle to touch it, while the encoder, the linkage and the opposite stop stay put.
+    rotation = np.empty(4)
+    displacement = np.empty(3)
+    orientation = np.empty(4)
+    mujoco.mju_axisAngle2Quat(rotation, joint.axis, -angle)
+    mujoco.mju_rotVecQuat(displacement, moving.pos - joint.pos, rotation)
+    mujoco.mju_mulQuat(orientation, rotation, moving.quat)
+    moving.pos[:] = joint.pos + displacement
+    moving.quat[:] = orientation
+    model.geom_sameframe[moving.id] = mujoco.mjtSameFrame.mjSAMEFRAME_NONE
+
+
 @dataclass(frozen=True)
 class FullArmContactTwinConfig:
     world: FullArmContactWorld
@@ -195,6 +215,11 @@ class FullArmContactTwinConfig:
         roll, pitch = map(float, world.belt_tilt_rad)
         if not (math.isfinite(roll) and math.isfinite(pitch)):
             raise ValueError("fullarm belt tilt must be finite")
+        c1_offset = float(world.c1_contact_offset_rad)
+        if not math.isfinite(c1_offset):
+            raise ValueError("fullarm C1 contact offset must be finite")
+        if c1_offset:
+            _shift_c1_upper_stop(mujoco, plant.rig.model, stock.C1, c1_offset)
         if roll or pitch:
             belt = plant.rig.model.geom(stock.BELT)
             mujoco.mju_euler2Quat(belt.quat, np.array([roll, pitch, 0.0]), "XYZ")
