@@ -23,8 +23,8 @@ knows about the twin"). The 2026-11-12 and 2026-11-16 rulings put sim2real on to
 (it only holds the information), and the one mapping from a description to typed instances lives here. It still imports no description
 package: it reads rd by attribute, and binds the calibration world by rd's unit (the sysid example built for it), never by a name string
 (no registry of robots here; the oracle examples stay fixtures, sim2real.examples). Renamed RobotTwin on 2026-11-11 ("a digital twin for an
-electromechanical device"). The calibrated values come back on the twin, fitted.parameters; writing them into a description is not built
-yet. The fit follows
+electromechanical device"). The calibrated values come back on the twin, fitted.parameters; twin.to_robot_description(rd) writes what changed
+into a RobotDescription (2026-11-29, below). The fit follows
 scikit-learn's estimator contract: calibrate() returns a new twin whose learned values end in `_` (values_, intervals_, rungs_), and it
 writes nothing anywhere unless given a callback (calibrate(callbacks=), gap E: a rack calibration's default is a ledger beside its
 submission; sim2real.calibration.callbacks). Sim or real is an argument (on=), not another verb; eval() refuses a training run; guards live
@@ -74,6 +74,10 @@ BACKENDS = ("sim", "real")  # calibrate(on=...)
 ORACLE_CARD = {"integrated_servo": "servo"}
 STRUCTURAL = ("deployment", "mount")  # a description's untyped nodes (sysid's cards.STRUCTURAL words)
 EXAMPLES = REPO / "sysid" / "examples"  # the calibration worlds, one per unit (each manifest's `record` names the unit)
+# twin parameter -> the RobotDescription field of the joint its instance binds (RobotTwin.to_robot_description). WHY only
+# these two: they are the URDF joint's own dynamics (damping N·m·s/rad, friction N·m); armature, gravity, Stribeck and
+# backlash have no RobotDescription field yet, so a change to one is refused by name, never dropped.
+ROBOT_DESCRIPTION_FIELDS = {"damping_nm_s_rad": "damping", "frictionloss_nm": "friction"}
 
 
 def _sysid():
@@ -132,6 +136,11 @@ class Description:
     model: Path | None
     instances: tuple[Instance, ...]
     source: str
+    # WHY both kept (2026-11-29, to_robot_description): `nominal` is values() as built, before any with_values, so the
+    # write-back knows what a calibration changed; `robot_description` is the rd the twin came from (None when built
+    # directly). Neither takes part in equality or repr.
+    nominal: Mapping[str, Value | None] | None = field(default=None, compare=False, repr=False)
+    robot_description: Any = field(default=None, compare=False, repr=False)
 
     def instance(self, instance_id: str) -> Instance:
         for i in self.instances:
@@ -153,7 +162,14 @@ class Description:
         for i in self.instances:
             mine = {key.split(".", 1)[1]: v for key, v in values.items() if key.split(".", 1)[0] == i.id}
             instances.append(dataclasses.replace(i, parameters={**i.parameters, **mine}) if mine else i)
-        return dataclasses.replace(self, instances=tuple(instances))
+        return dataclasses.replace(self, instances=tuple(instances), nominal=self.nominal if self.nominal is not None else self.values())
+
+    def changed(self) -> dict[str, Value | None]:
+        """The parameters replaced since this description was built, by key <instance>.<parameter> (identity: a value
+        carried over is the same object, a replaced one a new one)."""
+        if self.nominal is None:
+            return {}
+        return {key: value for key, value in self.values().items() if key in self.nominal and value is not self.nominal[key]}
 
     def summary(self) -> str:
         lines = [f"{self.title} ({self.id}): {len(self.instances)} instances" + (f", model {self.model.name}" if self.model else "")]
@@ -860,13 +876,64 @@ class RobotTwin:
             # for, or an explicit world="nominal", plays its own MJCF
             from .nominal import nominal_twin  # noqa: PLC0415
 
-            return nominal_twin(cls, instances, rd, models=models, workers=workers)
+            twin = nominal_twin(cls, instances, rd, models=models, workers=workers)
+            twin.description = dataclasses.replace(twin.description, robot_description=rd)
+            return twin
         try:
             bound = _world_for(record)
         except LookupError as missing:
             raise LookupError(f"{missing}. To calibrate against the description's own MJCF at its own Values instead: "
                               "RobotTwin.from_robot_description(rd, world='nominal')") from None
-        return cls(instances, name=bound, model_file=rd.model, models=models, title=rd.title, source=rd.source, workers=workers)
+        twin = cls(instances, name=bound, model_file=rd.model, models=models, title=rd.title, source=rd.source, workers=workers)
+        twin.description = dataclasses.replace(twin.description, robot_description=rd)
+        return twin
+
+    # WHY to_robot_description, the to_ partner of from_robot_description (Zach, 2026-11-29, V1 of vault Projects/robot_msgs
+    # "Robot API — 5 Variants in Your Own Verbs"): "rd_calibrated = twin_calibrated.to_robot_description()"; he dislikes
+    # with_parameters on the surface and reads update_parameters as in place. The twin owns the key mapping (its keys carry
+    # their unit, the description's fields are URDF's), and with_parameters (bam_ws ff857e3ff) stays the internal step.
+    def to_robot_description(self, rd=None, *, note: str = ""):
+        """A NEW RobotDescription: `rd` (the nominal) with what this twin changed since it was built written in, the
+        to_ partner of from_robot_description. `rd` None = the description this twin was built from, when it is a
+        RobotDescription (has with_parameters); a twin built from a station description passes the design's rd.
+
+            rd_calibrated = twin_calibrated.to_robot_description(rd_nominal)
+
+        Each changed parameter maps through ROBOT_DESCRIPTION_FIELDS onto a field of the joint its instance binds
+        (binds["joint"]): damping_nm_s_rad -> damping, frictionloss_nm -> friction. A changed parameter with no
+        field (armature_kg_m2, gravity_nm, ...) or on an instance that binds no joint is refused by name, never
+        dropped, and nothing is written. An unchanged twin is refused: there is nothing to write. The values go in
+        as robot_msgs Values (unit, basis and source kept); derived_from gains one entry naming rd (its content
+        hash), so rd_calibrated says exactly which nominal it came from. Pure: rd and this twin are unchanged."""
+        rd = rd if rd is not None else self.description.robot_description
+        if not callable(getattr(rd, "with_parameters", None)):
+            raise TypeError(f"{self.description.id}: to_robot_description writes into a RobotDescription (one with "
+                            f"with_parameters, bam_robot_descriptions), and {'none was given' if rd is None else type(rd).__name__ + ' is none'}"
+                            " and the twin was not built from one. Pass the nominal: to_robot_description(rd=rd_nominal)")
+        changed = self.description.changed()
+        if not changed:
+            raise ValueError(f"{self.description.id}: nothing changed since this twin was built (calibrate() or with_values() "
+                             "first), so there is nothing to write into the robot description")
+        fitted: dict[str, dict[str, Value | None]] = {}
+        written: dict[tuple[str, str], str] = {}
+        refused = []
+        for key, value in changed.items():
+            instance_id, name = key.split(".", 1)
+            joint = self.description.instance(instance_id).binds.get("joint")
+            target = ROBOT_DESCRIPTION_FIELDS.get(name)
+            if target is None:
+                refused.append(f"{key} (no RobotDescription field for {name}; mapped: {', '.join(sorted(ROBOT_DESCRIPTION_FIELDS))})")
+            elif joint is None:
+                refused.append(f"{key} ({instance_id} binds no joint)")
+            elif (joint, target) in written:
+                refused.append(f"{key} (joint {joint}.{target} is written by {written[joint, target]} too)")
+            else:
+                written[joint, target] = key
+                fitted.setdefault(joint, {})[target] = value
+        if refused:
+            raise ValueError(f"{self.description.id}: to_robot_description cannot write every changed parameter, so it writes "
+                             f"none; refused: {'; '.join(refused)}")
+        return rd.with_parameters(fitted, note=note or f"sim2real RobotTwin {self.description.id}: {', '.join(sorted(changed))}")
 
     @property
     def fitted(self) -> bool:
@@ -887,8 +954,10 @@ class RobotTwin:
         """A NEW, unfitted twin with these parameters replaced, {instance: {name: Value}}, everything else carried over; this twin is
         unchanged. A parameter the twin does not carry is refused, never added."""
         d = self.description.with_values({f"{instance}.{name}": v for instance, named in values.items() for name, v in named.items()})
-        return RobotTwin(d.instances, name=d.id, model_file=d.model, models=self.models, title=d.title, source=d.source,
+        twin = RobotTwin(d.instances, name=d.id, model_file=d.model, models=self.models, title=d.title, source=d.source,
                          workers=self.runner.workers)
+        twin.description = dataclasses.replace(twin.description, nominal=d.nominal, robot_description=d.robot_description)
+        return twin
 
     def simulate(self, **options) -> Simulation:
         return self.runner.simulate(**options)
