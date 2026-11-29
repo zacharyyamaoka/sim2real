@@ -19,11 +19,19 @@ Every module here imports its heavy dependency (bam_rack_twin, like_keras, moteu
 
 from __future__ import annotations
 
+from .claw_twin import ClawTwinConfig, ClawWorld
 from .commands import capped, servo_mode
+from .fivebar_twin import FIVEBAR_WORLDS, FivebarTwinConfig, FivebarWorld
+from .fullarm_twin import FullArmContactTwinConfig, FullArmContactWorld
 from .mujoco import MjcfConfig, MujocoConfig, RackTwinBackend
 from .real import RackBoardBackend, ReadInvalid, RealConfig
 from .remote import RemoteConfig
 from .simple import AnalyticalConfig, KinematicConfig
+from .ur5e_twin import Ur5eTwinConfig, Ur5eWorld
 
-__all__ = ["AnalyticalConfig", "KinematicConfig", "MjcfConfig", "MujocoConfig", "ReadInvalid", "RackBoardBackend", "RackTwinBackend", "RealConfig", "RemoteConfig",
-           "capped", "servo_mode"]
+__all__ = [
+    "AnalyticalConfig", "ClawTwinConfig", "ClawWorld", "FIVEBAR_WORLDS", "FivebarTwinConfig", "FivebarWorld",
+    "FullArmContactTwinConfig", "FullArmContactWorld", "KinematicConfig", "MjcfConfig", "MujocoConfig",
+    "ReadInvalid", "RackBoardBackend", "RackTwinBackend", "RealConfig", "RemoteConfig",
+    "Ur5eTwinConfig", "Ur5eWorld", "capped", "servo_mode",
+]
