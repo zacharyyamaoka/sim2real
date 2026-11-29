@@ -40,6 +40,15 @@ from .commands import cap_setting, capped, optional, period_setting, servo_mode
 SCENES = Path.home() / ".cache" / "sim2real" / "sysid" / "scenes"  # the pipeline's scene cache: a scene written once is reused
 
 
+def _definition(defines: Mapping[str, float] | None, key: str) -> float | None:
+    """The requested position for a single-servo board, validated before stepping the model."""
+    if not defines:
+        return None
+    if set(defines) != {key} or not math.isfinite(value := float(defines[key])):
+        raise ValueError(f"define must give one finite position for {key!r}")
+    return value
+
+
 @dataclass(frozen=True)
 class MujocoConfig:
     """How a MuJoCo run happens. `period_s`: plant time per write (the command period); `physics_dt_s` None = bam_rack_twin's
@@ -115,6 +124,8 @@ class RackTwinBackend:
         self._kp_out = float(twin.pid.kp) / (2.0 * math.pi)
         self._kd_out = float(twin.pid.kd) / (2.0 * math.pi)
         self._offset = float(config.frame_offset_rad)
+        # WHY a separate shift: the scene and the board's physical effects still use the fixed payload frame.
+        self._encoder_shift = 0.0
         self._build_adapter(rack, twin, p)
         initial = float(config.initial_rad) if config.initial_rad is not None else float(p.gravity_bottom_rad)
         try:
@@ -181,17 +192,19 @@ class RackTwinBackend:
         r = self._rack
         return int(r.MODE_TIMEOUT if self._timed_out else r.MODE_POSITION if self._latched else r.MODE_STOPPED)
 
+    def _base_position(self, observation: Any) -> float:
+        sensed = self._pll["q"] if self._pll else observation["position"][0]
+        return float(sensed) - self._offset
+
     def read(self) -> ServoState:
         """The reply sampled now (JointTwin.replay's sample event); never advances time."""
         observations = self._adapter.device_observations()
         observation = observations[self.joint]
-        q = float(observation["position"][0]) - self._offset
+        q = self._base_position(observation)
         qd = float(observation["velocity"][0])
         tau = float(observation["requested_torque"][0]) if self._latched else 0.0
-        if self._pll:
-            q = float(self._pll["q"]) - self._offset
-            if self._latched:
-                tau += float(self._pll["tau"])
+        if self._pll and self._latched:
+            tau += float(self._pll["tau"])
         meta = {"board_mode": float(self.board_mode)}
         if self.twin.gap_joint is not None:
             meta["link_position"] = q + float(observations[self.twin.gap_joint]["position"][0])
@@ -199,11 +212,12 @@ class RackTwinBackend:
         self._seq += 1
         truth = GroundTruth(name=(self.joint,), position=np.array([q]), velocity=np.array([qd]), effort=np.array([tau]), source="mujoco",
                             meta=meta, header=Header(stamp=stamp))
-        return ServoState(name=(self.key,), position=np.array([q]), velocity=np.array([qd]), effort=np.array([tau]), seq=self._seq,
+        return ServoState(name=(self.key,), position=np.array([q + self._encoder_shift]), velocity=np.array([qd]), effort=np.array([tau]), seq=self._seq,
                           header=Header(stamp=stamp), truth=truth)
 
     def write(self, command: ServoCommand, defines: Mapping[str, float] | None = None) -> None:
         """Latch `command` `command_delay_s` after now (the board's latch) and step to the end of this period."""
+        define = _definition(defines, self.key)
         stamped = self.config.clock == "stamps"
         start = self._steps
         if stamped:
@@ -213,8 +227,11 @@ class RackTwinBackend:
         else:
             latch = start + self._delay_steps
         self._advance_to(latch)
-        mode = servo_mode(command)
         joint = self.joint
+        if define is not None:
+            observation = self._adapter.device_observations()[joint]
+            self._encoder_shift = define - self._base_position(observation)
+        mode = servo_mode(command)
         if mode == "stop":
             # limp (moteus make_stop): zero torque; a stop also leaves the firmware's timeout (it clears mode 11)
             self._adapter.apply_device_commands({joint: {"mode": "torque", "torque": 0.0}})
@@ -235,7 +252,7 @@ class RackTwinBackend:
                 "watchdog_timeout": (float(self.config.watchdog_s),),
             }
             if mode != "brake":
-                board["position"] = (float(command.position[0]) + self._offset,)
+                board["position"] = (float(command.position[0]) - self._encoder_shift + self._offset,)
             else:
                 board["position"] = (math.nan,)
             self._adapter.apply_device_commands({joint: board})
@@ -316,7 +333,8 @@ class MjcfBackend:
         mujoco.mj_forward(self.model, self.data)
         self._steps = max(1, round(float(config.period_s) / self.model.opt.timestep))
         self.period_s = self._steps * self.model.opt.timestep
-        self._command: tuple[float, float, float, float, float] | None = None
+        self._command: tuple[float, float, float, float, float, float] | None = None
+        self._encoder_shift = 0.0
         self._seq = 0
         self._viewer = None
         if config.viewer:
@@ -330,13 +348,16 @@ class MjcfBackend:
         self._seq += 1
         truth = GroundTruth(name=(self.joint,), position=np.array([q]), velocity=np.array([qd]), effort=np.array([tau]), source="mujoco",
                             header=Header(stamp=float(self.data.time)))
-        return ServoState(name=(self.key,), position=np.array([q]), velocity=np.array([qd]), effort=np.array([tau]), seq=self._seq,
+        return ServoState(name=(self.key,), position=np.array([q + self._encoder_shift]), velocity=np.array([qd]), effort=np.array([tau]), seq=self._seq,
                           header=Header(stamp=float(self.data.time)), truth=truth)
 
     def write(self, command: ServoCommand, defines: Mapping[str, float] | None = None) -> None:
+        define = _definition(defines, self.key)
+        if define is not None:
+            self._encoder_shift = define - float(self.data.qpos[self._q])
         mode = servo_mode(command)
         if mode == "position":
-            self._command = (float(command.position[0]), optional(command.velocity), optional(command.feedforward_effort),
+            self._command = (float(command.position[0]) - self._encoder_shift, optional(command.velocity), optional(command.feedforward_effort),
                              optional(command.stiffness), optional(command.damping), capped(command, self.config.cap_nm))
         elif mode == "brake":
             self._command = (math.nan, 0.0, 0.0, 0.0, optional(command.damping), capped(command, self.config.cap_nm))

@@ -49,6 +49,10 @@ from robot_msgs.std import Header
 
 from .commands import capped, optional, servo_mode
 
+# WHY 1 mrad in board radians: bam_rack_twin.hardware.frame_reference allows this
+# for the board's 2^-16 revolution output register and its resting encoder PLL.
+_DEFINE_READBACK_TOLERANCE_BOARD_RAD = 0.001
+
 
 class ReadInvalid(RuntimeError):
     """A board reply that cannot be a sample of this joint: empty, partial, non-finite, another board's, or out of order."""
@@ -59,7 +63,8 @@ class RealConfig:
     """How a real run happens. `travel_rad`: the stock travel guard around the opening position (default 3 deg: Zach's "hold in place,
     no motion beyond a few degrees" for a probe; a calibration tape names its own), `overspeed_rad_s` the stock overspeed guard
     (10-sample mean); `cap_nm` the board's torque cap when a command names none; `integral_scale` the moteus ilimit_scale sent (0 =
-    the integral never acts unless asked: board.position's default); `period_s` the loop period the caller keeps."""
+    the integral never acts unless asked: board.position's default); `period_s` the loop period the caller keeps.
+    `allow_define` opts into assigning an encoder coordinate through the admitted board."""
 
     can_id: int = 11
     cap_nm: float = 3.0
@@ -68,6 +73,8 @@ class RealConfig:
     integral_scale: float = 0.0
     period_s: float = 0.01
     lock_path: str | Path | None = None  # None = the station's adapter lock (board.rack_bus_lock) where the tree has one, else its BUS_LOCK
+
+    allow_define: bool = False
 
     def build(self, rd: Any, config: Any, parameters: Any = None, *, stack: Any = None) -> RackBoardBackend:
         if parameters is not None:
@@ -173,6 +180,7 @@ class RackBoardBackend:
             first = self._loop.run_until_complete(b.preflight(self.board, 0.0, "sim2real HardwareInterface", allow_holding=True))
             self._check(first, "preflight")
             self.home_rad = float(first["q"]) * self._opb
+            self._frame_known = True
             self._speeds: list[float] = []
             self._last_stamp = -math.inf
             self._seq = 0
@@ -202,10 +210,11 @@ class RackBoardBackend:
         self._open_or_raise()
         return self._loop.run_until_complete(coroutine)
 
-    def _guard(self, reply: Mapping[str, float]) -> None:
+    def _guard(self, reply: Mapping[str, float], *, home_rad: float | None = None) -> None:
         self._speeds.append(float(reply["qd"]))
         b = self.stack.board
-        why = b.abort_reason(reply, self._speeds, self.home_rad / self._opb, self.config.travel_rad / self._opb,
+        home = self.home_rad if home_rad is None else home_rad
+        why = b.abort_reason(reply, self._speeds, home / self._opb, self.config.travel_rad / self._opb,
                              self.config.overspeed_rad_s / self._opb)
         if why is not None:
             try:
@@ -213,17 +222,28 @@ class RackBoardBackend:
             finally:
                 raise b.GuardAbort(f"CAN {self.config.can_id}: {why}; holding where it is")
 
+    def _checked_reply(self, result: Any, operation: str) -> dict[str, float]:
+        if result is None:
+            raise ReadInvalid(f"CAN {self.config.can_id}: no reply to {operation}")
+        source = getattr(result, "id", None)
+        if source is not None and int(source) != int(self.config.can_id):
+            raise ReadInvalid(f"CAN {self.config.can_id}: {operation} got a reply from board {source}, not this one")
+        return self._check(self.board.unpack(result), operation)
+
+    def _query(self) -> dict[str, float]:
+        b = self.stack.board
+        result = self._run(asyncio.wait_for(self.board.controller.query(), b.REPLY_TIMEOUT_S))
+        return self._checked_reply(result, "query")
+
+    def _require_known_frame(self) -> None:
+        if not self._frame_known:
+            raise ReadInvalid(f"CAN {self.config.can_id}: encoder frame unknown after an unconfirmed define")
+
     def read(self) -> ServoState:
         """One query, checked (ReadInvalid) and guarded (GuardAbort), in the joint output frame."""
         self._open_or_raise()
-        b = self.stack.board
-        result = self._run(asyncio.wait_for(self.board.controller.query(), b.REPLY_TIMEOUT_S))
-        if result is None:
-            raise ReadInvalid(f"CAN {self.config.can_id}: no reply to a query")
-        source = getattr(result, "id", None)
-        if source is not None and int(source) != int(self.config.can_id):
-            raise ReadInvalid(f"CAN {self.config.can_id}: a reply from board {source}, not this one")
-        reply = self._check(self.board.unpack(result), "query")
+        self._require_known_frame()
+        reply = self._query()
         stamp = time.monotonic()
         if stamp <= self._last_stamp:
             raise ReadInvalid(f"CAN {self.config.can_id}: a sample at {stamp} is not after the last ({self._last_stamp})")
@@ -235,25 +255,64 @@ class RackBoardBackend:
                           effort=np.array([reply["tau"] / opb]), fault=np.array([int(reply["fault"])], dtype=np.int64),
                           voltage=np.array([float(reply.get("voltage", math.nan))]), seq=self._seq, header=Header(stamp=stamp))
 
+    def _check_target(self, position: float, home: float) -> None:
+        travel = abs(position - home)
+        if travel > self.config.travel_rad:
+            # WHY refused before it is sent: the stock travel guard reads replies; a target outside the window is not sent at all.
+            raise self.stack.board.GuardAbort(
+                f"CAN {self.config.can_id}: target {position:+.4f} rad is {travel:.4f} rad from where it opened, "
+                f"past travel_rad {self.config.travel_rad:.4f}"
+            )
+
+    def _define(self, defines: Mapping[str, float], target: float | None) -> None:
+        if not self.config.allow_define:
+            raise BackendUnavailable("RealConfig refuses encoder defines unless allow_define=True")
+        if set(defines) != {self.key} or not math.isfinite(value := float(defines[self.key])):
+            raise ValueError(f"define must give one finite position for {self.key!r}")
+        self._require_known_frame()
+        before = self._query()
+        self._guard(before)
+        # WHY translate the opening reference: a new encoder label must not move the physical travel window.
+        home = self.home_rad + (value - float(before["q"]) * self._opb)
+        if target is not None:
+            self._check_target(target, home)
+        # A failed exchange can leave the encoder in either frame. Motion needs a confirmed frame.
+        self._frame_known = False
+        b = self.stack.board
+        expected_board_rad = value / self._opb
+        result = self._run(asyncio.wait_for(
+            self.board.controller.set_output_exact(position=expected_board_rad / math.tau, query=True),
+            b.REPLY_TIMEOUT_S,
+        ))
+        after = self._checked_reply(result, "define")
+        self._guard(after, home_rad=home)
+        readback = float(after["q"])
+        if abs(readback - expected_board_rad) > _DEFINE_READBACK_TOLERANCE_BOARD_RAD:
+            raise ReadInvalid(
+                f"CAN {self.config.can_id}: define readback {readback:+.6f} board rad differs from "
+                f"{expected_board_rad:+.6f} (tolerance {_DEFINE_READBACK_TOLERANCE_BOARD_RAD:g} board rad)"
+            )
+        self.home_rad = home
+        self._frame_known = True
+
     def write(self, command: ServoCommand, defines: Mapping[str, float] | None = None) -> None:
-        """stop = limp (set_stop), brake = set_brake, else one position command through Board.position (its byte-identical frame)."""
+        """Apply an opted-in encoder define, then send the command in the resulting frame."""
         self._open_or_raise()
-        if defines:
-            raise BackendUnavailable("RealConfig does not set encoder zeros (defines): homing owns that, through its own tools")
         mode = servo_mode(command)
-        opb = self._opb
+        q = float(command.position[0])
+        if defines:
+            self._define(defines, q if mode == "position" else None)
         if mode == "stop":
             self._run(self.board.stop())
             return
         if mode == "brake":
             self._run(self.board.controller.set_brake())
             return
+        self._require_known_frame()
+        if not defines:
+            self._check_target(q, self.home_rad)
         cap = capped(command, self.config.cap_nm)
-        q = float(command.position[0])
-        if abs(q - self.home_rad) > self.config.travel_rad:
-            # WHY refused before it is sent: the stock travel guard reads replies; a target outside the window is not sent at all
-            raise self.stack.board.GuardAbort(f"CAN {self.config.can_id}: target {q:+.4f} rad is {abs(q - self.home_rad):.4f} rad from "
-                                              f"where it opened, past travel_rad {self.config.travel_rad:.4f}")
+        opb = self._opb
         reply = self._run(self.board.position(
             q / opb, optional(command.velocity) / opb, cap * opb,
             kp_scale=optional(command.stiffness, default=self._kp_out) / self._kp_out,
