@@ -343,7 +343,7 @@ class FullArmHomingPlant:
                  limp_brakes: bool = True, wrist_gains: tuple[float, float] = WRIST_GAINS_NOW, belt_top_m: float | None = None,
                  contact_timeconst_s: float | None = None, settle_all: bool = False, belt_solref: tuple[float, float] | None = None,
                  rotor_phase_deg: Mapping[str, float] | None = None, contact_timeconst_scope: str = "all", log_qpos: bool = True,
-                 j1_rack: bool = False, j1_ff: bool = True, masses: str | None = None):
+                 j1_rack: bool = False, j1_ff: bool = True, masses: str | None = None, start_held: bool = False):
         bam_ws_path()
         from bam_fb_test_rig.rig import board_signs  # noqa: PLC0415
 
@@ -390,6 +390,12 @@ class FullArmHomingPlant:
         # falls (onto the belt, its stops or itself) before power-on - the five-bar's drives are unpowered too - so power-on waits until every
         # joint is still, not only the wrist. False: the wrist's stillness only (every sweep before then).
         self.settle_all = bool(settle_all)
+        # WHY start_held (the Homing Agent's bam FB lane, 2026-11-28): Zach's homing spec starts the arm "in a normal position ... out of a
+        # singularity" (getting there is robot_recovery_skill_agent's job), and an arm left at a normal pose is HELD there - unpowered, the
+        # five-bar falls from READY onto the belt beside its toggle (10/10 seeded READY starts: transmission angle 82-100 deg placed,
+        # 135-177 deg settled, 9 on the belt). True: J2 and C1 hold where placed through the settle (`d pos nan 0`, board cap), as J1
+        # always does; the wrist and claw still settle braked. False (the default): the whole five-bar falls limp (every run before).
+        self.start_held = bool(start_held)
         self.belt_solref = None if belt_solref is None else (float(belt_solref[0]), float(belt_solref[1]))
         # the boards' sub-turn offsets (hidden truths): ROTOR_PHASE_DEG unless a perturbation draws another power-up frame
         self.rotor_phase_deg = dict(ROTOR_PHASE_DEG if rotor_phase_deg is None else rotor_phase_deg)
@@ -547,6 +553,9 @@ class FullArmHomingPlant:
         sliding = model.dof_frictionloss[wrist_dofs].copy()
         model.dof_frictionloss[[self.rig.dof_adr(r) for r in ("W1", "W2", "W3")]] = [fh.WRIST_BREAKAWAY_NM[r] for r in ("W1", "W2", "W3")]
         sim.hold("J1", fh.J1_HOLD_CAP_NM)  # hold_j1: J1 is held from power-on in the real form, never homed
+        held = ("J2", "C1") if self.start_held else ()
+        for role in held:  # start_held's WHY (__init__)
+            sim.hold(role, BOARD_MAX_NM[{"J2": J2, "C1": C1}[role]])
         try:
             if self.settle_s > 0:
                 sim.step(self.settle_s)
@@ -561,6 +570,8 @@ class FullArmHomingPlant:
         finally:
             model.dof_frictionloss[wrist_dofs] = sliding
         sim.stop("J1")
+        for role in held:
+            sim.stop(role)
         self._brake = {}
         sim.data.time = 0.0
         self.time = 0.0
