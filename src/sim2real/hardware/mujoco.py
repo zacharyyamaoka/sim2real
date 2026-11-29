@@ -35,7 +35,7 @@ import numpy as np
 from robot_msgs.control import BackendUnavailable, GroundTruth, ServoCommand, ServoState
 from robot_msgs.std import Header
 
-from .commands import capped, optional, servo_mode
+from .commands import cap_setting, capped, optional, period_setting, servo_mode
 
 SCENES = Path.home() / ".cache" / "sim2real" / "sysid" / "scenes"  # the pipeline's scene cache: a scene written once is reused
 
@@ -63,6 +63,11 @@ class MujocoConfig:
 
     def for_run(self, *, initial_rad: float, period_s: float) -> MujocoConfig:
         return dataclasses.replace(self, initial_rad=float(initial_rad), period_s=float(period_s))
+
+    def settings(self) -> dict[str, Any]:
+        """What HardwareInterface.configure may set, with its declared range (commands.py WHY). A new period must also be a whole
+        number of physics steps: the rebuild refuses one that is not."""
+        return {"cap_nm": cap_setting(self.cap_nm), "period_s": period_setting(self.period_s, self.watchdog_s)}
 
     def build(self, rd: Any, config: Any, parameters: Any = None) -> RackTwinBackend:
         from bam_rack_twin import twin as rack  # noqa: PLC0415
@@ -256,6 +261,10 @@ class RackTwinBackend:
             out.update(motor_inertia_kg_m2=t.motor_inertia_kg_m2, gap_joint=t.gap_joint,
                        q_link="Replay.q_link: motor + gap twist, the output angle a camera on the link sees")
         return out
+
+    def settings(self) -> dict[str, float]:
+        """The configurable settings as this running backend uses them (HardwareInterface.configure's read back)."""
+        return {"cap_nm": float(self.config.cap_nm), "period_s": float(self.period_s)}
 
     def close(self) -> None:
         adapter = getattr(self, "_adapter", None)

@@ -22,7 +22,7 @@ import numpy as np
 from robot_msgs.control import BackendUnavailable, GroundTruth, ServoCommand, ServoState
 from robot_msgs.std import Header
 
-from .commands import capped, optional, servo_mode
+from .commands import cap_setting, capped, optional, period_setting, servo_mode
 
 
 class _Plant:
@@ -42,6 +42,13 @@ class _Plant:
         return ServoState(name=(self.key,), position=q, velocity=np.array([self._qd]), effort=np.array([self._tau]), seq=self._seq,
                           header=Header(stamp=self._t), truth=truth)
 
+    def settings(self) -> dict[str, float]:
+        """The configurable settings as this running backend uses them (HardwareInterface.configure's read back)."""
+        out = {"period_s": float(self.period_s)}
+        if hasattr(self.config, "cap_nm"):
+            out["cap_nm"] = float(self.config.cap_nm)
+        return out
+
     def close(self) -> None:
         pass
 
@@ -55,6 +62,10 @@ class KinematicConfig:
 
     def for_run(self, *, initial_rad: float, period_s: float) -> KinematicConfig:
         return dataclasses.replace(self, initial_rad=float(initial_rad), period_s=float(period_s))
+
+    def settings(self) -> dict[str, Any]:
+        """What HardwareInterface.configure may set, with its declared range (commands.py WHY)."""
+        return {"period_s": period_setting(self.period_s)}
 
     def build(self, rd: Any, config: Any, parameters: Any = None) -> KinematicBackend:
         joint = _one_joint(config, "KinematicConfig")
@@ -86,6 +97,10 @@ class AnalyticalConfig:
 
     def for_run(self, *, initial_rad: float, period_s: float) -> AnalyticalConfig:
         return dataclasses.replace(self, initial_rad=float(initial_rad), period_s=float(period_s))
+
+    def settings(self) -> dict[str, Any]:
+        """What HardwareInterface.configure may set, with its declared range (commands.py WHY)."""
+        return {"cap_nm": cap_setting(self.cap_nm), "period_s": period_setting(self.period_s)}
 
     def build(self, rd: Any, config: Any, parameters: Any = None) -> AnalyticalBackend:
         from . import pendulum  # noqa: PLC0415

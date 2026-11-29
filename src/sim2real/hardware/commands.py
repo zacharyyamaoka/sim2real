@@ -15,6 +15,25 @@ import math
 
 from robot_msgs.control import ServoCommand
 
+# The declared ranges of the settings HardwareInterface.configure may change (robot_msgs: describe -> validate -> set -> read back).
+# WHY these two numbers, both the stock's own: a cap above the board's maximum_torque is not one the board runs (MujocoConfig.cap_nm's
+# default, CAN 11's stations schedule: 4 N.m); a write period longer than the board watchdog times the board out between two writes
+# (MujocoConfig.watchdog_s's default, 0.25 s).
+BOARD_MAX_TORQUE_NM = 4.0
+BOARD_WATCHDOG_S = 0.25
+
+
+def cap_setting(cap_nm: float):
+    from dataclass_values import Value  # noqa: PLC0415
+
+    return Value(float(cap_nm), "N.m", low=0.0, high=BOARD_MAX_TORQUE_NM, source="the board's maximum_torque (CAN 11 schedule)")
+
+
+def period_setting(period_s: float, watchdog_s: float = BOARD_WATCHDOG_S):
+    from dataclass_values import Value  # noqa: PLC0415
+
+    return Value(float(period_s), "s", low=0.0, high=float(watchdog_s), source="the board watchdog: one write per timeout at least")
+
 
 def servo_mode(command: ServoCommand, index: int = 0) -> str:
     """``"position"``, ``"stop"`` or ``"brake"`` for servo `index` (robot_msgs SERVO_MODES), failing closed (module WHY)."""
