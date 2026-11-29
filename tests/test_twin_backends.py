@@ -156,6 +156,43 @@ def test_fullarm_belt_plane_belongs_to_its_own_world():
     print(f"Full arm belt roll error (degrees): {abs(measured_roll_deg - hidden_roll_deg):.8f}")
 
 
+def test_fullarm_raised_tilted_belt_collision_matches_physical_geometry():
+    mujoco = pytest.importorskip("mujoco")
+    pytest.importorskip("moteus_servo")
+    pytest.importorskip("robot_models")
+    # Measured closed-chain joint pose from the belt-probe twin. Keep passive axes in this frame.
+    measured = {
+        "revolute_3": 0.07474923933881743, "revolute_6": 1.0833221419500376,
+        "revolute_8": 0.055356817007299775, "revolute_11": 1.204149333824365,
+        "revolute_14": 1.2919046214846517, "revolute_17": 0.16051772457340907,
+        "revolute_5": 0.05, "revolute_7": 1.7811205496761697,
+        "revolute_34": -0.6572289021900071,
+    }
+
+    def collision(hw):
+        model = hw.backend.plant.rig.model
+        data = mujoco.MjData(model)
+        for joint, position in measured.items():
+            data.qpos[int(model.joint(joint).qposadr[0])] = position
+        mujoco.mj_forward(model, data)
+        belt = model.geom("belt").id
+        tip = model.geom("prim_hard_stop_3_1").id
+        distance = mujoco.mj_geomDistance(model, data, belt, tip, 1.0, None)
+        contacts = [pair.dist for pair in data.contact if {pair.geom1, pair.geom2} == {belt, tip}]
+        return distance, contacts
+
+    raised = FullArmContactWorld(settle_s=0.0, belt_top_m=0.087, belt_tilt_rad=tuple(map(math.radians, (-0.75, 0.9))))
+    level = FullArmContactWorld(settle_s=0.0, belt_top_m=0.0)
+    with (open_twin(FullArmContactTwinConfig(raised), FULLARM_NAMES) as tilted,
+          open_twin(FullArmContactTwinConfig(level), FULLARM_NAMES) as nominal):
+        reference, contacts = collision(tilted)
+        print(f"Tilted belt overlap {reference * 1000:.7f} mm, solver pair depths {[depth * 1000 for depth in contacts]} mm")
+        assert reference < -0.005
+        assert contacts and min(contacts) == pytest.approx(reference, abs=1e-9)
+        level_gap, level_contacts = collision(nominal)
+        assert level_gap > 0 and not level_contacts
+
+
 def test_fullarm_c1_contact_shift_moves_only_the_physical_upper_stop():
     mujoco = pytest.importorskip("mujoco")
     pytest.importorskip("moteus_servo")
