@@ -156,6 +156,44 @@ def test_fullarm_belt_plane_belongs_to_its_own_world():
     print(f"Full arm belt roll error (degrees): {abs(measured_roll_deg - hidden_roll_deg):.8f}")
 
 
+def test_fullarm_c1_contact_shift_moves_only_the_physical_upper_stop():
+    mujoco = pytest.importorskip("mujoco")
+    pytest.importorskip("moteus_servo")
+    pytest.importorskip("robot_models")
+    c1 = "revolute_7"
+    offset = math.radians(0.5)
+    encoder_offset = 0.23
+    shifted_world = FullArmContactWorld(settle_s=0.0, encoder_offset={c1: encoder_offset},
+                                       c1_contact_offset_rad=offset)
+    nominal_world = FullArmContactWorld(settle_s=0.0, encoder_offset={c1: encoder_offset})
+
+    def gap(hw, side, angle):
+        plant = hw.backend.plant
+        model = plant.rig.model
+        data = mujoco.MjData(model)
+        data.qpos[:] = plant.sim.data.qpos
+        data.qpos[int(model.joint(c1).qposadr[0])] = angle
+        mujoco.mj_kinematics(model, data)
+        prefix = f"stopprim_{c1}_{side}"
+        return mujoco.mj_geomDistance(model, data, model.geom(f"{prefix}_fixed").id,
+                                      model.geom(f"{prefix}_moving").id, 1.0, None)
+
+    with (open_twin(FullArmContactTwinConfig(shifted_world), FULLARM_NAMES) as shifted,
+          open_twin(FullArmContactTwinConfig(nominal_world), FULLARM_NAMES) as nominal):
+        initial = shifted.read()
+        stock = nominal.read()
+        assert initial.truth.of(c1) == stock.truth.of(c1)
+        assert initial.joint_state().position_of(c1) == stock.joint_state().position_of(c1)
+        assert initial.joint_state().position_of(c1) - initial.truth.of(c1) == pytest.approx(encoder_offset, abs=0.002)
+        angle = math.radians(195)
+        stock_gap = gap(nominal, "upper", angle)
+        shifted_gap = gap(shifted, "upper", angle)
+        assert abs(shifted_gap - stock_gap) > 0.0001
+        assert gap(shifted, "upper", angle + offset) == pytest.approx(stock_gap, abs=1e-9)
+        assert gap(shifted, "lower", angle) == gap(nominal, "lower", angle)
+    print(f"Physical C1 upper gap at 195°: stock {stock_gap * 1000:.4f} mm, shifted {shifted_gap * 1000:.4f} mm")
+
+
 def test_claw_hidden_open_stop_and_define_are_independent():
     pytest.importorskip("mujoco")
     hidden_open_rad = 1.63
