@@ -212,6 +212,7 @@ class FullArmContactTwinConfig:
         # WHY clone before reset: stock rigs are cached and reset writes the belt pose and contact parameters.
         plant.rig = copy(plant.rig)
         plant.rig.model = copy(plant.rig.model)
+        model = plant.rig.model
         roll, pitch = map(float, world.belt_tilt_rad)
         if not (math.isfinite(roll) and math.isfinite(pitch)):
             raise ValueError("fullarm belt tilt must be finite")
@@ -219,12 +220,18 @@ class FullArmContactTwinConfig:
         if not math.isfinite(c1_offset):
             raise ValueError("fullarm C1 contact offset must be finite")
         if c1_offset:
-            _shift_c1_upper_stop(mujoco, plant.rig.model, stock.C1, c1_offset)
+            _shift_c1_upper_stop(mujoco, model, stock.C1, c1_offset)
+        # The stock contact scene compiles the belt flat with its top at zero.
+        belt_relocated = world.belt_top_m not in (None, 0.0)
+        if roll or pitch or belt_relocated:
+            # WHY bypass the midphase only in this world: the compiled static tree still
+            # bounds the stock belt pose and can discard overlapping pairs after relocation.
+            model.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_MIDPHASE)
         if roll or pitch:
-            belt = plant.rig.model.geom(stock.BELT)
+            belt = model.geom(stock.BELT)
             mujoco.mju_euler2Quat(belt.quat, np.array([roll, pitch, 0.0]), "XYZ")
             # WHY clear the compiled shortcut: this geom used to share its body's rotation.
-            plant.rig.model.geom_sameframe[belt.id] = mujoco.mjtSameFrame.mjSAMEFRAME_NONE
+            model.geom_sameframe[belt.id] = mujoco.mjtSameFrame.mjSAMEFRAME_NONE
         default_start = stock.ArmStart("near READY", 69.1, 127.4, (45.6, -91.7, 57.8), 14.8, j1_deg=-2.3)
         plant.reset(world.start or default_start)
         return _FullArmTwin(plant, mapping, mujoco, world)
