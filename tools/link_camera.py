@@ -85,10 +85,15 @@ def camera_files(session_dir: Path, serial: str | None) -> tuple[str, Path, Path
     return name, mp4, stamps
 
 
-def detect_mp4(mp4: Path, wall: np.ndarray, expected_frames: int, size: tuple[int, int] | None, refinement: str) -> tuple[dict, dict[str, Any]]:
+def detect_mp4(mp4: Path, wall: np.ndarray, expected_frames: int, size: tuple[int, int] | None, refinement: str,
+               gain: float = 1.0) -> tuple[dict, dict[str, Any]]:
     """Every tag in every decoded frame (camera.detect_frames per chunk, frame k stamped wall[k]) -> ({tag: TagTrack}, decode info).
 
-    Refused (LinkCameraRefused) when the decoded frame count is not ``expected_frames``: frame k <-> wall[k] holds only then."""
+    Refused (LinkCameraRefused) when the decoded frame count is not ``expected_frames``: frame k <-> wall[k] holds only then.
+
+    ``gain`` (default 1: the frames as decoded) multiplies every grey frame, clipped to 255, before the stock detector sees it. WHY
+    (2026-11-30, the discriminating session): the workcell lights were off, the frames' mean grey was 4.5 of 255, and the stock detector
+    found none of tags 8-12; at x6 it finds all five. A gained frame is a long exposure's frame: its latency and blur are the dark's."""
 
     import cv2  # noqa: PLC0415
     from bam_rack_twin import camera as camera_truth  # noqa: PLC0415
@@ -127,7 +132,8 @@ def detect_mp4(mp4: Path, wall: np.ndarray, expected_frames: int, size: tuple[in
                 shape = frame.shape[:2]
             if decoded > expected_frames:
                 continue  # counted, never detected: the count is refused below
-            chunk.append(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
+            grey = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            chunk.append(grey if gain == 1.0 else np.clip(grey.astype(np.float32) * gain, 0, 255).astype(np.uint8))
             if len(chunk) == CHUNK_FRAMES:
                 flush()
         if decoded <= expected_frames:
@@ -141,7 +147,7 @@ def detect_mp4(mp4: Path, wall: np.ndarray, expected_frames: int, size: tuple[in
         raise LinkCameraRefused(f"{mp4.name}: frames are {shape[1]}x{shape[0]}, stamps.npz says {size[0]}x{size[1]} (the intrinsics' size)")
     tracks = {tag: camera_truth.TagTrack(tag, np.concatenate(stamps), np.concatenate(corners)) for tag, (stamps, corners) in sorted(rows.items())}
     info = {"decoded_frames": decoded, "chunks": chunks, "dark_chunks": dark_chunks, "frame_shape": None if shape is None else [int(shape[1]), int(shape[0])],
-            "tags_seen": {str(tag): int(track.stamps.size) for tag, track in tracks.items()}, "refinement": refinement}
+            "tags_seen": {str(tag): int(track.stamps.size) for tag, track in tracks.items()}, "refinement": refinement, "gain": float(gain)}
     return tracks, info
 
 
@@ -158,7 +164,7 @@ def _resolve(name: str, names: Sequence[str]) -> str:
 
 def build(session_dir: str | Path, train: str, runs: Sequence[str] | None = None, out: str | Path | None = None, *, serial: str | None = None,
           frame_shift_rad: float = 0.0, record: str | Path | None = None, refinement: str | None = None, joint: str | None = None,
-          latency_s: float | None = None, overwrite: bool = False) -> dict[str, Any]:
+          latency_s: float | None = None, overwrite: bool = False, gain: float = 1.0) -> dict[str, Any]:
     """Fit the camera's link angle on ``train`` and write ``<out>/link_camera/<run>.npz`` for it and every run in ``runs`` (default: every
     run of the train run's board in the session), plus ``<out>/link_camera.json``. Returns the receipt.
 
@@ -220,7 +226,7 @@ def build(session_dir: str | Path, train: str, runs: Sequence[str] | None = None
         fps = float(archive["fps"]) if "fps" in archive.files else None
     wall = np.asarray(recording_meta.wall, float)
     K, dist = recording_meta.camera_matrix, recording_meta.distortion
-    tracks, decode_info = detect_mp4(mp4, wall, expected, size, refinement)
+    tracks, decode_info = detect_mp4(mp4, wall, expected, size, refinement, gain=gain)
 
     # the stock RecordingTags, its frames from the mp4 (tag_track.load_recording_tags with the frame source swapped)
     camera = sensors.SessionCamera(session.name, serial, stamps_path, mp4, wall)
@@ -399,11 +405,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--joint", default=None, help="joint name for the trajectory (written as <joint>_link; default can<id>)")
     parser.add_argument("--latency-s", type=float, default=None, help="a known camera latency (default: cross-correlated against the encoder)")
     parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument("--gain", type=float, default=1.0, help="multiply each grey frame before detection (a dark recording; default 1)")
     args = parser.parse_args(argv)
     try:
         receipt = build(args.session_dir, args.train, args.runs, args.out, serial=args.serial, frame_shift_rad=args.frame_shift_rad,
                         record=args.record, refinement=args.refinement, joint=args.joint, latency_s=args.latency_s,
-                        overwrite=args.overwrite)
+                        overwrite=args.overwrite, gain=args.gain)
     except LinkCameraRefused as error:
         print(f"refused: {error}", file=sys.stderr)
         return 2
