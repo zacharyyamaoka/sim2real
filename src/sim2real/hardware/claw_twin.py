@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
+from dataclass_values import Value
 
 from robot_msgs.control import GroundTruth, ServoCommand, ServoState
 from robot_msgs.std import Header
@@ -89,10 +90,11 @@ class _ClawTwin:
     simulated = True
     period_s = _HOST_PERIOD_S
 
-    def __init__(self, names: _JointNames, world: ClawWorld) -> None:
+    def __init__(self, names: _JointNames, world: ClawWorld, cap_nm: float = _MAX_NM) -> None:
         import mujoco
 
         self._mj, self._names, self.world = mujoco, names, world
+        self._cap_nm = float(cap_nm)
         self.model = mujoco.MjModel.from_xml_string(_mjcf(world))
         self.data = mujoco.MjData(self.model)
         self.data.qpos[0] = world.open_stop_rad if world.start_rad is None else world.start_rad
@@ -138,11 +140,11 @@ class _ClawTwin:
         if mode == "position":
             kp, kd = channel("stiffness", _KP_NM_PER_RAD), channel("damping", _KD_NM_S)
             velocity, feedforward = channel("velocity", 0.0), channel("feedforward_effort", 0.0)
-            cap = min(channel("max_effort", _MAX_NM), _MAX_NM)
+            cap = min(channel("max_effort", self._cap_nm), self._cap_nm)
         else:
             target, kp, velocity, feedforward = math.nan, 0.0, 0.0, 0.0
             kd = _BRAKE_NM_S if mode == "brake" else 0.0
-            cap = _MAX_NM
+            cap = self._cap_nm
         for _ in range(round(self.period_s / _PHYSICS_DT_S)):
             torque = kd * (velocity - float(self.data.qvel[0])) + feedforward
             if math.isfinite(target):
@@ -150,11 +152,29 @@ class _ClawTwin:
             self.data.qfrc_applied[0] = float(np.clip(torque, -cap, cap))
             self._mj.mj_step(self.model, self.data)
 
+    def settings(self) -> dict[str, float]:
+        """The configurable settings as the running twin uses them (HardwareInterface.configure's read back)."""
+        return {"cap_nm": self._cap_nm}
+
+    def configure(self, *, cap_nm: float) -> None:
+        """A runtime write, like the board's maximum_torque register: the jaw stays where it is."""
+        self._cap_nm = float(cap_nm)
+
 
 @dataclass(frozen=True)
 class ClawTwinConfig:
+    """`cap_nm`: the claw servo's torque cap, at most the 0.3 N.m claw_jog commands (sim.homing.fullarm_plant)."""
+
     world: ClawWorld
+    # WHY a declared cap (robot_models PEP 0005 conformance, hardware_interface_agent E004): every servo takes settings, and
+    # the cap is the one every board has; its ceiling is the twin's own _MAX_NM, so a cap above it is refused, never clamped.
+    cap_nm: float = _MAX_NM
+
+    def settings(self) -> dict[str, Value]:
+        """What HardwareInterface.configure may set, with its declared range."""
+        return {"cap_nm": Value(float(self.cap_nm), "N.m", low=0.0, high=_MAX_NM,
+                                source="claw_jog's 0.3 N.m command cap (sim.homing.fullarm_plant)")}
 
     def build(self, rd, config, parameters=None):
         mapping = _JointNames(config.joints, ("claw",), {"revolute_5": "claw"})
-        return _ClawTwin(mapping, self.world)
+        return _ClawTwin(mapping, self.world, self.cap_nm)

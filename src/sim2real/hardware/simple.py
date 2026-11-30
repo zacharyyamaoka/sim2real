@@ -55,17 +55,21 @@ class _Plant:
 
 @dataclass(frozen=True)
 class KinematicConfig:
-    """Measured = commanded: no plant at all. `initial_rad`: where it starts."""
+    """Measured = commanded: no plant at all. `initial_rad`: where it starts. `cap_nm`: the board's torque cap, which bounds the
+    effort it reports (the command's feed-forward, capped like every backend here: min(cap_nm, max_effort))."""
 
     period_s: float = 0.01
     initial_rad: float = 0.0
+    # WHY a cap on a plant with no torque (robot_models PEP 0005 conformance, hardware_interface_agent E004): every servo takes
+    # settings, and the cap is the one every board has; here it bounds the reported effort, as AnalyticalConfig's bounds tau.
+    cap_nm: float = 4.0
 
     def for_run(self, *, initial_rad: float, period_s: float) -> KinematicConfig:
         return dataclasses.replace(self, initial_rad=float(initial_rad), period_s=float(period_s))
 
     def settings(self) -> dict[str, Any]:
         """What HardwareInterface.configure may set, with its declared range (commands.py WHY)."""
-        return {"period_s": period_setting(self.period_s)}
+        return {"cap_nm": cap_setting(self.cap_nm), "period_s": period_setting(self.period_s)}
 
     def build(self, rd: Any, config: Any, parameters: Any = None) -> KinematicBackend:
         joint = _one_joint(config, "KinematicConfig")
@@ -73,12 +77,14 @@ class KinematicConfig:
 
 
 class KinematicBackend(_Plant):
-    """Perfect tracking: the next read is the command (position, velocity; effort = its feed-forward). A stop or a brake stays where
+    """Perfect tracking: the next read is the command (position, velocity; effort = its feed-forward, capped). A stop or a brake stays where
     it is, at rest: a stop's NaN position never reaches the state."""
 
     def write(self, command: ServoCommand, defines: Mapping[str, float] | None = None) -> None:
         if servo_mode(command) == "position":
-            self._q, self._qd, self._tau = float(command.position[0]), optional(command.velocity), optional(command.feedforward_effort)
+            cap = capped(command, self.config.cap_nm)
+            effort = max(-cap, min(cap, optional(command.feedforward_effort)))
+            self._q, self._qd, self._tau = float(command.position[0]), optional(command.velocity), effort
         else:
             self._qd = self._tau = 0.0
         self._t += self.period_s
