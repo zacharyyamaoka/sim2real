@@ -1,0 +1,245 @@
+{
+ "kind": "friction",
+ "can_id": 11,
+ "q0_rad": -0.37176024394408513,
+ "prelude_s": 0.0,
+ "reason": "complete",
+ "post_stop": {
+  "i_d_a": 0.7106415629386902,
+  "i_q_a": -0.4958774745464325,
+  "rotor_rev": 0.5835970044136047,
+  "rows": 10,
+  "t_wall": 1796005144.393051,
+  "s": 0.11074759397888556,
+  "mode": 0.0,
+  "samples": [
+   [
+    1796005144.393051,
+    -0.08975523710250854,
+    -0.11017274111509323,
+    0.5832805037498474,
+    0.0
+   ],
+   [
+    1796005144.4052045,
+    0.7127091288566589,
+    -0.48910555243492126,
+    0.5832884907722473,
+    0.0
+   ],
+   [
+    1796005144.4174597,
+    0.7624454498291016,
+    -0.4848651885986328,
+    0.5835011005401611,
+    0.0
+   ],
+   [
+    1796005144.4295142,
+    0.6540489196777344,
+    -0.5059041976928711,
+    0.5836637616157532,
+    0.0
+   ],
+   [
+    1796005144.441632,
+    0.7082847356796265,
+    -0.495487779378891,
+    0.5835837125778198,
+    0.0
+   ],
+   [
+    1796005144.4537563,
+    0.7077414393424988,
+    -0.496267169713974,
+    0.5836102962493896,
+    0.0
+   ],
+   [
+    1796005144.4657853,
+    0.741029679775238,
+    -0.5388574600219727,
+    0.5836604237556458,
+    0.0
+   ],
+   [
+    1796005144.4777133,
+    0.741304337978363,
+    -0.5384845733642578,
+    0.5836441516876221,
+    0.0
+   ],
+   [
+    1796005144.4898064,
+    0.7085739970207214,
+    -0.49507126212120056,
+    0.5835596919059753,
+    0.0
+   ],
+   [
+    1796005144.5019135,
+    0.7412342429161072,
+    -0.5385785102844238,
+    0.5836480259895325,
+    0.0
+   ]
+  ],
+  "columns": [
+   "wall",
+   "i_d_a",
+   "i_q_a",
+   "rotor_rev",
+   "mode"
+  ]
+ },
+ "args": {
+  "can_id": 11,
+  "cap_nm": 4.0,
+  "amplitude_rad": 0.3,
+  "speed_rad_s": 0.1,
+  "speeds": "0.0500",
+  "plateau_s": 2.0,
+  "gains": "board",
+  "first_direction": 1,
+  "freq_hz": 0.5,
+  "cycles": 2.0,
+  "one_sided": 0,
+  "waypoints": "0:1:0",
+  "origin_rad": null,
+  "kp_scale_cmd": 0.25,
+  "kd_scale_cmd": 1.0,
+  "ilimit_scale_cmd": 1.0,
+  "ilimit_scale_hold": null,
+  "ilimit_hold_ramp_s": 0.0,
+  "ilimit_move_ramp_s": 0.0,
+  "cog_ff_nm": null,
+  "cog_harmonic": 5,
+  "cog_key": "reply",
+  "cog_rotor_per_output": null,
+  "ff_coulomb_nm": 0.0,
+  "ff_band_rad_s": 0.05,
+  "ff_gravity_nm": 0.0,
+  "ff_gravity_bottom_rad": 0.0,
+  "ff_drive_torque_nm": null,
+  "ff_inertia_kg_m2": 0.0,
+  "ff_viscous_nm_per_rad_s": 0.0,
+  "ff_approach_hold_nm": 0.0,
+  "offset_rad": 0.0,
+  "ramp_cycles": 0.0,
+  "f0_hz": 0.5,
+  "f1_hz": 4.0,
+  "chirp_s": 12.0,
+  "steps": 5,
+  "hold_s": 2.0,
+  "samples_q": null,
+  "accel_limit_rad_s2": 0.0,
+  "torque_limit_nm": null,
+  "model_inertia_kg_m2": 0.0,
+  "model_gravity_nm": 0.0,
+  "model_gravity_bottom_rad": 0.0,
+  "model_coulomb_nm": 0.0,
+  "trajectory_limits": "board",
+  "log_control": 0.0,
+  "stop_at_rest": 0.0,
+  "send_time_setpoint": 0.0,
+  "countdown_s": 0,
+  "out": "/archive/datasets/bam_rig/rack_2026-11-29/sim2real_real/pendulum_can11-1129/sessions_raw/fb-8983f9af-tail39/runs",
+  "name": "s49_can11_friction",
+  "kind": "friction",
+  "kp_scale": 0.25,
+  "kd_scale": 1.0
+ },
+ "preflight": {
+  "q": 0.2565582867738735,
+  "qd": -0.0030599504535044554,
+  "tau": 0.0,
+  "mode": 0,
+  "fault": 0,
+  "voltage": 36.0,
+  "i_q": 0.3969792127609253,
+  "temp_c": 31.0,
+  "i_d": 0.6651742458343506,
+  "power_w": 0.0,
+  "rotor_rev": 0.545583188533783,
+  "ff_cog_nm": NaN,
+  "ff_model_nm": NaN,
+  "ilimit_scale_cmd": NaN,
+  "q_control": NaN,
+  "qd_control": NaN,
+  "stop_q_cmd": NaN
+ },
+ "tick_s": 0.01,
+ "commands_at": "plan tick",
+ "send_timing": {
+  "t": "t is the send time: the transport's write stamp after the frame's last byte (the session's fdcanusb drain), else the send's completion; a frame still unsent when its tick is no longer the latest due one is refused at the write and the tick due then is sent instead (refused); a send that went out a whole period or more after its tick is listed (stale), and the next tick catches up",
+  "refused": [],
+  "stale": [],
+  "sends_stamped_at_write": 400,
+  "sends_stamped_at_completion": 0,
+  "stall_rule": "a send 1.5 periods or more after the previous one: the gap, and over the same window, write to write (each send's counters are read at its write stamp, the row's t; at its completion when the transport does not report its write: `sampled`): the loop thread's run-queue wait (/proc/self/task/<tid>/schedstat: waited for a CPU) and on-CPU time, its voluntary (slept) and involuntary (preempted) context switches (getrusage RUSAGE_THREAD), this process's major page faults (waited for memory) and the host's pressure-stall totals (/proc/pressure cpu, memory, io: some / full, in ms); `reply_wait_ms` is the previous send's write to its reply, `cpu` the CPU the loop thread was on when the stall was listed",
+  "stalls": [
+   {
+    "after_tick": 88,
+    "tick": 90,
+    "gap_ms": 21.608559996820986,
+    "run_queue_ms": 13.124413999999973,
+    "major_faults": 0,
+    "on_cpu_ms": 1.4952909999976782,
+    "voluntary_switches": 3.0,
+    "involuntary_switches": 2.0,
+    "pressure_ms": {
+     "cpu_some": 12.335,
+     "cpu_full": 0.0,
+     "memory_some": 2.078,
+     "memory_full": 0.725,
+     "io_some": 4.121,
+     "io_full": 0.0
+    },
+    "reply_wait_ms": 2.888110000640154,
+    "cpu": 19,
+    "sampled": "write"
+   }
+  ]
+ },
+ "bus_lock": {
+  "lock": "/home/bam/.cache/rack-commissioning/bus.272813EF.lock",
+  "mode": "flock LOCK_EX",
+  "holder_pid": 1798800,
+  "acquired_wall": 1796004614.61033,
+  "acquired_utc": "2026-11-30T02:10:14.610Z",
+  "waited_s": 0.0,
+  "kernel_holders": [
+   [
+    1798800,
+    "WRITE"
+   ]
+  ],
+  "robotdx_stopped": [],
+  "released_wall": null,
+  "released_utc": null,
+  "held_s": null
+ },
+ "recorder": "bam_rack_twin.hardware 0.1.0",
+ "joint_trajectory": "joint_trajectory/s49_can11_friction.npz",
+ "schedule": {
+  "digest": "8983f9af056d468d",
+  "version": "bam_rack_twin.schedule/1",
+  "trajectory": "plateaus-s900",
+  "run": "plateaus-s900/fb/kp0.25",
+  "split": "train",
+  "mode": "fb"
+ },
+ "frame_reference": {
+  "can_id": 11,
+  "refused": false,
+  "status": "skipped",
+  "port": "/dev/serial/by-id/usb-mjbots_fdcanusb_272813EF-if00",
+  "reason": "frame check deleted by Zach 2026-11-29",
+  "by": "session preflight (configcheck.check_boards, frame_reference=True, before the recorder and any board)"
+ },
+ "frame_unshift": {
+  "delta_rad": -0.6283185307179586,
+  "raw_npz_sha256": "302eddbaa2bb12cdb274d20544a3925cf266077529387773b6aa8edfd5481a0c",
+  "why": "unshift_session.py"
+ }
+}
