@@ -103,3 +103,42 @@ symbols = [
   "sim2real.sim.homing.mujoco_plant.MujocoRigPlant.tick",
   "sim2real.sim.homing.real_plant.RealRigPlant.tick",
 ]
+
+# Where this package's black boxes sit in a robot (the Black boxes page on robotsdk.dev). `place` is one of robot_sdk's
+# places (tools/sdk_graph/places.py there); `symbol` is the public module, class or function that is the box.
+# Checked against the code by the same `python -m tools.sdk_graph check`.
+
+[[boxes]]
+place = "mind.perception"
+name = "ArUco marker detection"
+symbol = "sim2real.fit.aruco"
+
+[[boxes]]
+place = "mind.world_model"
+name = "ArUco marker bundle adjustment"
+symbol = "sim2real.fit.aruco.bundle_adjust"
+
+[[boxes]]
+place = "interface"
+name = "Real backend (one board over CAN)"
+symbol = "sim2real.hardware.real.RackBoardBackend"
+
+[[boxes]]
+place = "interface"
+name = "MuJoCo backend"
+symbol = "sim2real.hardware.mujoco.MjcfBackend"
+
+[[boxes]]
+place = "interface"
+name = "Kinematic backend"
+symbol = "sim2real.hardware.simple.KinematicBackend"
+
+[[boxes]]
+place = "interface"
+name = "Analytical backend"
+symbol = "sim2real.hardware.simple.AnalyticalBackend"
+
+[[boxes]]
+place = "interface"
+name = "Mock backend (a plan played in one jump of the clock)"
+symbol = "sim2real.hardware.mock.MockBackend"
