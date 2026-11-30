@@ -94,7 +94,18 @@ def gates_match_newest() -> tuple[bool, str]:
 def panel(page, title: str):
     """A view panel by its title (a text panel can mention the same words, so match the panel header, not the body); a tabbed
     panel has no header, so its tab's name counts too."""
-    return page.locator(".dd-panel").filter(has=page.locator(f".dd-panel-h:has-text('{title}'), [role=tab][data-name='{title}']")).first
+    return page.locator(".dd-panel").filter(has=page.locator(
+        f".dd-panel-h:has-text('{title}'), [role=tab][data-name='{title}'], .dv-viewchip-name:text-is('{title}')")).first
+
+
+def drawn(panel_locator, what: str = "tbody tr", timeout: int = 30000):
+    """The first `what` inside a panel once it has drawn. WHY scroll first (data-ui main, re-vendored 2026-11-30): a panel draws
+    its view when it comes into view, so a table below the fold has no rows until it is scrolled to; and since CONTRACT §47 a
+    panel's tabs fold into one chip (.dv-viewchip-name), which panel() matches too."""
+    panel_locator.scroll_into_view_if_needed(timeout=timeout)
+    first = panel_locator.locator(what).first
+    first.wait_for(timeout=timeout)
+    return first
 
 
 def main() -> int:
@@ -133,7 +144,7 @@ def main() -> int:
 
             # 2. runs, newest first
             runs = panel(page, "Runs · newest first")
-            runs.locator("tbody tr").first.wait_for(timeout=30000)
+            drawn(runs)
             page.wait_for_timeout(2500)
             still("2-deployment")
             headers = [h.strip() for h in runs.locator("thead th").all_inner_texts()]
@@ -158,7 +169,7 @@ def main() -> int:
             still("4-gates-layer")
             page.click("#layer")
             page.wait_for_function("!location.search.includes('layer=gates')", timeout=20000)
-            panel(page, "Runs · newest first").locator("tbody tr").first.wait_for(timeout=30000)
+            drawn(panel(page, "Runs · newest first"))
             page.wait_for_timeout(1500)
             check(page.locator(".dd-panel", has_text="Stations × gates").count() == 0 and page.get_attribute("#layer", "aria-pressed") == "false",
                   "the gates layer turns off again (no gate matrix)")

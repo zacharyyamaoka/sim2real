@@ -64,7 +64,7 @@ SHELL_COMMIT = "115e020a22b449a7eff9b306f3a5541e8cbc6341"     # robotparts main,
 ANALYSIS_COMMIT = "f51fc19159e8259856df476e6b6b2f6ea0cd635c"  # lane/analysis (PEP 0002): analysis.css, not on main yet
 SHELL_STATIC = ("shell.js", "site.js", "site.css")
 
-# The data-ui kit sim2real already vendors (vendor/data-ui/VENDOR.md); never re-vendored by the site build
+# The data-ui kit sim2real already vendors (vendor/data-ui/VENDOR.json, tools/vendor_kit.sh); never re-vendored by the site build
 KIT = REPO / "vendor" / "data-ui" / "dist"
 KIT_PIN = HERE / "DATA_UI.json"
 KIT_SKIP = ("site/", "python/")
@@ -111,10 +111,10 @@ def check_kit() -> dict:
 
 
 def repin() -> dict:
-    vendor_md = (REPO / "vendor" / "data-ui" / "VENDOR.md").read_text()
-    source = re.search(r"\*\*Source:\*\* (.+?)\n", vendor_md)
-    pin = {"what": "the data-ui kit sim2real already vendors (vendor/data-ui/dist, VENDOR.md), served at /static/data-ui/; never edited, never re-vendored by the site",
-           "source": source.group(1).strip() if source else None, "manifest_sha256": sha256(KIT / "manifest.json"), "files": len(kit_files())}
+    vendor = json.loads((REPO / "vendor" / "data-ui" / "VENDOR.json").read_text())
+    pin = {"what": "the data-ui kit sim2real already vendors (vendor/data-ui/dist, VENDOR.json; tools/vendor_kit.sh), served at /static/data-ui/; never edited, never re-vendored by the site",
+           "source": f"`{vendor['repo']}` {vendor['ref']} @ `{vendor['commit'][:8]}` ({vendor['commit_date'][:10]}): {vendor['subject']}",
+           "manifest_sha256": sha256(KIT / "manifest.json"), "files": len(kit_files())}
     KIT_PIN.write_text(json.dumps(pin, indent=1, ensure_ascii=False) + "\n")
     return pin
 

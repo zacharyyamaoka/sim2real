@@ -157,7 +157,7 @@ calibration routine both ways (routine -> parameters, parameter -> routines), ea
 at every level of the noise ladder (0x, 1x, 3x, 10x: pass, fail, or not run and why) and status. `/parameters/` is the contract's parameters table in
 data-ui: four presets (all, winning model, with results, errors only; each a set of rows showing every model's column group, the example's own fit
 first in all and winning model), a column group per (routine, model), each row's least error marked, a model's group shown or hidden from
-Properties (data-ui CONTRACT §49, vendored as a backport onto d5ede93: `vendor/data-ui/VENDOR.md`).
+Properties (data-ui CONTRACT §49; the kit is data-ui main, vendored by `tools/vendor_kit.sh` and pinned in `vendor/data-ui/VENDOR.json`; history in `docs/data-ui-vendoring.md`).
 
 ## Metrics over a selection, and reports
 

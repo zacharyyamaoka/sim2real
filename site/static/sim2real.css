@@ -247,11 +247,3 @@
 .s2r-comp { margin: 22px 0 6px; }
 .s2r-comp h2 { margin-bottom: 4px; }
 .s2r-comp code { overflow-wrap: anywhere; }
-
-/* WHY (theme check, 2026-11-30): the vendored data-ui table draws an empty cell's "—" at opacity .6, 2.85:1 on white and under
-   4.5:1 on dark, and under 3:1 on a selected row at .8; at 1 it is the kit's own muted ink, still quiet, readable in both modes. data-ui main now hides it (.dv-table .dv-nil { color:
-   transparent }), so this rule goes quiet when the kit is re-vendored. */
-/* :root + td.dv-none: the kit injects `.dv-table td.dv-none .dv-nil { opacity: .6 }` at run time, after this sheet */
-:root .dv-table td.dv-none .dv-nil, :root .dv-table .dv-nil { opacity: 1; }
-/* the 3D card's "3D · Fit" separator: .5 is 2.3:1 on white; data-ui main has .85 */
-:root .dv-scene3d-cubebar .dv-scene3d-dot { opacity: .85; }

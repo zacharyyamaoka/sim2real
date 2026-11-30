@@ -220,8 +220,12 @@ def sha(data: bytes) -> str:
 
 
 def panel(page, title: str):
-    """A data-ui view panel by its header title (or its tab's name in a tabbed panel)."""
-    return page.locator(".dd-panel").filter(has=page.locator(f".dd-panel-h:has-text('{title}'), [role=tab][data-name='{title}']")).first
+    """A data-ui view panel by its header title (or its tab's name in a tabbed panel).
+
+    WHY the view chip too (data-ui main, CONTRACT §47, re-vendored 2026-11-30): at 390 px a panel's tabs fold into one chip
+    (.dv-viewchip-name holds the open view's name), so the tab locator alone loses the panel on a phone-width viewport."""
+    return page.locator(".dd-panel").filter(has=page.locator(
+        f".dd-panel-h:has-text('{title}'), [role=tab][data-name='{title}'], .dv-viewchip-name:text-is('{title}')")).first
 
 
 def open_tab(page, key: str) -> None:

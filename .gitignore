@@ -5,9 +5,9 @@ __pycache__/
 .venv/
 dist/
 .wrangler/
-# Regenerable (python3 dashboards/build.py; vendor/VENDOR.md names the data-ui commit): source + .base files are committed, data is not
+# Regenerable (python3 dashboards/build.py; vendor/data-ui/VENDOR.json names the data-ui commit, tools/vendor_kit.sh writes it): source + .base files are committed, data is not
 vendor/data-ui/*
-!vendor/data-ui/VENDOR.md
+!vendor/data-ui/VENDOR.json
 dashboards/*/*.json
 !dashboards/proposals.json
 dashboards/*/media/

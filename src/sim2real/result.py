@@ -781,9 +781,6 @@ def _page(result: CalibrationResult) -> str:
 body{{margin:0;padding:12px 16px 32px;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}}
 h1{{font-size:19px;margin:0 0 2px}}.sub{{color:var(--mut);margin:0 0 8px;font-size:13px}}details{{color:var(--mut);font-size:12.5px;margin:4px 0 10px}}
 .file{{display:none;border-left:3px solid #c98a12;padding:6px 10px;margin:6px 0;background:var(--note);color:var(--fg)}}
-/* WHY (theme check, 2026-11-30): the vendored kit draws an empty cell's "—" and a group's chevron at opacity .5-.6, under 3:1 in
-   one mode or the other; data-ui main raised them, these match it until the kit is re-vendored */
-:root .dv-table td.dv-none .dv-nil,:root .dv-table .dv-nil{{opacity:1}}:root .dv-chev{{opacity:.85}}
 </style></head><body>
 <h1>{html.escape(result.title)}</h1>
 <p class="sub">Calibration result · before = {html.escape(result.stages[0])} → after = {html.escape(result.stages[-1])} · <code>result.display()</code></p>

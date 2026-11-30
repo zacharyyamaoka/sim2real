@@ -1,4 +1,6 @@
-# Vendored data-ui
+# data-ui vendoring history (moved from vendor/data-ui/VENDOR.md, 2026-11-30)
+
+Since 2026-11-30 the kit is vendored by `tools/vendor_kit.sh` (data-ui's own `data-ui vendor`); `vendor/data-ui/VENDOR.json` records the commit and every file's sha256. Below: the notes VENDOR.md kept until then, unchanged.
 
 A built copy of data-ui, never edited here. Re-vendor it from data-ui; do not patch it in place.
 

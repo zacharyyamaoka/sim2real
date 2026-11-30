@@ -22,7 +22,7 @@ WHY here, in sim2real/type_cards/, and not in RobotDx or robotparts (dispatcher 
 these types, and the other repos are cited by id, never forked: metrics name RobotDx stock-catalog entries
 (io-diagnostics robotdx/diagnostics/catalog.py at ROBOTDX_COMMIT), parameters name robotparts model terms
 ("robotparts:<model>.<term>") and bam_rack_twin's TwinParameters, views name data-ui gallery templates at the commit
-vendor/data-ui/VENDOR.md records. What they lack is listed as `proposed` with the gap named, so the gap list is generated.
+vendor/data-ui/VENDOR.json records. What they lack is listed as `proposed` with the gap named, so the gap list is generated.
 WHY "type_cards" and not "types": a top-level package named `types` shadows Python's stdlib module of that name.
 v2 (Zach, PROJECT - Sim2Real, "Proposed Work Flow Nov 5 2026"; type_cards/CONTRACT.md): every card also holds a ladder of model
 rungs (type_cards/ladders.py: physics, its wear variant, a grey-box residual and a black-box net, each counted and referenced), the
@@ -33,6 +33,7 @@ type_cards/calibration.py and the references type_cards/references.py, every one
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -57,9 +58,8 @@ RACK_TWIN = "bam_ws main b5600075, src/dev/bam_rack_twin"
 
 
 def data_ui_commit() -> str:
-    """The data-ui commit sim2real vendors (vendor/data-ui/VENDOR.md's Source line)."""
-    text = (REPO / "vendor" / "data-ui" / "VENDOR.md").read_text()
-    return re.search(r"\*\*Source:\*\*.*?@ `([0-9a-f]+)`", text).group(1)
+    """The data-ui commit sim2real vendors (vendor/data-ui/VENDOR.json, written by data-ui's vendor tool: tools/vendor_kit.sh)."""
+    return json.loads((REPO / "vendor" / "data-ui" / "VENDOR.json").read_text())["commit"][:8]
 
 
 def robotdx_catalog():
