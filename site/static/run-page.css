@@ -5,7 +5,7 @@
 .s2r-runtags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 4px; }
 .s2r-rtag { display: inline-block; padding: 1px 9px; border-radius: 11px; font-size: 12.5px; font-weight: 600; line-height: 20px; white-space: nowrap;
   color: var(--ink2); box-shadow: inset 0 0 0 1px var(--rule); }
-.s2r-rtag-config[data-value="not recorded"] { color: var(--s2r-none); }
+.s2r-rtag-config[data-value="not recorded"] { color: var(--s2r-none-ink); }
 .s2r-rtag-config:not([data-value="not recorded"]) { color: var(--s2r-pass); background: var(--s2r-pass-bg); box-shadow: none; }
 .s2r-rtag-more { color: var(--ink3); font-size: 12.5px; }
 .s2r-caveat { margin: 6px 0 12px; padding: 6px 10px; border-left: 3px solid var(--rule); background: var(--bg2); font-size: 13px; color: var(--ink2);

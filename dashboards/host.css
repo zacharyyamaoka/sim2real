@@ -59,3 +59,7 @@ data-dashboard { display: block; }
   .switcher label { flex: 1; min-width: 0; }
   .switcher select { width: 100%; max-width: none; }
 }
+
+/* WHY (theme check, 2026-11-30): the vendored kit's 3D card separator "·" is opacity .5, 2:1 on white and 2.5:1 on dark;
+   data-ui main has .85, this matches it until the kit is re-vendored */
+:root .dv-scene3d-cubebar .dv-scene3d-dot { opacity: .85; }  /* :root: the kit injects its rule at run time, after this sheet */

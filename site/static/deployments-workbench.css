@@ -79,9 +79,9 @@ body[data-page="deployments-workbench"] > footer { display: none; }
 .dw .chip { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border-radius: 10px; font-size: 12px; font-weight: 600; line-height: 20px; white-space: nowrap; }
 .dw .chip.pass { color: var(--pass); background: var(--pass-bg); } .dw .chip.fail { color: var(--fail); background: var(--fail-bg); }
 .dw .chip.watch { color: var(--warn); background: var(--warn-bg); }
-.dw .chip.not_observable, .dw .chip.not_run, .dw .chip.none, .dw .chip.observed { color: var(--none); background: var(--none-bg); font-weight: 550; }
+.dw .chip.not_observable, .dw .chip.not_run, .dw .chip.none, .dw .chip.observed { color: var(--s2r-none-ink, var(--none)); background: var(--none-bg); font-weight: 550; }
 .dw .chip.real { color: var(--real); background: color-mix(in srgb, var(--real) 14%, transparent); }
-.dw .chip.sim { color: var(--sim); background: color-mix(in srgb, var(--sim) 14%, transparent); }
+.dw .chip.sim { color: var(--s2r-sim-ink, var(--sim)); background: color-mix(in srgb, var(--sim) 14%, transparent); }
 .dw .chip.tag { color: var(--ink2); background: transparent; box-shadow: inset 0 0 0 1px var(--rule); font-weight: 550; }
 .dw .was { color: var(--was); font-size: .86em; white-space: nowrap; }
 .dw .up { color: var(--pass); } .dw .down { color: var(--fail); } .dw .flat { color: var(--ink3); }

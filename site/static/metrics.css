@@ -57,7 +57,7 @@ body[data-page="metrics"] .mpane, body[data-page="reports"] .mpane { position: r
 .s2r-lv-ok { color: var(--s2r-pass); background: var(--s2r-pass-bg); }
 .s2r-lv-warning { color: var(--s2r-warn); background: var(--s2r-warn-bg); }
 .s2r-lv-error { color: var(--s2r-fail); background: var(--s2r-fail-bg); }
-.s2r-lv-unknown { color: var(--s2r-none); background: var(--s2r-none-bg); }
+.s2r-lv-unknown { color: var(--s2r-none-ink); background: var(--s2r-none-bg); }
 
 .s2r-mcoverage { margin-top: 18px; }
 .s2r-trust { max-width: 78ch; color: var(--ink2); }

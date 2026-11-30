@@ -36,7 +36,7 @@
 .s2r-chip { display: inline-block; padding: 0 7px; border-radius: 10px; font-size: 12px; font-weight: 550; line-height: 19px; white-space: nowrap;
   color: var(--ink2, var(--ink)); background: var(--s2r-none-bg, #eef0f2); }
 .s2r-chip-real { color: var(--data-series-1); background: color-mix(in srgb, var(--data-series-1) 13%, transparent); }
-.s2r-chip-sim { color: var(--data-series-2); background: color-mix(in srgb, var(--data-series-2) 13%, transparent); }
+.s2r-chip-sim { color: var(--s2r-sim-ink, var(--data-series-2)); background: color-mix(in srgb, var(--data-series-2) 13%, transparent); }
 .s2r-chip-tag { color: var(--ink2, var(--ink)); background: transparent; box-shadow: inset 0 0 0 1px var(--rule); }
 
 /* the status tree (ui_shared.status_tree, static/ui-shared.js): RobotDx's device tree as Zach showed it (2026-11-06), a run's entities with

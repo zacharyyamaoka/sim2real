@@ -11,9 +11,13 @@
   --data-series-1: #2a78d6; --data-series-2: #eb6834;
   --s2r-pass: #1d7a3a; --s2r-pass-bg: #e3f3e7; --s2r-fail: #b42318; --s2r-fail-bg: #fbe7e4;
   --s2r-warn: #a15c07; --s2r-warn-bg: #fdf0d9; --s2r-none: #8b9099; --s2r-none-bg: #eef0f2;
+  --s2r-none-ink: #676c75; --s2r-sim-ink: #b8461a;
   /* WHY warn too (data-ui 006e9d5's status tones, CONTRACT §35): left alone, robotparts' --warn (#a8320c, a red-orange) became
      the gate matrix's partial cells, one step from fail's red and close to a model's orange; the site's own amber keeps
      warn its own colour */
+  /* WHY the -ink pair (theme check, 2026-11-30): grey #8b9099 on its #eef0f2 chip (2.8:1) and the model orange on its 13% tint
+     (2.7:1) were under 3:1 as TEXT in light mode; text takes the -ink tone, fills and borders keep the original colour, and dark
+     mode's ink is the colour it already had */
   --data-good: var(--s2r-pass); --data-bad: var(--s2r-fail); --data-warn: var(--s2r-warn);
 }
 @media (prefers-color-scheme: dark) {
@@ -23,6 +27,7 @@
     --data-series-1: #3987e5; --data-series-2: #d95926;
     --s2r-pass: #4cc06e; --s2r-pass-bg: #12301c; --s2r-fail: #f2685c; --s2r-fail-bg: #3a1512;
     --s2r-warn: #f0a548; --s2r-warn-bg: #3a2a0e; --s2r-none: #8a8d96; --s2r-none-bg: #1c1d21;
+  --s2r-none-ink: #8a8d96; --s2r-sim-ink: var(--data-series-2);
   }
 }
 :root[data-theme="dark"] {
@@ -31,6 +36,7 @@
   --data-series-1: #3987e5; --data-series-2: #d95926;
   --s2r-pass: #4cc06e; --s2r-pass-bg: #12301c; --s2r-fail: #f2685c; --s2r-fail-bg: #3a1512;
   --s2r-warn: #f0a548; --s2r-warn-bg: #3a2a0e; --s2r-none: #8a8d96; --s2r-none-bg: #1c1d21;
+  --s2r-none-ink: #8a8d96; --s2r-sim-ink: var(--data-series-2);
 }
 :root[data-theme="light"] {
   --band: #3f3f46;
@@ -38,6 +44,7 @@
   --data-series-1: #2a78d6; --data-series-2: #eb6834;
   --s2r-pass: #1d7a3a; --s2r-pass-bg: #e3f3e7; --s2r-fail: #b42318; --s2r-fail-bg: #fbe7e4;
   --s2r-warn: #a15c07; --s2r-warn-bg: #fdf0d9; --s2r-none: #8b9099; --s2r-none-bg: #eef0f2;
+  --s2r-none-ink: #676c75; --s2r-sim-ink: #b8461a;
 }
 /* WHY underlined in the content only: the accent is a neutral ink, so a link in running text needs its line; the shell's
    own links (bar, trail, tabs, tiles) keep robotparts' look */
@@ -65,7 +72,7 @@
 .s2r-v.s2r-pass { color: var(--s2r-pass); background: var(--s2r-pass-bg); }
 .s2r-v.s2r-fail { color: var(--s2r-fail); background: var(--s2r-fail-bg); }
 .s2r-v.s2r-warn, .s2r-v.s2r-partial { color: var(--s2r-warn); background: var(--s2r-warn-bg); }
-.s2r-v.s2r-not_run, .s2r-v.s2r-none { color: var(--s2r-none); background: var(--s2r-none-bg); }
+.s2r-v.s2r-not_run, .s2r-v.s2r-none { color: var(--s2r-none-ink); background: var(--s2r-none-bg); }
 .s2r-blocked { font-size: 12px; font-weight: 650; border: 1px solid var(--ink3); border-radius: 10px; padding: 0 7px; margin-left: 4px; white-space: nowrap; }
 .s2r-gchips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
 .s2r-gline .s2r-gchips { display: inline-flex; margin: 0 0 0 4px; vertical-align: middle; }
@@ -73,7 +80,7 @@
 .s2r-gchip.s2r-pass { color: var(--s2r-pass); background: var(--s2r-pass-bg); }
 .s2r-gchip.s2r-fail { color: var(--s2r-fail); background: var(--s2r-fail-bg); border-color: var(--s2r-fail); }
 .s2r-gchip.s2r-warn, .s2r-gchip.s2r-partial { color: var(--s2r-warn); background: var(--s2r-warn-bg); }
-.s2r-gchip.s2r-not_run { color: var(--s2r-none); background: var(--s2r-none-bg); }
+.s2r-gchip.s2r-not_run { color: var(--s2r-none-ink); background: var(--s2r-none-bg); }
 
 /* the stations x gates matrix */
 .s2r-scroll { overflow-x: auto; max-width: 100%; }
@@ -88,7 +95,7 @@
 .s2r-cell.s2r-pass { background: var(--s2r-pass-bg); color: var(--s2r-pass); }
 .s2r-cell.s2r-fail { background: var(--s2r-fail); color: #fff; }
 .s2r-cell.s2r-warn, .s2r-cell.s2r-partial { background: var(--s2r-warn-bg); color: var(--s2r-warn); }
-.s2r-cell.s2r-not_run, .s2r-cell.s2r-none { background: var(--s2r-none-bg); color: var(--s2r-none); }
+.s2r-cell.s2r-not_run, .s2r-cell.s2r-none { background: var(--s2r-none-bg); color: var(--s2r-none-ink); }
 .s2r-cell a:hover { outline: 2px solid var(--ink); border-radius: 4px; }
 .s2r-legend { font-size: 12.5px; color: var(--ink2); }
 
@@ -240,3 +247,11 @@
 .s2r-comp { margin: 22px 0 6px; }
 .s2r-comp h2 { margin-bottom: 4px; }
 .s2r-comp code { overflow-wrap: anywhere; }
+
+/* WHY (theme check, 2026-11-30): the vendored data-ui table draws an empty cell's "—" at opacity .6, 2.85:1 on white and under
+   4.5:1 on dark, and under 3:1 on a selected row at .8; at 1 it is the kit's own muted ink, still quiet, readable in both modes. data-ui main now hides it (.dv-table .dv-nil { color:
+   transparent }), so this rule goes quiet when the kit is re-vendored. */
+/* :root + td.dv-none: the kit injects `.dv-table td.dv-none .dv-nil { opacity: .6 }` at run time, after this sheet */
+:root .dv-table td.dv-none .dv-nil, :root .dv-table .dv-nil { opacity: 1; }
+/* the 3D card's "3D · Fit" separator: .5 is 2.3:1 on white; data-ui main has .85 */
+:root .dv-scene3d-cubebar .dv-scene3d-dot { opacity: .85; }
