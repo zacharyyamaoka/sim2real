@@ -12,7 +12,7 @@ like a HardwareInterface to a Particular Deployment... we are connecting to some
 Three steps: generate (RobotTwin.from_robot_description), connect (HardwareInterface.from_robot_description), calibrate.
 
 robot_msgs owns the protocol (BackendConfig.build(rd, config, parameters) -> HardwareBackend); the simulators live here
-(mujoco.py, simple.py); the real one (real.py) is a thin layer over the rack's own guarded board stack (bam_rack_twin.hardware: the
+(mujoco.py, simple.py; mock.py: state = command, a plan played in one jump of the clock, injected outcomes); the real one (real.py) is a thin layer over the rack's own guarded board stack (bam_rack_twin.hardware: the
 bus lock, the rackq lease, the config and frame admission), never a raw moteus opener; remote.py is like_keras's attached backend.
 Every module here imports its heavy dependency (bam_rack_twin, like_keras, moteus) lazily.
 """
@@ -23,6 +23,7 @@ from .claw_twin import ClawTwinConfig, ClawWorld
 from .commands import capped, servo_mode
 from .fivebar_twin import FIVEBAR_WORLDS, FivebarTwinConfig, FivebarWorld
 from .fullarm_twin import FullArmContactTwinConfig, FullArmContactWorld
+from .mock import Fault, MockBackend, MockConfig, Outcome
 from .mujoco import MjcfConfig, MujocoConfig, RackTwinBackend
 from .real import RackBoardBackend, ReadInvalid, RealConfig
 from .remote import RemoteConfig
@@ -30,8 +31,8 @@ from .simple import AnalyticalConfig, KinematicConfig
 from .ur5e_twin import Ur5eTwinConfig, Ur5eWorld
 
 __all__ = [
-    "AnalyticalConfig", "ClawTwinConfig", "ClawWorld", "FIVEBAR_WORLDS", "FivebarTwinConfig", "FivebarWorld",
-    "FullArmContactTwinConfig", "FullArmContactWorld", "KinematicConfig", "MjcfConfig", "MujocoConfig",
+    "AnalyticalConfig", "ClawTwinConfig", "ClawWorld", "FIVEBAR_WORLDS", "Fault", "FivebarTwinConfig", "FivebarWorld",
+    "FullArmContactTwinConfig", "FullArmContactWorld", "KinematicConfig", "MjcfConfig", "MockBackend", "MockConfig", "MujocoConfig", "Outcome",
     "ReadInvalid", "RackBoardBackend", "RackTwinBackend", "RealConfig", "RemoteConfig",
     "Ur5eTwinConfig", "Ur5eWorld", "capped", "servo_mode",
 ]
