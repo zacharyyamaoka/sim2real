@@ -19,7 +19,8 @@ every step its own, in its order, and nothing else:
    against its last known frame (the admission; it records the frame pass), then ``board.require_frame_pass``;
 4. ``session.open_session_transport`` (the one guarded, non-blocking transport), ``board._real_controller`` and ``board.Board`` (the
    port-holder check, the record's voltage window), all inside this backend's own event loop;
-5. ``board.preflight(..., allow_holding=True)``: fault, voltage and mode before anything is written.
+5. ``board.preflight(..., allow_holding=True)``: fault, voltage and mode before anything is written; a board found in its latched
+   watchdog timeout (mode 11, left by the last session's final hold) is taken over (``board.take_over``: stop + hold), once.
 
 Any failure on the way releases what was opened (transport, its reader task, the loop, the lock this backend took) and re-raises, so
 a new instance can open at once. Every reply is checked before it is returned (ReadInvalid: empty, partial, non-finite, another
@@ -179,6 +180,15 @@ class RackBoardBackend:
             self.board = self._loop.run_until_complete(open_board())
             first = self._loop.run_until_complete(b.preflight(self.board, 0.0, "sim2real HardwareInterface", allow_holding=True))
             self._check(first, "preflight")
+            if int(first["mode"]) == int(getattr(b, "MODE_TIMEOUT", 11)):
+                # WHY take over (homing_agent run real1129b, CAN 11 2026-11-30 02:32Z): close() ends holding (a rack tool never
+                # ends limp), so once the process exits the board's watchdog fires and LATCHES mode 11 until a stop. The next open's
+                # preflight accepts mode 11 (allow_holding), and its first read then tripped the stock guard: "GuardAbort: CAN 11:
+                # watchdog timeout (mode 11)" 5 s in, nothing moved. The rack's own runners clear that latch with board.take_over
+                # (stop + hold where it is, the same few ms); so does this open, once, before the first read. A timeout DURING a run
+                # still aborts: the guard is unchanged.
+                first = self._check(self._loop.run_until_complete(b.take_over(self.board, self.config.cap_nm / self._opb)),
+                                    "take over")
             self.home_rad = float(first["q"]) * self._opb
             self._frame_known = True
             self._speeds: list[float] = []

@@ -286,11 +286,17 @@ class FakeRack:
     BUS_LOCK = Path("/nonexistent/bus.lock")  # a Path, as bam_rack_twin's: a str default once hid RealConfig's str lock_path
     REPLY_TIMEOUT_S = 0.5
 
-    def __init__(self, *, fail_at: str | None = None, replies=None, uuid: str | None = "e68d08fb-bc19-4e80-9d59-26e1c9624cde"):
+    MODE_TIMEOUT = 11
+
+    def __init__(self, *, fail_at: str | None = None, replies=None, uuid: str | None = "e68d08fb-bc19-4e80-9d59-26e1c9624cde",
+                 latched: bool = False):
         import json
         import tempfile
 
         self.calls: list[str] = []
+        # `latched`: the board sits in mode 11 (its watchdog fired after the last session ended holding), as stock moteus keeps it
+        # until a stop; every default reply says so until set_stop / take_over clears it
+        self.latched = latched
         record = {"schema": "bam-deployment/1", "id": "one-dof-test-rack", "components": [
             {"id": "can11", "type": "moteus_servo", "can_id": 11, "adapter_serial": "272813EF",
              "frame": {"board_frame": "output", "output_per_board": 1.0}, **({"controller_uuid_full": uuid} if uuid else {})},
@@ -323,6 +329,7 @@ class FakeRack:
 
             async def stop(self):
                 stack.calls.append("set_stop")
+                stack.latched = False
 
             def close(self):
                 stack.calls.append("board.close")
@@ -337,7 +344,7 @@ class FakeRack:
     def _reply(self):
         if self.replies:
             return self.replies.pop(0)
-        return {"q": 0.1, "qd": 0.0, "tau": 0.0, "mode": 10.0, "fault": 0.0, "voltage": 36.0}
+        return {"q": 0.1, "qd": 0.0, "tau": 0.0, "mode": 11.0 if self.latched else 10.0, "fault": 0.0, "voltage": 36.0}
 
     # board
     def refuse_port(self, port):
@@ -387,7 +394,15 @@ class FakeRack:
         self.calls.append("hold_here")
         return self._reply()
 
+    async def take_over(self, board, cap_nm):
+        """board.take_over: a mode-11 board is stopped, then held where it is, in the same few ms."""
+        self.calls.append("take_over")
+        self.latched = False
+        return self._reply()
+
     def abort_reason(self, reply, speeds, q0, travel_rad, overspeed_rad_s):
+        if int(reply["mode"]) == self.MODE_TIMEOUT:  # the stock guard's watchdog rule (board.abort_reason)
+            return "watchdog timeout (mode 11)"
         return "travel guard" if abs(reply["q"] - q0) > travel_rad else None
 
     # configcheck / session / rackmap
@@ -678,3 +693,33 @@ def test_real_backend_names_the_records_adapter_explicitly_when_the_tree_can():
     rack.port_of, rack.config_target = port_of, config_target
     _open(rack).close()
     assert asked == [(11, "272813EF", rack.record_path)]
+
+
+def test_a_board_left_in_its_watchdog_timeout_is_taken_over_at_open_not_aborted_on_the_first_read():
+    """WHY (homing_agent run real1129b, CAN 11 2026-11-30 02:32Z): run real1129a's close() held the pendulum (a rack tool ends
+    holding), the process exited, the board's 0.25 s watchdog fired and latched mode 11. 20 s later real1129b's preflight accepted
+    mode 11 (allow_holding) and the very first read tripped the stock guard: "GuardAbort: CAN 11: watchdog timeout (mode 11)". The
+    rack's own runners clear that latch with board.take_over (stop + hold, the same few ms); so does this backend's open, now."""
+    rack = FakeRack(latched=True)
+    backend = _open(rack)
+    assert rack.calls[-2:] == ["preflight", "take_over"]
+    hw = HardwareInterface(pendulum.ROBOT_CONFIG.joints, backend=backend)
+    state = hw.read()  # was GuardAbort
+    assert float(state.position[0]) == pytest.approx(0.1)
+    hw.close()
+
+
+def test_a_board_that_opens_stopped_or_holding_is_not_taken_over():
+    rack = FakeRack()
+    _open(rack).close()
+    assert "take_over" not in rack.calls and "set_stop" not in rack.calls
+
+
+def test_a_watchdog_timeout_during_a_run_still_aborts():
+    """The take-over is an open-time rule only: a board that times out mid-run (a missed feed) still trips the guard."""
+    rack = FakeRack()
+    hw = HardwareInterface(pendulum.ROBOT_CONFIG.joints, backend=_open(rack))
+    rack.latched = True
+    with pytest.raises(GuardAbort, match="watchdog timeout"):
+        hw.read()
+    hw.close()
