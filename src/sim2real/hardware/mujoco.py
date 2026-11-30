@@ -295,18 +295,24 @@ class RackTwinBackend:
 
 @dataclass(frozen=True)
 class MjcfConfig:
-    """A plain MJCF model behind a HardwareInterface, no board twin: `model` (the file), each write steps `period_s` of plant time
-    (whole model timesteps), a position command is a host PD (stiffness, damping, capped) on the joint's actuator-free DOF through
-    qfrc_applied, a stop applies nothing. `initial_rad` None = the model's qpos0; `viewer` opens mujoco's passive window.
+    """A plain MJCF model behind a HardwareInterface, no board twin: `model` (the file; None = the description's own MJCF,
+    `rd.to_mjcf_string()`), each write steps `period_s` of plant time (whole model timesteps), a position command is a host PD
+    (stiffness, damping, capped; a command that names none takes `pid`'s kp / kd per revolution, as AnalyticalConfig) on the joint's
+    actuator-free DOF through qfrc_applied, a stop applies nothing. `initial_rad` None = the model's qpos0; `viewer` opens mujoco's
+    passive window.
+
+    WHY model None (2026-11-30, the CAN 11 deployment's one click): a design description built from CAD is simulated by its own MJCF
+    lowering, so the sim a deployment gets is the description it holds, never a file beside it that can drift.
 
     WHY beside MujocoConfig (2026-11-28): simulate() releases the description's own MJCF with no command (what the description says
     before anything is fitted), which is this backend driven by stops; the rack twin's board is MujocoConfig's."""
 
-    model: str
+    model: str | None
     period_s: float = 0.005
     initial_rad: float | None = None
     cap_nm: float = 4.0
     viewer: bool = False
+    pid: Any = None  # kp / kd per revolution for a command that names no gains (sim2real.generic.Gains); None = 0, as before
 
     def for_run(self, *, initial_rad: float, period_s: float) -> MjcfConfig:
         return dataclasses.replace(self, initial_rad=float(initial_rad), period_s=float(period_s))
@@ -317,17 +323,22 @@ class MjcfConfig:
         if len(config.joints) != 1:
             raise BackendUnavailable(f"MjcfConfig drives one joint; {config.name!r} has {list(config.joints.names)}")
         joint = config.joints.names[0]
-        return MjcfBackend(self, config.joints.key(joint), joint)
+        xml = None
+        if self.model is None:
+            from .design import mjcf_of  # noqa: PLC0415
+
+            xml = mjcf_of(rd)
+        return MjcfBackend(self, config.joints.key(joint), joint, xml=xml)
 
 
 class MjcfBackend:
     simulated = True
 
-    def __init__(self, config: MjcfConfig, key: str, joint: str) -> None:
+    def __init__(self, config: MjcfConfig, key: str, joint: str, *, xml: str | None = None) -> None:
         import mujoco  # noqa: PLC0415  (the sim extra)
 
         self._mj, self.config, self.key, self.joint = mujoco, config, key, joint
-        self.model = mujoco.MjModel.from_xml_path(str(config.model))
+        self.model = mujoco.MjModel.from_xml_string(xml) if xml is not None else mujoco.MjModel.from_xml_path(str(config.model))
         self.data = mujoco.MjData(self.model)
         self._q = int(self.model.joint(joint).qposadr[0])
         self._v = int(self.model.joint(joint).dofadr[0])
@@ -362,9 +373,12 @@ class MjcfBackend:
         if mode == "velocity":
             raise BackendUnavailable("MjcfConfig has no board model to integrate a velocity-mode command (no position target); replay it on "
                                      "MujocoConfig, the rack twin")
+        pid = self.config.pid
+        kp = optional(command.stiffness, default=float(pid.kp) / (2.0 * math.pi) if pid is not None else 0.0)
+        kd = optional(command.damping, default=float(pid.kd) / (2.0 * math.pi) if pid is not None else 0.0)
         if mode == "position":
             self._command = (float(command.position[0]) - self._encoder_shift, optional(command.velocity), optional(command.feedforward_effort),
-                             optional(command.stiffness), optional(command.damping), capped(command, self.config.cap_nm))
+                             kp, kd, capped(command, self.config.cap_nm))
         elif mode == "brake":
             self._command = (math.nan, 0.0, 0.0, 0.0, optional(command.damping), capped(command, self.config.cap_nm))
         else:

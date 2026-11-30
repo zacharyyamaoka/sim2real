@@ -41,10 +41,23 @@ def board_pid():
     return _pipeline()._rack()[2].output_pid()
 
 
+def _is_design(source: Any) -> bool:
+    from .design import is_design  # noqa: PLC0415
+
+    return is_design(source)
+
+
 def servo_values(source: Any) -> dict[str, float]:
-    """The servo's values as plain numbers from a mapping ({name or can11.name: Value | float}), a RobotTwin (its parameters) or a robot
-    description (rd.components: the integrated_servo's priors). None values (a description that states none) are left out."""
-    if hasattr(source, "parameters") and isinstance(getattr(source, "parameters"), Mapping) and SERVO in source.parameters:
+    """The servo's values as plain numbers from a mapping ({name or can11.name: Value | float}), a RobotTwin (its parameters), a robot
+    description (rd.components: the integrated_servo's priors) or a DESIGN description (rd.interfaces: its Actuator, as mounted;
+    design.mounted_values). None values (a description that states none) are left out."""
+    if _is_design(source):
+        # a design description (links, joints, an Actuator with its model): its mounted values from its own MJCF (design.py WHY).
+        # WHY first: a design also has `.parameters` (its models' calibratable values, keyed by actuator), which are not as-mounted
+        from .design import mounted_values  # noqa: PLC0415  WHY lazy: it needs mujoco (the sim extra)
+
+        source = {k: v for k, v in mounted_values(source).items() if k != "joint"}
+    elif hasattr(source, "parameters") and isinstance(getattr(source, "parameters"), Mapping) and SERVO in source.parameters:
         source = source.parameters[SERVO]  # a RobotTwin: {instance: {name: Value}}
     elif isinstance(source, Mapping) and isinstance(source.get(SERVO), Mapping):
         source = source[SERVO]  # a RobotTwin's .parameters itself

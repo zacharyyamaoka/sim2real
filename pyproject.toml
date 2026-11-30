@@ -55,6 +55,9 @@ homing = ["robot-models-lib[contact]>=0.2.0", "scipy>=1.11", "pillow"]
 # remote yet, so the extra resolves on this machine and in a cloud cut that carries it (a first push would make it public).
 # By PyPI name: the release resolves it from PyPI once robot-trajectories is published there.
 trajectories = ["robot-trajectories"]
+# WHY its own extra (2026-11-30, the CAN 11 deployment's gym gate): sim2real.gym is a gymnasium.Env over any HardwareInterface; it is the
+# only module that imports gymnasium, so nothing else pulls it.
+gym = ["gymnasium>=1.0"]
 test = ["pytest>=8", "robot-models-lib[contact]", "scipy>=1.11"]
 
 [tool.uv.sources]
