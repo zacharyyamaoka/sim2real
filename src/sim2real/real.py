@@ -326,8 +326,10 @@ class TwinTransport:
                 synthetic = module.synthetic_runs(d, plan_view, [run])[run["run"]]
                 name = f"s{index + 1:02d}_can{submission.can_id}_{step['kind']}"
                 meta = self._meta(step, stamp, synthetic, opb, index)
-                command = decode(meta, _trajectory(self._columns(synthetic, opb, wall, None, mode_stopped=MODE_STOPPED), submission.can_id), station,
-                                 judged=False)
+                columns = self._columns(synthetic, opb, wall, None, mode_stopped=MODE_STOPPED)
+                if meta["kind"] != "samples":
+                    columns["q_target"] = np.full(columns["t"].size, np.nan)  # the runner's velocity mode: no position target, qd sent
+                command = decode(meta, _trajectory(columns, submission.can_id), station, judged=False)
                 played.append((name, run, meta, command, wall))
                 wall += float(command.t[-1]) + 1.0
             replays = module.replay({name: command for name, _, _, command, _ in played}, {"truth": truth_twin}, workers=self.workers)
@@ -372,14 +374,22 @@ class TwinTransport:
 
     @staticmethod
     def _meta(step: Mapping[str, Any], stamp: Mapping[str, str], synthetic, opb: float, index: int) -> dict:
-        """The run meta the rack runner writes, for what the twin played. WHY kind "samples" whatever the step's kind: the twin played the
-        run's sampled target in position mode (the oracle's tape: a velocity kind replays as the position it integrates to), so its runs say
-        so, and the backend replays them exactly as they were played (bam_rack_twin.evidence.command_semantics reads the kind)."""
+        """The run meta the rack runner writes, for what the twin played. Kind "samples" (the run's sampled target, position mode) for every
+        position-mode step; a step the rack runner plays in velocity mode (bam_rack_twin.evidence.command_semantics: `friction`) keeps its
+        own kind, and the twin plays it as the runner does, position NaN and the tape's velocity (TwinTransport.play).
+
+        WHY the runner's own kind (2026-11-30, the first real CAN 11 fit): the twin wrote friction plateaus as position samples, so the
+        sealed rehearsal never exercised the velocity-mode replay the real runs need, and the real fit crashed on it. The backend replays
+        each run exactly as it was played, since command_semantics reads the kind."""
+        from bam_rack_twin.evidence import command_semantics  # noqa: PLC0415
+
         semantics = synthetic.run.semantics
         args = {key: value for key, value in step.items() if key not in ("kind", "label", "schedule")}
         args.update(cap_nm=float(semantics.maximum_torque_board_nm), kp_scale=float(semantics.kp_scale), kd_scale=float(semantics.kd_scale),
                     ilimit_scale_cmd=float(semantics.ilimit_scale))
-        return {"kind": "samples", "step_kind": step["kind"], "can_id": int(step["can_id"]), "q0_rad": float(synthetic.run.arrays["q"][0]),
+        runner = command_semantics(str(step["kind"]), args)
+        kind = str(step["kind"]) if runner is not None and runner.command_mode == "velocity" else "samples"
+        return {"kind": kind, "step_kind": step["kind"], "can_id": int(step["can_id"]), "q0_rad": float(synthetic.run.arrays["q"][0]),
                 "reason": "complete (twin transport)", "args": args, "schedule": dict(stamp), "label": step.get("label", ""),
                 "session_step": index + 1, "transport": "sim2real.real.TwinTransport"}
 
@@ -1122,7 +1132,15 @@ class RealReport(TwinReport):
 
 def _floor(runs: Mapping[str, Any], channel: str):
     """T1 over the floor runs: sim2real.metrics.series.repeat_floor, each run (t from 0, its whole command: position, velocity and the
-    feed-forward it carried, each against its own same-input tolerance, the response: the motor encoder or the link camera)."""
+    feed-forward it carried, each against its own same-input tolerance, the response: the motor encoder or the link camera).
+
+    WHY a repeat can be dropped although it played the floor tape (measured 2026-11-30 on the first real CAN 11 session, r1..r5): the rack
+    runner starts a waypoints tape from where the joint rests, so its first leg (0.9 s here) is a move from the rest angle to the tape's
+    origin, and the pendulum rests anywhere in its stiction band. r2, r3 and r5 each followed a floor run that ended on the origin and
+    agree within 0.05 mrad; r1 (after the preflight) began 30 mrad up and r4 (after a sweep) 20 mrad up, their first legs 2.7-7.8 mrad RMS
+    off the others against a 0.17 mrad same-input tolerance. That refusal is intended (2026-11-12: different commands are never pooled), so
+    the floor came out of 3 repeats. The fix is the plan's: a floor bracket that starts its repeats on the origin (an unscored primer run
+    first), not a looser tolerance here."""
     from bam_rack_twin.evidence import logged_feedforward_output_nm  # noqa: PLC0415
 
     series = []

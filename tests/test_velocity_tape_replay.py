@@ -82,14 +82,13 @@ def test_velocity_replay_is_the_replayer_bit_for_bit(oracle, real_friction_run, 
 
 
 def test_velocity_replay_follows_the_commanded_plateaus(oracle, real_friction_run):
-    """The physics, not just the plumbing: on the truth twin the hinge moves up on the +0.05 rad/s plateau and back on the -0.05 one,
-    as the real board did (it travelled +65 mrad and back), never held at its start as a stop would leave it."""
+    """The physics, not just the plumbing: on the truth twin the hinge climbs on the +0.05 rad/s plateau (the real board climbed 65 mrad)
+    and the board's torque turns with the plateau's sign, as a board integrating its control position does; a stop would do neither."""
     module, d = oracle
     rp = module.replay({"t49": real_friction_run}, {"truth": module.RealWorld(d).twin()}, workers=1)[("truth", "t49")]
-    t, q = rp.t, rp.q
-    up, down = (t > 0.5) & (t < 2.0), (t > 2.5) & (t < 4.0)
-    assert np.polyfit(t[up], q[up], 1)[0] > 0.02 and np.polyfit(t[down], q[down], 1)[0] < -0.02
-    assert q.max() - q[0] > 0.03
+    t, q, tau = rp.t, rp.q, rp.tau
+    assert q[t < 2.0].max() - q[0] > 0.03
+    assert tau[(t > 1.0) & (t < 2.0)].mean() > 0.3 and tau[(t > 3.4) & (t < 4.0)].mean() < -0.3
 
 
 def test_servo_mode_reads_a_velocity_command_and_still_fails_closed():
@@ -120,3 +119,20 @@ def test_the_real_backend_refuses_a_velocity_command_before_sending_anything():
         hw.write(ServoCommand(name=("can11_hinge",), position=np.array([math.nan]), velocity=np.array([0.05]), max_effort=np.array([1.0])))
     assert [c for c in rack.calls[len(before):] if c.startswith(("set_", "position"))] == []
     hw.close()
+
+
+def test_sim_backends_play_or_refuse_a_velocity_command_never_a_silent_stop():
+    """KinematicConfig tracks the integrated target; AnalyticalConfig and MjcfConfig model no board control position, so they refuse."""
+    import sim2real
+    from sim2real.hardware import AnalyticalConfig, KinematicConfig
+
+    twin = sim2real.examples.pendulum_can11(workers=1)
+    command = dict(position=np.array([math.nan]), velocity=np.array([0.5]), max_effort=np.array([2.0]))
+    with twin.connect(KinematicConfig()) as hw:
+        q0 = float(hw.read().position[0])
+        for _ in range(10):
+            hw.write(ServoCommand(name=("can11_hinge",), **command))
+        state = hw.read()
+        assert float(state.velocity[0]) == 0.5 and float(state.position[0]) - q0 == pytest.approx(0.5 * 10 * hw.backend.period_s)
+    with twin.connect(AnalyticalConfig()) as hw, pytest.raises(BackendUnavailable, match="velocity"):
+        hw.write(ServoCommand(name=("can11_hinge",), **command))

@@ -309,6 +309,10 @@ class RackBoardBackend:
         """Apply an opted-in encoder define, then send the command in the resulting frame."""
         self._open_or_raise()
         mode = servo_mode(command)
+        if mode == "velocity":
+            # WHY refused, before anything is sent: velocity mode on the rack is the rack runner's (bam_rack_twin.hardware, its own
+            # measured-q window guard for velocity steps); this backend's travel guard checks a position target, and a velocity has none
+            raise BackendUnavailable("the real backend sends position targets only; a velocity-mode command (position NaN) is the rack runner's")
         q = float(command.position[0])
         if defines:
             self._define(defines, q if mode == "position" else None)

@@ -7,6 +7,13 @@ position target, the bench's real backend clamped the NaN to its window edge and
 - `mode` "stop" is limp (moteus make_stop), "brake" is make_brake;
 - a "position" command whose position is not finite, or whose max_effort is 0, is a stop too (fail closed);
 - the torque cap is min(the backend's cap, max_effort) when max_effort is finite.
+
+A velocity command is the one exception, and only when it says so on every field: position NaN, a finite velocity and a finite,
+positive max_effort (mode None or "position") is "velocity" (robot_msgs ServoCommand: NaN position = "no position target (velocity
+or effort only, as moteus)"; the board integrates its control position from the velocity, starting where it is). WHY (2026-11-30, the
+first real CAN 11 calibrate(on="real")): the rack runner plays the friction plateaus that way (bam_rack_twin.hardware.board sends
+position NaN), and replaying those tapes as stops made 12 real runs unusable. A JCC stop tick (mode "stop", cap 0), a limp joint (cap
+0) and a bare NaN position (no velocity or no cap) all stay stops. A backend that cannot play velocity mode refuses it.
 """
 
 from __future__ import annotations
@@ -36,15 +43,22 @@ def period_setting(period_s: float, watchdog_s: float = BOARD_WATCHDOG_S):
 
 
 def servo_mode(command: ServoCommand, index: int = 0) -> str:
-    """``"position"``, ``"stop"`` or ``"brake"`` for servo `index` (robot_msgs SERVO_MODES), failing closed (module WHY)."""
+    """``"position"``, ``"stop"`` or ``"brake"`` for servo `index` (robot_msgs SERVO_MODES), or ``"velocity"`` for a command that names
+    a velocity and a cap and no position, failing closed (module WHY)."""
     mode = "position" if command.mode is None else str(command.mode[index])
     if mode != "position":
         return mode
-    if not math.isfinite(float(command.position[index])):
-        return "stop"
     if command.max_effort is not None and float(command.max_effort[index]) == 0.0:
         return "stop"
+    if not math.isfinite(float(command.position[index])):
+        return "velocity" if _velocity_command(command, index) else "stop"
     return "position"
+
+
+def _velocity_command(command: ServoCommand, index: int) -> bool:
+    velocity, cap = command.velocity, command.max_effort
+    return (velocity is not None and math.isfinite(float(velocity[index])) and cap is not None and math.isfinite(float(cap[index]))
+            and float(cap[index]) > 0.0)
 
 
 def capped(command: ServoCommand, cap: float, index: int = 0) -> float:

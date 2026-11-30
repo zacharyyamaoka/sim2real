@@ -81,7 +81,13 @@ class KinematicBackend(_Plant):
     it is, at rest: a stop's NaN position never reaches the state."""
 
     def write(self, command: ServoCommand, defines: Mapping[str, float] | None = None) -> None:
-        if servo_mode(command) == "position":
+        mode = servo_mode(command)
+        if mode == "velocity":
+            # WHY perfect tracking of the integrated target (commands.servo_mode): the board's control position runs at the velocity
+            self._qd = optional(command.velocity)
+            self._q += self._qd * self.period_s
+            self._tau = 0.0
+        elif mode == "position":
             cap = capped(command, self.config.cap_nm)
             effort = max(-cap, min(cap, optional(command.feedforward_effort)))
             self._q, self._qd, self._tau = float(command.position[0]), optional(command.velocity), effort
@@ -147,6 +153,9 @@ class AnalyticalBackend(_Plant):
 
     def write(self, command: ServoCommand, defines: Mapping[str, float] | None = None) -> None:
         mode = servo_mode(command)
+        if mode == "velocity":
+            raise BackendUnavailable("AnalyticalConfig models no board control position to integrate a velocity-mode command; replay it on "
+                                     "MujocoConfig, the rack twin")
         d = self.plant
         self._brake = mode == "brake"
         kp, kd = optional(command.stiffness, default=d["kp_nm_rad"]), optional(command.damping, default=d["kd_nm_s_rad"])

@@ -10,7 +10,7 @@ piece of code drives. Now each replay is a HardwareInterface built by HardwareIn
 (MujocoConfig by default; `world=` swaps it: AnalyticalConfig, KinematicConfig, a core reached through RemoteConfig), driven row by
 row by play(). The Replayer's two cost savers stay: one job per (twin digest, physics dt, run), in worker processes.
 
-A row is a command: position = q_target, velocity = qd_target, feedforward_effort = the run's feed-forward (bam_rack_twin's own
+A row is a command: position = q_target (NaN on a velocity-mode tape: commands.servo_mode), velocity = qd_target, feedforward_effort = the run's feed-forward (bam_rack_twin's own
 coulomb + logged feed-forward), stiffness / damping = the run's kp / kd scale x the board's gains, max_effort = the run's cap,
 header.stamp = the row's time. A simulator with a stamps clock (MujocoConfig(clock="stamps")) is moved to each row's stamp
 (advance), so a logged tape replays on its own clock exactly as JointTwin.replay rounds it; any other backend runs one period per
@@ -45,15 +45,19 @@ def commands(run, pid, joint: str) -> list[ServoCommand]:
     semantics = run.run.semantics
     if semantics is None:
         raise ValueError(f"{run.run.name}: kind {run.run.kind!r} has no command semantics; it cannot be replayed")
-    if semantics.command_mode == "velocity":
-        # WHY refused: a ServoCommand with a NaN position is a stop (commands.servo_mode, fail closed), never a velocity command
-        raise BackendUnavailable(f"{run.run.name}: a velocity-mode tape has no position target to send through a HardwareInterface")
+    # WHY a velocity-mode tape plays as sent (2026-11-30, the first real CAN 11 fit): the rack runner plays the friction plateaus with
+    # position NaN (the board integrates qd from where it is); each row goes out as position NaN + its velocity + its cap, which
+    # commands.servo_mode reads as "velocity" (a NaN position with no velocity or no cap stays a stop). Refusing it lost 12 real runs.
+    velocity_mode = semantics.command_mode == "velocity"
     rows = run.t.size
     feedforward = rack.coulomb_feedforward_output_nm(semantics, run.station, run.qd_target) + rack.logged_feedforward_output_nm(
         run.run.arrays, run.station, rows=rows)
     kp, kd = gains(pid)
     stiffness, damping, cap = semantics.kp_scale * kp, semantics.kd_scale * kd, float(run.maximum_torque_nm)
-    return [ServoCommand(name=(joint,), position=np.array([float(run.q_target[k])]), velocity=np.array([float(run.qd_target[k])]),
+    if not math.isfinite(cap) or cap <= 0.0:
+        raise ValueError(f"{run.run.name}: a tape's cap must be finite and positive (it is {cap}); a zero cap is a stop on every row")
+    position = np.full(rows, np.nan) if velocity_mode else np.asarray(run.q_target, float)
+    return [ServoCommand(name=(joint,), position=np.array([float(position[k])]), velocity=np.array([float(run.qd_target[k])]),
                          feedforward_effort=np.array([float(feedforward[k])]), stiffness=np.array([stiffness]), damping=np.array([damping]),
                          max_effort=np.array([cap]), header=Header(stamp=float(run.t[k]))) for k in range(rows)]
 

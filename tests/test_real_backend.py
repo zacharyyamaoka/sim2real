@@ -291,15 +291,22 @@ def test_the_runs_come_back_through_the_door_equal_to_the_oracles_own_measuremen
     rows = [r for r in plan.document["runs"] if r["run"] in played.keep]
     world = module.RealWorld(pipeline.d, workers=2)
     tapes = module.synthetic_runs(pipeline.d, plan, rows)
-    replays = module.replay(tapes, {"truth": world.twin()}, workers=2)
     by_id = {t["id"]: t for t in plan.document["trajectories"]}
+    # WHY a velocity kind's oracle is its tape in velocity mode (2026-11-30): the twin plays a step the rack runner plays in velocity mode
+    # (friction plateaus) as the runner does, position NaN + the tape's velocity, so the rehearsal exercises the real runs' replay path
+    velocity = {r["run"] for r in rows if by_id[r["trajectory"]]["runner_kind"] == "friction"}
+    assert velocity, "the played runs hold a velocity-mode step, or this test no longer covers the runner's velocity path"
+    tapes = {name: tape if name not in velocity else dataclasses.replace(
+        tape, q_target=np.full(tape.t.size, np.nan), run=dataclasses.replace(tape.run, semantics=dataclasses.replace(tape.run.semantics, command_mode="velocity")))
+        for name, tape in tapes.items()}
+    replays = module.replay(tapes, {"truth": world.twin()}, workers=2)
     for row in rows:
         name = row["run"]
         oracle = module.measured_run(name, row["family"], by_id[row["trajectory"]]["runner_kind"] or "", tapes[name], replays[("truth", name)],
                                      world.noise, module.noise_rng(world.seed, "commissioning", name))
         mine = got[name]
         for channel in ("t", "q", "qd", "tau", "q_target", "qd_target", "mode"):
-            assert np.array_equal(getattr(mine.output, channel), getattr(oracle.output, channel)), (name, channel)
+            assert np.array_equal(getattr(mine.output, channel), getattr(oracle.output, channel), equal_nan=True), (name, channel)
         assert np.array_equal(mine.q_link, oracle.q_link), name
         assert (mine.family, mine.kind) == (oracle.family, oracle.kind)
         a, b = mine.output.run.semantics, oracle.output.run.semantics
@@ -531,7 +538,9 @@ def test_on_real_over_the_twin_recovers_the_sealed_truth_and_returns_a_calibrati
     # WHY `twinned` is printed, not asserted, on the twin's world (measured 2026-11-15: a twin at the exact truth read 11x on the shortest held-out run): eval replays each
     # run from its measured start, 20 urad of encoder noise off the command, and CAN 11's stick-slip under ki 16000 amplifies it, while the
     # world's floor repeats all start exactly on the command, so its floor (the encoder's noise alone) excludes that spread. The rack's own
-    # repeats start where the joint really rests, so T1 there carries it, and T2 is its gate.
+    # repeats start where the joint really rests, but T1 pools only repeats whose whole command agrees, and the runner's waypoints tape
+    # begins with a leg from that rest angle: on 2026-11-29 the two repeats that rested elsewhere were refused (real._floor's WHY), so the
+    # rack's T1 carries that spread only once the plan starts every floor repeat on its origin. T2 is its gate.
     print(f"twinned (T2, encoder) on the twin's world: {gates['twinned'].value} ({'pass' if gates['twinned'].passed else 'FAIL'})", flush=True)
     with_eval = fitted.record_.with_evaluation(report.to_dict()).to_dict()
     assert {g["id"] for g in with_eval["evaluation"]["gates"]} == {"floor", "twinned", "held_out_fidelity"}

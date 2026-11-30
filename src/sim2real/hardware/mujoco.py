@@ -251,9 +251,12 @@ class RackTwinBackend:
                 "maximum_torque": (cap,),
                 "watchdog_timeout": (float(self.config.watchdog_s),),
             }
-            if mode != "brake":
+            if mode == "position":
                 board["position"] = (float(command.position[0]) - self._encoder_shift + self._offset,)
             else:
+                # WHY NaN for velocity too (commands.servo_mode): moteus with no position target integrates its control position from
+                # the velocity, starting where the rotor is; bam_sim's moteus model does exactly that for a None position, as
+                # bam_rack_twin's JointTwin.replay sends a velocity-mode tape (tests/test_velocity_tape_replay.py: bit for bit)
                 board["position"] = (math.nan,)
             self._adapter.apply_device_commands({joint: board})
             self._latched = True
@@ -356,6 +359,9 @@ class MjcfBackend:
         if define is not None:
             self._encoder_shift = define - float(self.data.qpos[self._q])
         mode = servo_mode(command)
+        if mode == "velocity":
+            raise BackendUnavailable("MjcfConfig has no board model to integrate a velocity-mode command (no position target); replay it on "
+                                     "MujocoConfig, the rack twin")
         if mode == "position":
             self._command = (float(command.position[0]) - self._encoder_shift, optional(command.velocity), optional(command.feedforward_effort),
                              optional(command.stiffness), optional(command.damping), capped(command, self.config.cap_nm))
