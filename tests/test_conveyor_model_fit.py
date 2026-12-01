@@ -241,6 +241,7 @@ def test_labels_without_rails_leave_rails_unobserved():
     fit = fit_conveyor(tp[belt], NOM, labels=tl[belt], sigma_m=30e-6)
     assert not {"yaw_rad", "left_face_v_m", "right_face_v_m"} & set(fit.free)
     assert fit.model.left_face_v_m == NOM.rail_inner_m
+    assert set(fit.record("touch")["evidence_quantities"]) == {"height_m", "tilt_across_rad", "tilt_along_rad"}
 
 
 def test_touch_record_points_are_the_tips_leading_side():

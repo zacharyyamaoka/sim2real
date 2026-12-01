@@ -294,6 +294,12 @@ class ConveyorFit:
                                  "p95_abs_m": float(np.percentile(np.abs(r), 95))}
         return out
 
+    def observed_quantities(self) -> dict:
+        """The evidence quantities this fit actually moved (a rail nobody touched stays out, not reported as a zero delta)."""
+        need = {"height_m": "height_m", "tilt_across_rad": "roll_rad", "tilt_along_rad": "pitch_rad", "yaw_rad": "yaw_rad",
+                "rail_left_m": "left_face_v_m", "rail_right_m": "right_face_v_m"}
+        return {k: v for k, v in self.model.evidence_quantities().items() if need[k] in self.free}
+
     def record(self, source: str, *, frame: str | None = None, frame_note: str = "", points_file: str | None = None,
                max_inline_points: int = 400, seed: int = 0) -> dict:
         """One bam-conveyor-fit/1 record: the source's points (a file, or a subsample inline), their labels, the fitted model."""
@@ -301,7 +307,7 @@ class ConveyorFit:
         rec = {"schema": SCHEMA, "source": source, "frame": frame or self.frame, "frame_note": frame_note,
                "model": "conveyor", "nominal": asdict(self.model.nominal), "params": self.model.params(),
                "free": list(self.free), "sigma": {k: float(v) for k, v in self.sigma.items()},
-               "derived": self.model.derived(), "evidence_quantities": self.model.evidence_quantities(),
+               "derived": self.model.derived(), "evidence_quantities": self.observed_quantities(),
                "rails_at_ref": self.model.rails_at(float(self.model.nominal.ref_xyz_m[0])),
                "plane_coef": self.model.plane().coef.tolist(), "per_label": self.per_label(),
                "n_points": int(len(self.points)), "n_used": int(used.sum())}
