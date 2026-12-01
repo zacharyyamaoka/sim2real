@@ -71,3 +71,70 @@ def test_the_first_sealed_truth_run_is_the_golden_ones(kp800_record):
     q, qd, tau = (np.array([getattr(s, f)[0] for s in states]) for f in ("position", "velocity", "effort"))
     digest = hashlib.sha256(np.concatenate([q, qd, tau]).tobytes()).hexdigest()[:16]
     assert digest == GOLDEN_FIRST_RUN, f"the sealed truth's first run moved: {digest} (peak |tau| {abs(tau).max():.4f} N.m)"
+
+
+# --- the real rig reads the live record (2026-12-01) ----------------------------------------------------------------------------------
+# WHY (the pin's other half): _rack()'s station is the sealed sim's frozen board, but the rack runner and the real backend apply every
+# kp/kd/ilimit SCALE to the board's ACTUAL configured gains. A scale computed against the pinned kp 200 and sent to the kp 800 board is
+# 4x the stiffness meant; a real run decoded on the pinned station replays at a quarter of the gains it ran under (Station.at returns
+# itself for any time inside the record's newest entry, so the pinned station answers "kp 200" for a run recorded today). Everything
+# that commands, checks or ingests the real rig reads the live record: pipeline._station_live().
+
+NOW = "2026-12-01T00:00:00Z"  # inside the f6d9394ab record's newest entry (2026-11-30T09:22:59Z: kp 800 / kd 12 / ilimit 1.0 / 20 A)
+
+
+def test_the_live_station_is_the_records_newest_and_the_sealed_sim_keeps_its_pin(kp800_record):
+    live = kp800_record._station_live()
+    got = {k: live.board_pid.get(k) for k in ("kp", "kd", "ilimit", "max_current_A")}
+    assert got == {"kp": 800.0, "kd": 12.0, "ilimit": 1.0, "max_current_A": 20.0}, got
+    assert live.output_pid().kp == 800.0 and live.output_pid().kd == 12.0
+    assert kp800_record._rack()[2].output_pid().kp == 200.0, "the sealed-sim tracer still plays its description's board"
+    # the trap the real paths fell into: the pinned station re-dated to a run recorded today is still the pinned one
+    assert kp800_record._rack()[2].at(NOW).board_pid["kp"] == 200.0
+
+
+def test_ingest_decodes_rig_runs_on_the_live_board_and_twin_runs_on_the_pinned_one(kp800_record, tmp_path):
+    from sim2real import real  # noqa: PLC0415
+
+    for transport, kp in ((real.RackTransport(tmp_path), 800.0), (real.HardwareTransport(None, tmp_path), 800.0), (real.TwinTransport(), 200.0)):
+        station = real.ingest_station(transport, kp800_record)
+        # decode -> evidence.to_output_frame re-dates the station to each run's own wall time (Station.at)
+        assert station.at(NOW).output_pid().kp == kp, transport.name
+
+
+def test_the_rack_transport_checks_the_live_station(kp800_record, tmp_path):
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from sim2real import real  # noqa: PLC0415
+
+    station = real.RackTransport(tmp_path).station(SimpleNamespace(twin="pendulum_can11"))
+    assert station.output_pid().kp == 800.0 and station.output_pid().ilimit == 1.0
+
+
+def test_a_hardware_transport_plays_its_tape_on_the_live_board(kp800_record, tmp_path, monkeypatch):
+    """The tape's stiffness is kp_scale x the pid handed to tape.play; the real backend divides it by the LIVE board's kp. Handing it the
+    pinned kp 200 sent a quarter of the scale the schedule names (and logged the schedule's scale): the tape must be built on kp 800."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    import sim2real.hardware.tape as tape  # noqa: PLC0415
+    from sim2real import real  # noqa: PLC0415
+    from sim2real.twin import _sysid  # noqa: PLC0415
+
+    class Played(Exception):
+        pass
+
+    def capture(hw, run, *, pid, pace=False):
+        raise Played(pid, run)
+
+    d = _sysid()[0].load("pendulum_can11")
+    submission = real.emit("pendulum_can11", kp800_record.plan(d), tmp_path / "sub", can_id=11, joint="can11_hinge")
+    monkeypatch.setattr(tape, "play", capture)
+    monkeypatch.setattr(real.HardwareTransport, "_approach", lambda *_args, **_kwargs: None)
+    hw = SimpleNamespace(joint_names=("can11_hinge",), backend=SimpleNamespace(identity={"can_id": 11}), simulated=True, backend_name="fake")
+    transport = real.HardwareTransport(hw, tmp_path / "sub", execute=True)
+    key = next(k for k in submission.sessions if any(s.get("kind") != "pause" for s in submission.plan(k)["steps"]))
+    with pytest.raises(Played) as played:
+        transport._play_session(hw, submission, key)
+    pid, run = played.value.args
+    assert pid.kp == 800.0 and pid.kd == 12.0, pid
+    assert run.station.output_pid().kp == 800.0, "the synthetic tape's station (feed-forward, frame) is the live board too"

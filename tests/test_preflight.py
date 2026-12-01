@@ -299,6 +299,20 @@ def test_a_soak_on_an_unstable_parameter_turns_the_soak_red(golden):
     assert "settle" in soak.why or "guard" in soak.why, soak
 
 
+def test_the_soak_scales_the_shipped_gains_on_the_live_board(golden, monkeypatch):
+    """The soak's kp/kd scales are what the rack runner would send, so they are taken on the board as the live rack record configures it
+    (2026-12-01): the sealed-sim tracer's pinned kp 200 board would report, and play, 4x the stiffness on the kp 800 board of record
+    (bam_ws f6d9394ab; tests/fixtures/one_dof_rack_record_can11_f6d9394ab.json)."""
+    from bam_rack_twin import stations  # noqa: PLC0415
+
+    monkeypatch.setattr(stations, "DEFAULT_RECORD_PATH", REPO / "tests" / "fixtures" / "one_dof_rack_record_can11_f6d9394ab.json")
+    soak = check(sim2real.preflight(golden, soak_s=0.5), "sim_soak")
+    shipped = golden.settings_
+    assert soak.value is not None, soak
+    assert soak.value["kp_scale"] == pytest.approx(shipped["can11.kp_nm_rad"] / (800.0 / TAU), rel=1e-5), soak.value
+    assert soak.value["kd_scale"] == pytest.approx(shipped["can11.kd_nm_s_rad"] / (12.0 / TAU), rel=1e-5), soak.value
+
+
 def test_a_schedule_short_of_equipment_is_unknown_naming_the_items(golden, loaded):
     from sim2real.calibration import Budget, CalibrationConfig  # noqa: PLC0415
 
