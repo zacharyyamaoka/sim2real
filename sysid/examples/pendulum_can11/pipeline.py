@@ -84,6 +84,20 @@ def _board_of_record(live):
     return live.at(at)
 
 
+def _station_live():
+    """CAN 11's station as the LIVE rack record configures it now (its newest config_history entry; to_output_frame re-dates it to a
+    run's own wall time with Station.at). Read fresh on every call: a retune lands in the record while a process runs.
+
+    WHY a second accessor beside _rack() (2026-12-01, tests/test_pendulum_board_pin.py, test_preflight.py): _rack()'s station is the
+    sealed sim's frozen board (kp 200), but the rack runner and the real backend apply every kp/kd/ilimit scale to the board's ACTUAL
+    gains (kp 800 / kd 12 / ilimit 1.0 / 20 A at bam_ws f6d9394ab). Anything that commands, checks or ingests the real rig reads this:
+    a scale taken on the pinned board is 4x the stiffness on the real one, and a rig run decoded on the pinned station replays at a
+    quarter of its gains (the pinned Station.at returns itself inside the record's newest entry). Never use it in the sealed sim."""
+    from bam_rack_twin import stations  # noqa: PLC0415
+
+    return next(s for s in stations.load_stations(stations.DEFAULT_RECORD_PATH) if s.can_id == 11)
+
+
 # --- plan ---------------------------------------------------------------------------------------------------------------------
 
 @dataclass
@@ -153,12 +167,13 @@ class Measured:
     repeat: dict[str, np.ndarray]  # a second camera draw of every held-out run: the floor
 
 
-def synthetic_runs(description, plan: Plan, rows: list[dict]) -> dict:
+def synthetic_runs(description, plan: Plan, rows: list[dict], *, station=None) -> dict:
     """The command tape each planned run sends, as bam_rack_twin.schedule.replay_schedule builds it (an OutputRun whose measured
-    channels are placeholders until a twin answers it)."""
+    channels are placeholders until a twin answers it). `station`: the board it plays on, the sealed sim's pinned one by default;
+    a tape for the real rig passes _station_live()."""
     from bam_rack_twin import schedule as rack_schedule  # noqa: PLC0415
 
-    _, _, station = _rack()
+    station = _rack()[2] if station is None else station
     by_id = {t["id"]: t for t in plan.document["trajectories"]}
     out = {}
     for run in rows:

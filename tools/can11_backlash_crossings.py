@@ -48,7 +48,7 @@ def main(argv=None) -> int:
 
     sysid_describe, oracle, _, _ = real._sysid()
     module, _ = oracle.example_module("pendulum_can11"), sysid_describe.load("pendulum_can11")
-    _, _, station = module._rack()
+    station = module._station_live()  # the rig's live board (pipeline._station_live), never the sealed sim's pin: these are real runs
     runs = {n: r["data"] for n, r in load(args.runs, module, station).items() if n.startswith("backlash-ff-triangle")}
     values = json.loads(args.residuals.read_text())["values"]
     twins = {"M2_gap0": module.twin(values["M2"], "sysid-M2"), "M4_gap15.6": module.twin(values["M4"], "sysid-M4")}

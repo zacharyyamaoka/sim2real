@@ -760,7 +760,10 @@ def _soak(fitted, unit: _Unit, shipped: dict | None, cap: dict, *, soak_s: float
                      f"{error}; robot_trajectories at {ROBOT_TRAJECTORIES})"), None
     from bam_rack_twin import schedule as rack_schedule  # noqa: PLC0415  (the pendulum tracer's runtime: the rack twin)
 
-    _, _, station = module._rack()
+    # WHY the live board, never _rack()'s pinned one (2026-12-01, test_the_soak_scales_the_shipped_gains_on_the_live_board): the scales
+    # below are what the rack runner sends, and it applies them to the board's ACTUAL gains (kp 800 at bam_ws f6d9394ab); taken on the
+    # sealed sim's kp 200 they were 4x the stiffness on the rig. The synthetic run carries this station, so the replay plays its pid too.
+    station = module._station_live()
     pid = station.output_pid()
     # the feed-forward the twin would ship with: the fitted model's gravity, inertia and kinetic Coulomb (the static level less its drop)
     fitted_joint = replace(joint, gravity_nm=values.get("gravity_nm", joint.gravity_nm),

@@ -101,7 +101,7 @@ def main(argv=None) -> int:
 
     sysid_describe, oracle, _, _ = real._sysid()
     module, d = oracle.example_module("pendulum_can11"), sysid_describe.load("pendulum_can11")
-    _, _, station = module._rack()
+    station = module._station_live()  # the rig's live board (pipeline._station_live), never the sealed sim's pin: these are real runs
     runs = load(args.runs, module, station)
     res = json.loads(args.residuals.read_text())
     values = res["values"]

@@ -526,7 +526,9 @@ class HardwareTransport:
 
         sysid_describe, oracle, _, _ = _sysid()
         module, d = oracle.example_module(submission.twin), sysid_describe.load(submission.twin)
-        _, _, station = module._rack()
+        # WHY the live board, never _rack()'s pinned one (2026-12-01): the tape's stiffness is kp_scale x this pid, and the real backend
+        # divides it by the board's ACTUAL kp, so the pinned kp 200 sent a quarter of the schedule's scale to the kp 800 board
+        station = module._station_live()
         document = submission.document()
         rows = {r["run"]: r for r in document["runs"]}
         plan_view = SimpleNamespace(document=document)
@@ -544,7 +546,7 @@ class HardwareTransport:
                 continue
             stamp = dict(step["schedule"])
             run = rows[stamp["run"]]
-            synthetic = module.synthetic_runs(d, plan_view, [run])[run["run"]]
+            synthetic = module.synthetic_runs(d, plan_view, [run], station=station)[run["run"]]
             name = f"s{index + 1:02d}_can{submission.can_id}_{step['kind']}"
             meta = {**TwinTransport._meta(step, stamp, synthetic, opb, index), "transport": "sim2real.real.HardwareTransport",
                     "reason": f"complete (HardwareInterface {hw.backend_name})", "station": identity, "simulated": hw.simulated}
@@ -612,7 +614,7 @@ class RackTransport:
     def station(self, submission: Submission):
         if self._station is None:
             _, oracle, _, _ = _sysid()
-            self._station = oracle.example_module(submission.twin)._rack()[2]
+            self._station = oracle.example_module(submission.twin)._station_live()  # the rig's board, never the sealed sim's pin
         return self._station
 
     def lock_path(self) -> str | None:
@@ -813,6 +815,18 @@ def link_angle(trajectory, link) -> np.ndarray:
     return np.interp(run_wall, link_wall, angle)
 
 
+def ingest_station(transport, module):
+    """The station `transport`'s runs are decoded on (evidence.to_output_frame re-dates it to each run's wall time, Station.at).
+
+    WHY two boards (2026-12-01, tests/test_pendulum_board_pin.py): the twin transport plays the sealed sim, whose board is pinned to the
+    description's (pipeline._rack(), kp 200); every other transport's runs come off the rig, whose board is the live record's
+    (pipeline._station_live(), kp 800 at bam_ws f6d9394ab). Decoding a rig run on the pinned station replays it at a quarter of its
+    gains: Station.at returns the pinned station itself for any time inside the record's newest entry."""
+    if getattr(transport, "name", None) == TwinTransport.name:
+        return module._rack()[2]
+    return module._station_live()
+
+
 def ingest(recording: Recording, submission: Submission, *, station, module, strict: bool = True) -> Ingested:
     """Every run in the recording's session folders read through the door, keyed by its schedule stamp, judged, framed and paired with its
     link angle.
@@ -988,8 +1002,7 @@ class RealRunner:
                 if on_pending is not None:
                     on_pending(submission, pending)   # WHY before it is raised: a ledger ends "pending" naming the submission, never "error"
                 raise
-            _, _, station = module._rack()
-            measured = ingest(recording, submission, station=station, module=module, strict=strict)
+            measured = ingest(recording, submission, station=ingest_station(transport, module), module=module, strict=strict)
             played, purposes = twin_module._played_from(measured), None
             noise = {"transport": transport.name, **dict(recording.noise)}
             moved = dict(recording.meta.get("truth_moved") or {})

@@ -154,6 +154,10 @@ def _bench(monkeypatch, twin, schedule) -> SimpleNamespace:
             return None, None, SimpleNamespace(can_id=11)
 
         @staticmethod
+        def _station_live():  # the rig's board (pipeline._station_live, 2026-12-01): what a rig run is decoded on
+            return SimpleNamespace(can_id=11)
+
+        @staticmethod
         def gear_gap(measurements):
             events.append("gear_gap")
             seen["gear_gap"].append(dict(measurements))

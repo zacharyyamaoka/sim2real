@@ -237,7 +237,7 @@ def rehearse(out: Path, workers: int = 1, against: str = "truth") -> dict:
 
     sysid_describe, oracle, _, _ = real._sysid()
     module, d = oracle.example_module("pendulum_can11"), sysid_describe.load("pendulum_can11")
-    _, _, station = module._rack()
+    station = module._station_live()  # the board the real session plays on (pipeline._station_live), never the sealed sim's pin
     world = module.RealWorld(d)
     truth = {k.split(".", 1)[1]: v for k, v in world.truth.items()}
     twin = world.twin()

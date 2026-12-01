@@ -39,7 +39,7 @@ def main(argv=None) -> int:
     twin = sim2real.examples.pendulum_can11(workers=args.workers)
     sysid_describe, oracle, _, _ = real._sysid()
     module = oracle.example_module("pendulum_can11")
-    _, _, station = module._rack()
+    station = module._station_live()  # the rig's live board (pipeline._station_live), never the sealed sim's pin: these are real runs
     sub = real.Submission.load(args.submission)
     measured = real.ingest(real.RackTransport(args.submission)._recording(sub), sub, station=station, module=module, strict=False)
     floor = {n: r["data"] for n, r in load(args.session_runs, module, station).items()
