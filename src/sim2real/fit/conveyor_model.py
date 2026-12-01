@@ -190,6 +190,14 @@ class ConveyorModel:
         out["width_m"] = float(self.left_face_v_m - self.right_face_v_m)
         return out
 
+    def surface_grid(self, n_u: int = 21, n_v: int = 11, u_range=None) -> np.ndarray:
+        """(n_u, n_v, 3) points of the fitted belt top in the points' frame: u along travel over u_range (default the
+        nominal length, centred on the reference), v across from the right face to the left face."""
+        half = self.nominal.belt_length_m / 2
+        u0, u1 = u_range or (-half, half)
+        u, v = np.meshgrid(np.linspace(u0, u1, n_u), np.linspace(self.right_face_v_m, self.left_face_v_m, n_v), indexing="ij")
+        return self.from_uvw(np.stack([u, v, self.belt_w(u, v)], -1))
+
     # ---- what other tools read ----
     def params(self) -> dict:
         return {k: float(getattr(self, k)) for k in PARAMS}
@@ -310,6 +318,8 @@ class ConveyorFit:
                "derived": self.model.derived(), "evidence_quantities": self.observed_quantities(),
                "rails_at_ref": self.model.rails_at(float(self.model.nominal.ref_xyz_m[0])),
                "plane_coef": self.model.plane().coef.tolist(), "per_label": self.per_label(),
+               "surface": {"xyz_m": np.round(self.model.surface_grid(), 6).tolist(),
+                           "axes": ["u along travel (nominal belt length)", "v across, right face to left face"]},
                "n_points": int(len(self.points)), "n_used": int(used.sum())}
         if points_file:
             rec["points_file"] = points_file
@@ -481,6 +491,12 @@ class BoardFit:
         z = -(a * ref[0] + b * ref[1] + d0) / cc
         return ConveyorModel(nominal, height_m=float(z - ref[2]), roll_rad=roll, pitch_rad=pitch, yaw_rad=yaw)
 
+    def surface_grid(self, n_u: int = 11, n_v: int = 6) -> np.ndarray:
+        """(n_u, n_v, 3) points of the footprint rectangle on the belt plane: the board's area over the whole jog."""
+        a, b, d = self.footprint_m[0], self.footprint_m[1], self.footprint_m[3]
+        s, t = np.meshgrid(np.linspace(0, 1, n_u), np.linspace(0, 1, n_v), indexing="ij")
+        return a + s[..., None] * (b - a) + t[..., None] * (d - a)
+
     def record(self, source: str, nominal: ConveyorNominal, *, frame: str | None = None, frame_note: str = "") -> dict:
         m = self.model(nominal)
         free = ["height_m", "roll_rad", "pitch_rad"] + (["yaw_rad"] if self.direction is not None else [])
@@ -494,6 +510,8 @@ class BoardFit:
                 "plane_coef": self.plane.coef.tolist(),
                 "direction": None if self.direction is None else self.direction.tolist(), "jog_m": self.jog_m,
                 "footprint_m": np.round(self.footprint_m, 6).tolist(), "rms_m": self.rms_m,
+                "surface": {"xyz_m": np.round(self.surface_grid(), 6).tolist(),
+                            "axes": ["along the jog (footprint)", "across (footprint)"]},
                 "n_corners": self.n_corners, "n_frames": self.n_frames,
                 "points_sample": {"xyz_m": np.round(self.points, 6).tolist(), "label": ["board_corner"] * len(self.points)}}
 

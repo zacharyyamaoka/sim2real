@@ -259,6 +259,9 @@ def test_record_and_urdf_round_trip(fits):
     rec = depth.record("depth", frame="camera_true_pose")
     assert rec["schema"] == "bam-conveyor-fit/1" and rec["frame"] == "camera_true_pose"
     assert set(rec["per_label"]) >= {"belt", "rail_left_top", "rail_right_top"}
+    surf = np.asarray(rec["surface"]["xyz_m"])
+    assert surf.shape == (21, 11, 3)
+    assert np.allclose(surf[..., 2], depth.model.surface_z(surf[..., 0], surf[..., 1]), atol=1e-6)
     back = ConveyorModel.from_dict({"nominal": rec["nominal"], "params": rec["params"]})
     assert np.allclose(back.vector(), depth.model.vector())
     urdf = depth.model.to_urdf()
