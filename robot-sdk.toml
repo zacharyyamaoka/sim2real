@@ -104,6 +104,73 @@ symbols = [
   "sim2real.sim.homing.real_plant.RealRigPlant.tick",
 ]
 
+# Added 2026-11-30 from the scanner's own rows: public API the code has that this file did not declare yet.
+
+[[consumes]]
+type = "robot_msgs.control.HardwareInterface"
+symbols = [
+  "sim2real.hardware.tape.play",
+]
+
+[[consumes]]
+type = "robot_msgs.control.Recording"
+symbols = [
+  "sim2real.hardware.camera_settings.locked_settings",
+]
+
+[[consumes]]
+type = "robot_msgs.fiducial.FiducialMount"
+symbols = [
+  "sim2real.hardware.camera_twin.CameraWorld.markers",
+]
+
+[[consumes]]
+type = "robot_msgs.geometry.Pose"
+symbols = [
+  "sim2real.hardware.camera_twin.CameraWorld.camera_pose",
+  "sim2real.hardware.camera_twin.CameraWorld.tool_pose",
+]
+
+[[consumes]]
+type = "robot_msgs.sensor.CameraInfo"
+symbols = [
+  "sim2real.hardware.camera_twin.CameraWorld.intrinsics",
+]
+
+[[produces]]
+type = "robot_msgs.control.HwCommandSequence"
+symbols = [
+  "sim2real.hardware.camera_settings.exposure_probe_sequence",
+]
+
+[[produces]]
+type = "robot_msgs.control.ServoCommand"
+symbols = [
+  "sim2real.hardware.tape.commands",
+]
+
+[[produces]]
+type = "robot_msgs.control.ServoState"
+symbols = [
+  "sim2real.hardware.mock.MockBackend.read",
+  "sim2real.hardware.mujoco.MjcfBackend.read",
+  "sim2real.hardware.mujoco.RackTwinBackend.read",
+  "sim2real.hardware.real.RackBoardBackend.read",
+]
+
+[[produces]]
+type = "robot_msgs.robot.RobotConfig"
+symbols = [
+  "sim2real.generic.description.GenericDescription.robot_config",
+  "sim2real.hardware.tape.robot_config_for",
+]
+
+[[produces]]
+type = "robot_msgs.sensor.CameraSettings"
+symbols = [
+  "sim2real.hardware.camera_settings.locked_settings",
+]
+
 # Where this package's black boxes sit in a robot (the Black boxes page on robotsdk.dev). `place` is one of robot_sdk's
 # places (tools/sdk_graph/places.py there); `symbol` is the public module, class or function that is the box.
 # Checked against the code by the same `python -m tools.sdk_graph check`.
