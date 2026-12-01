@@ -354,6 +354,10 @@ def test_on_real_over_the_twin_plays_the_schedule_and_recovers_the_sealed_truth(
     pytest.importorskip("mujoco", reason="the twin transport replays the rack twin")
     # WHY every replay pool is watched (as tests/test_pendulum_schedule.py): every pendulum replay goes through
     # bam_rack_twin.budget.Replayer, imported at call time, so recording its workers catches any caller that drops the cap
+    # WHY the process pool too (2026-11-30, as tests/test_pendulum_schedule.py): since 4f678d6 the replays fan out in
+    # sim2real.hardware.tape's own concurrent.futures.ProcessPoolExecutor, not the Replayer; the gate is unchanged, only where it looks
+    import concurrent.futures  # noqa: PLC0415
+
     from bam_rack_twin import budget  # noqa: PLC0415
 
     opened = []
@@ -363,7 +367,13 @@ def test_on_real_over_the_twin_plays_the_schedule_and_recovers_the_sealed_truth(
             opened.append(kwargs.get("workers", args[4] if len(args) > 4 else None))
             super().__init__(*args, **kwargs)
 
+    class WatchedPool(concurrent.futures.ProcessPoolExecutor):
+        def __init__(self, max_workers=None, *args, **kwargs):
+            opened.append(max_workers if max_workers is not None else os.cpu_count())
+            super().__init__(max_workers, *args, **kwargs)
+
     monkeypatch.setattr(budget, "Replayer", Watched)
+    monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", WatchedPool)
     fitted = twin.calibrate(on="real", transport=real.TwinTransport(root=tmp_path, workers=WORKERS))
     print(fitted.runs_.summary(), flush=True)
     print(fitted.calibration_.summary(), flush=True)

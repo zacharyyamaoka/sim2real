@@ -85,6 +85,13 @@ def test_calibrate_plays_the_schedule_it_shows(twin, schedule, monkeypatch):
     # WHY every replay pool is watched (added 2026-11-17, the one-click session's point 3): bdfed7d capped workers in SimRunner only;
     # a scheduled routine that calls the pipeline without workers= reopens identify()'s 8-worker pool beside the powered arm. Every
     # pendulum replay goes through bam_rack_twin.budget.Replayer (imported at call time), so recording its workers catches any caller.
+    # WHY the process pool is watched too (2026-11-30): since 4f678d6 (2026-11-28, "every call sim2real makes to a robot goes through
+    # one robot_msgs HardwareInterface") no pendulum replay goes through budget.Replayer any more: sim2real.hardware.tape fans the runs
+    # out in concurrent.futures.ProcessPoolExecutor itself, so watching the Replayer alone saw no pool at all and failed on `opened`
+    # being empty. The gate is unchanged (at least one pool, every pool <= WORKERS); only where it looks moved to the pool constructor
+    # every caller goes through. The Replayer watch stays, so a caller that goes back to it is still counted.
+    import concurrent.futures  # noqa: PLC0415
+
     from bam_rack_twin import budget  # noqa: PLC0415
 
     opened = []
@@ -94,7 +101,13 @@ def test_calibrate_plays_the_schedule_it_shows(twin, schedule, monkeypatch):
             opened.append(kwargs.get("workers", args[4] if len(args) > 4 else None))
             super().__init__(*args, **kwargs)
 
+    class WatchedPool(concurrent.futures.ProcessPoolExecutor):
+        def __init__(self, max_workers=None, *args, **kwargs):
+            opened.append(max_workers if max_workers is not None else os.cpu_count())
+            super().__init__(max_workers, *args, **kwargs)
+
     monkeypatch.setattr(budget, "Replayer", Watched)
+    monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", WatchedPool)
     fitted = twin.calibrate(on="sim", truth="sealed")
     assert opened and max(opened) <= WORKERS, f"replay pools opened with workers {sorted(set(opened))}, cap {WORKERS}"
     print(fitted.calibration_.summary(), flush=True)
