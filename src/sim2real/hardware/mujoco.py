@@ -355,14 +355,31 @@ class RackTwinBackend:
 
 @dataclass(frozen=True)
 class MjcfConfig:
-    """A plain MJCF model behind a HardwareInterface, no board twin: `model` (the file; None = the description's own MJCF,
-    `rd.to_mjcf_string()`), each write steps `period_s` of plant time (whole model timesteps), a position command is a host PD
-    (stiffness, damping, capped; a command that names none takes `pid`'s kp / kd per revolution, as AnalyticalConfig) on the joint's
-    actuator-free DOF through qfrc_applied, a stop applies nothing. `initial_rad` None = the model's qpos0; `viewer` opens mujoco's
-    passive window.
+    """A plain MJCF model behind a HardwareInterface, no board twin, on every joint of the copy: `model` (the file; None = the
+    description's own MJCF, `rd.to_mjcf_string()`), each write steps `period_s` of plant time (whole model timesteps), a position command
+    is a host PD per joint (stiffness, damping, capped; a command that names none takes `pid`'s kp / kd per revolution, as
+    AnalyticalConfig; `pid` may be one Gains for every joint or joint -> Gains) on the joint's DOF through qfrc_applied, a stop applies
+    nothing. A model joint the copy does not name is left to the physics (a passive elbow, a loop-closure link). `initial_rad` None =
+    the model's qpos0, else every driven joint starts there unless `initial` (joint -> rad) names it; `viewer` opens mujoco's passive
+    window.
+
+    The cap per joint: `caps[joint]` when given, else the joint's own `actuatorfrcrange` when the model states one (cad2robot writes it
+    from the drive's datasheet), else `cap_nm`. `gravity_compensation` adds the model's own bias force (gravity + Coriolis, qfrc_bias)
+    to each driven joint's command before the cap, as an arm controller's model feed-forward does.
 
     WHY model None (2026-11-30, the CAN 11 deployment's one click): a design description built from CAD is simulated by its own MJCF
     lowering, so the sim a deployment gets is the description it holds, never a file beside it that can drift.
+
+    WHY N joints (hardware_interface_agent I-034, the SPPM single-arm restart 2026-12-01: "back ends {kinematic, physics (MuJoCo),
+    reality}" for the UR5e and the BAM five-bar): the physics back end of an arm is the same HardwareInterface as the pendulum's, so
+    planned-vs-executed compares one call on kinematic and on MuJoCo. One joint is the special case.
+
+    WHY the model's actuatorfrcrange before cap_nm: it is the drive's stated limit (a datasheet number), never an agent-picked guard;
+    cap_nm is the pendulum board's 4 N.m and would leave an arm unable to hold itself.
+
+    The model's own actuators are played as written with ctrl 0 (a motor adds nothing; a biased one, like the rack twin's LuGre friction
+    element, keeps acting): give an actuator-free model for an arm whose MJCF carries position servos (Menagerie's ur5e.xml), or they
+    pull each joint to 0 against the host PD.
 
     WHY beside MujocoConfig (2026-11-28): simulate() releases the description's own MJCF with no command (what the description says
     before anything is fitted), which is this backend driven by stops; the rack twin's board is MujocoConfig's."""
@@ -372,7 +389,19 @@ class MjcfConfig:
     initial_rad: float | None = None
     cap_nm: float = 4.0
     viewer: bool = False
-    pid: Any = None  # kp / kd per revolution for a command that names no gains (sim2real.generic.Gains); None = 0, as before
+    pid: Any = None  # kp / kd per revolution for a command that names no gains (sim2real.generic.Gains, or joint -> Gains); None = 0
+    initial: Mapping[str, float] = dataclasses.field(default_factory=dict)
+    caps: Mapping[str, float] = dataclasses.field(default_factory=dict)
+    gravity_compensation: bool = False
+
+    def __post_init__(self) -> None:
+        from robot_msgs._core import FrozenDict  # noqa: PLC0415
+
+        object.__setattr__(self, "initial", FrozenDict({str(k): float(v) for k, v in dict(self.initial).items()}))
+        object.__setattr__(self, "caps", FrozenDict({str(k): float(v) for k, v in dict(self.caps).items()}))
+        for joint, cap in self.caps.items():
+            if not (cap >= 0.0):
+                raise ValueError(f"MjcfConfig.caps[{joint!r}] must be >= 0, got {cap!r}")
 
     def for_run(self, *, initial_rad: float, period_s: float) -> MjcfConfig:
         return dataclasses.replace(self, initial_rad=float(initial_rad), period_s=float(period_s))
@@ -380,35 +409,73 @@ class MjcfConfig:
     def build(self, rd: Any, config: Any, parameters: Any = None) -> MjcfBackend:
         if parameters is not None:
             raise ValueError("MjcfConfig plays the model file as written; its values are the file's (parameters=None)")
-        if len(config.joints) != 1:
-            raise BackendUnavailable(f"MjcfConfig drives one joint; {config.name!r} has {list(config.joints.names)}")
-        joint = config.joints.names[0]
+        if len(config.joints) == 0:
+            raise BackendUnavailable(f"MjcfConfig drives the copy's joints; {config.name!r} has none")
+        unknown = sorted((set(self.initial) | set(self.caps) | (set(self.pid) if isinstance(self.pid, Mapping) else set()))
+                         - set(config.joints.names))
+        if unknown:
+            raise ValueError(f"MjcfConfig names joints {unknown} that {config.name!r} does not have ({list(config.joints.names)})")
         xml = None
         if self.model is None:
             from .design import mjcf_of  # noqa: PLC0415
 
             xml = mjcf_of(rd)
-        return MjcfBackend(self, config.joints.key(joint), joint, xml=xml)
+        return MjcfBackend(self, config.joints, xml=xml)
 
 
 class MjcfBackend:
+    """Servo-keyed state (`servo = sign * (joint - offset_rad)` + a define's shift), joint-frame truth (MuJoCo's qpos), on N joints."""
+
     simulated = True
 
-    def __init__(self, config: MjcfConfig, key: str, joint: str, *, xml: str | None = None) -> None:
+    def __init__(self, config: MjcfConfig, table: Any, *, xml: str | None = None) -> None:
         import mujoco  # noqa: PLC0415  (the sim extra)
 
-        self._mj, self.config, self.key, self.joint = mujoco, config, key, joint
+        self._mj, self.config, self.table = mujoco, config, table
+        self.joints = tuple(table.names)
+        self.keys = tuple(table.key(j) for j in self.joints)
+        if len(self.joints) == 1:  # the one-joint names callers already read
+            self.joint, self.key = self.joints[0], self.keys[0]
+        self._index = {key: i for i, key in enumerate(self.keys)}
         self.model = mujoco.MjModel.from_xml_string(xml) if xml is not None else mujoco.MjModel.from_xml_path(str(config.model))
         self.data = mujoco.MjData(self.model)
-        self._q = int(self.model.joint(joint).qposadr[0])
-        self._v = int(self.model.joint(joint).dofadr[0])
-        if config.initial_rad is not None:
-            self.data.qpos[self._q] = float(config.initial_rad)
+        q_adr, v_adr, caps = [], [], []
+        for joint in self.joints:
+            try:
+                found = self.model.joint(joint)
+            except KeyError:
+                raise BackendUnavailable(f"MjcfConfig: the model has no joint {joint!r} (the copy drives {list(self.joints)})") from None
+            if int(found.type[0]) not in (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE)):
+                raise BackendUnavailable(f"MjcfConfig drives hinge and slide joints; {joint!r} is not one")
+            jid = int(found.id)
+            q_adr.append(int(found.qposadr[0]))
+            v_adr.append(int(found.dofadr[0]))
+            if joint in config.caps:
+                caps.append(float(config.caps[joint]))
+            elif bool(self.model.jnt_actfrclimited[jid]):
+                low, high = (float(x) for x in self.model.jnt_actfrcrange[jid])
+                caps.append(min(-low, high))
+            else:
+                caps.append(float(config.cap_nm))
+        self._qadr, self._vadr = np.array(q_adr, dtype=int), np.array(v_adr, dtype=int)
+        self.caps = np.array(caps, dtype=float)
+        self._sign = np.array([float(table.joints[j].sign) for j in self.joints])
+        self._offset = np.array([float(table.joints[j].offset_rad) for j in self.joints])
+        self._gains = [self._gain_of(j) for j in self.joints]
+        for i, joint in enumerate(self.joints):
+            if joint in config.initial:
+                self.data.qpos[self._qadr[i]] = float(config.initial[joint])
+            elif config.initial_rad is not None:
+                self.data.qpos[self._qadr[i]] = float(config.initial_rad)
         mujoco.mj_forward(self.model, self.data)
         self._steps = max(1, round(float(config.period_s) / self.model.opt.timestep))
         self.period_s = self._steps * self.model.opt.timestep
-        self._command: tuple[float, float, float, float, float, float] | None = None
-        self._encoder_shift = 0.0
+        n = len(self.joints)
+        # per servo: target (servo frame, NaN = none), velocity, feed-forward, kp, kd, cap; active False = no torque (a stop)
+        self._target, self._velocity, self._ff = np.full(n, np.nan), np.zeros(n), np.zeros(n)
+        self._kp, self._kd, self._cap = np.zeros(n), np.zeros(n), self.caps.copy()
+        self._active = np.zeros(n, dtype=bool)
+        self._shift = np.zeros(n)
         self._seq = 0
         self._viewer = None
         if config.viewer:
@@ -416,41 +483,70 @@ class MjcfBackend:
 
             self._viewer = mujoco.viewer.launch_passive(self.model, self.data)
 
+    def _gain_of(self, joint: str) -> tuple[float, float]:
+        pid = self.config.pid
+        if isinstance(pid, Mapping):
+            pid = pid.get(joint)
+        if pid is None:
+            return 0.0, 0.0
+        return float(pid.kp) / (2.0 * math.pi), float(pid.kd) / (2.0 * math.pi)
+
+    def _servo(self, joint_q: np.ndarray) -> np.ndarray:
+        return self._sign * (joint_q - self._offset) + self._shift
+
     def read(self) -> ServoState:
-        q, qd = float(self.data.qpos[self._q]), float(self.data.qvel[self._v])
-        tau = float(self.data.qfrc_applied[self._v])
+        q = self.data.qpos[self._qadr].astype(float)
+        qd = self.data.qvel[self._vadr].astype(float)
+        tau = self.data.qfrc_applied[self._vadr].astype(float)
         self._seq += 1
-        truth = GroundTruth(name=(self.joint,), position=np.array([q]), velocity=np.array([qd]), effort=np.array([tau]), source="mujoco",
-                            header=Header(stamp=float(self.data.time)))
-        return ServoState(name=(self.key,), position=np.array([q + self._encoder_shift]), velocity=np.array([qd]), effort=np.array([tau]), seq=self._seq,
-                          header=Header(stamp=float(self.data.time)), truth=truth)
+        stamp = Header(stamp=float(self.data.time))
+        truth = GroundTruth(name=self.joints, position=q.copy(), velocity=qd.copy(), effort=tau.copy(), source="mujoco", header=stamp)
+        return ServoState(name=self.keys, position=self._servo(q), velocity=self._sign * qd, effort=self._sign * tau, seq=self._seq,
+                          header=stamp, truth=truth)
 
     def write(self, command: ServoCommand, defines: Mapping[str, float] | None = None) -> None:
-        define = _definition(defines, self.key)
-        if define is not None:
-            self._encoder_shift = define - float(self.data.qpos[self._q])
-        mode = servo_mode(command)
-        if mode == "velocity":
-            raise BackendUnavailable("MjcfConfig has no board model to integrate a velocity-mode command (no position target); replay it on "
-                                     "MujocoConfig, the rack twin")
-        pid = self.config.pid
-        kp = optional(command.stiffness, default=float(pid.kp) / (2.0 * math.pi) if pid is not None else 0.0)
-        kd = optional(command.damping, default=float(pid.kd) / (2.0 * math.pi) if pid is not None else 0.0)
-        if mode == "position":
-            self._command = (float(command.position[0]) - self._encoder_shift, optional(command.velocity), optional(command.feedforward_effort),
-                             kp, kd, capped(command, self.config.cap_nm))
-        elif mode == "brake":
-            self._command = (math.nan, 0.0, 0.0, 0.0, optional(command.damping), capped(command, self.config.cap_nm))
-        else:
-            self._command = None
+        if defines:
+            shifts = {}
+            for key, value in defines.items():
+                if key not in self._index or not math.isfinite(float(value)):
+                    raise ValueError(f"define must give a finite position for a servo of this copy ({list(self.keys)}), got {key!r}: {value!r}")
+                i = self._index[key]
+                q = float(self.data.qpos[self._qadr[i]])
+                shifts[i] = float(value) - self._sign[i] * (q - self._offset[i])
+            for i, shift in shifts.items():
+                self._shift[i] = shift
+        for k, key in enumerate(command.name):
+            if key not in self._index:
+                raise ValueError(f"MjcfConfig has no servo {key!r}; it drives {list(self.keys)}")
+            mode = servo_mode(command, k)
+            if mode == "velocity":
+                raise BackendUnavailable("MjcfConfig has no board model to integrate a velocity-mode command (no position target); replay it "
+                                         "on MujocoConfig, the rack twin")
+        for k, key in enumerate(command.name):
+            i = self._index[key]
+            mode = servo_mode(command, k)
+            kp0, kd0 = self._gains[i]
+            cap = capped(command, float(self.caps[i]), k)
+            if mode == "position":
+                self._target[i] = float(command.position[k]) - self._shift[i]
+                self._velocity[i], self._ff[i] = optional(command.velocity, k), optional(command.feedforward_effort, k)
+                self._kp[i], self._kd[i] = optional(command.stiffness, k, default=kp0), optional(command.damping, k, default=kd0)
+                self._cap[i], self._active[i] = cap, True
+            elif mode == "brake":
+                self._target[i], self._velocity[i], self._ff[i] = math.nan, 0.0, 0.0
+                self._kp[i], self._kd[i] = 0.0, optional(command.damping, k)
+                self._cap[i], self._active[i] = cap, True
+            else:
+                self._active[i] = False
         for _ in range(self._steps):
-            tau = 0.0
-            if self._command is not None:
-                position, velocity, effort, kp, kd, cap = self._command
-                q, qd = float(self.data.qpos[self._q]), float(self.data.qvel[self._v])
-                pd = (0.0 if math.isnan(position) else kp * (position - q)) + kd * (velocity - qd) + effort
-                tau = max(-cap, min(cap, pd))
-            self.data.qfrc_applied[self._v] = tau
+            q = self._sign * (self.data.qpos[self._qadr] - self._offset)  # servo frame without the define's shift
+            qd = self._sign * self.data.qvel[self._vadr]
+            spring = np.where(np.isnan(self._target), 0.0, self._kp * (np.nan_to_num(self._target) - q))
+            tau = spring + self._kd * (self._velocity - qd) + self._ff
+            if self.config.gravity_compensation:
+                tau = tau + self._sign * self.data.qfrc_bias[self._vadr]
+            tau = np.where(self._active, np.clip(tau, -self._cap, self._cap), 0.0)
+            self.data.qfrc_applied[self._vadr] = self._sign * tau
             self._mj.mj_step(self.model, self.data)
             if self._viewer is not None:
                 self._viewer.sync()

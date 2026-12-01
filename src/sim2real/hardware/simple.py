@@ -15,10 +15,11 @@ from __future__ import annotations
 import dataclasses
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+from robot_msgs._core import FrozenDict
 from robot_msgs.control import BackendUnavailable, GroundTruth, ServoCommand, ServoState
 from robot_msgs.std import Header
 
@@ -55,14 +56,30 @@ class _Plant:
 
 @dataclass(frozen=True)
 class KinematicConfig:
-    """Measured = commanded: no plant at all. `initial_rad`: where it starts. `cap_nm`: the board's torque cap, which bounds the
-    effort it reports (the command's feed-forward, capped like every backend here: min(cap_nm, max_effort))."""
+    """Measured = commanded: no plant at all, on every joint of the copy. `initial_rad`: where each joint starts unless `initial` names
+    it (joint -> rad); both in the joint frame, as MockConfig and MjcfConfig (a sim copy's servo frame is the same: sign 1, offset 0). `cap_nm`: the board's torque cap, which bounds the effort it reports
+    (the command's feed-forward, capped like every backend here: min(cap, max_effort)); `caps` (joint -> N.m) overrides it per joint.
+
+    WHY every joint (hardware_interface_agent I-034, the SPPM single-arm restart 2026-12-01): the kinematic back end of the SPPM ladder
+    drives a UR5e and the BAM five-bar through the same HardwareInterface as the pendulum; refusing more than one joint left ruler v3's
+    (e) cell `missing` for both arms although MockConfig built for them. One joint is the special case of the same rule.
+    WHY `caps` per joint and no stock default for an arm: the 4 N.m board cap is the pendulum board's; a UR5e shoulder is 150 N.m
+    (datasheet). The caller states an arm's caps from its description; an unnamed joint keeps `cap_nm`."""
 
     period_s: float = 0.01
     initial_rad: float = 0.0
     # WHY a cap on a plant with no torque (robot_models PEP 0005 conformance, hardware_interface_agent E004): every servo takes
     # settings, and the cap is the one every board has; here it bounds the reported effort, as AnalyticalConfig's bounds tau.
     cap_nm: float = 4.0
+    initial: Mapping[str, float] = field(default_factory=FrozenDict)
+    caps: Mapping[str, float] = field(default_factory=FrozenDict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "initial", FrozenDict({str(k): float(v) for k, v in dict(self.initial).items()}))
+        object.__setattr__(self, "caps", FrozenDict({str(k): float(v) for k, v in dict(self.caps).items()}))
+        for joint, cap in self.caps.items():
+            if not (cap >= 0.0):
+                raise ValueError(f"KinematicConfig.caps[{joint!r}] must be >= 0, got {cap!r}")
 
     def for_run(self, *, initial_rad: float, period_s: float) -> KinematicConfig:
         return dataclasses.replace(self, initial_rad=float(initial_rad), period_s=float(period_s))
@@ -72,28 +89,73 @@ class KinematicConfig:
         return {"cap_nm": cap_setting(self.cap_nm), "period_s": period_setting(self.period_s)}
 
     def build(self, rd: Any, config: Any, parameters: Any = None) -> KinematicBackend:
-        joint = _one_joint(config, "KinematicConfig")
-        return KinematicBackend(self, config.joints.key(joint), joint, self.initial_rad)
+        names = tuple(config.joints.names)
+        if not names:
+            raise BackendUnavailable(f"KinematicConfig drives the copy's joints; {config.name!r} has none")
+        unknown = sorted((set(self.initial) | set(self.caps)) - set(names))
+        if unknown:
+            raise ValueError(f"KinematicConfig names joints {unknown} that {config.name!r} does not have ({list(names)})")
+        return KinematicBackend(self, config.joints)
 
 
-class KinematicBackend(_Plant):
-    """Perfect tracking: the next read is the command (position, velocity; effort = its feed-forward, capped). A stop or a brake stays where
-    it is, at rest: a stop's NaN position never reaches the state."""
+class KinematicBackend:
+    """Perfect tracking on every joint: the next read is the command (position, velocity; effort = its feed-forward, capped). A stop or
+    a brake stays where it is, at rest: a stop's NaN position never reaches the state. A command names any subset of the servos (one
+    joint of an arm, as robot_models' HardwareInterfaceServo writes); the rest hold. Servo-keyed state, joint-frame truth (MockBackend's
+    rule, `joint = sign * servo + offset_rad`)."""
+
+    simulated = True
+
+    def __init__(self, config: KinematicConfig, table: Any) -> None:
+        self.config, self.table = config, table
+        self.period_s = float(config.period_s)
+        self.joints = tuple(table.names)
+        self.keys = tuple(table.key(j) for j in self.joints)
+        if len(self.joints) == 1:  # the one-joint names callers already read
+            self.joint, self.key = self.joints[0], self.keys[0]
+        self._index = {key: i for i, key in enumerate(self.keys)}
+        self._sign = np.array([float(table.joints[j].sign) for j in self.joints])
+        self._offset = np.array([float(table.joints[j].offset_rad) for j in self.joints])
+        self._cap = np.array([config.caps.get(j, float(config.cap_nm)) for j in self.joints])
+        start = np.array([config.initial.get(j, float(config.initial_rad)) for j in self.joints], dtype=float)  # joint frame
+        q = self._sign * (start - self._offset)  # servo frame
+        self._q, self._qd, self._tau = q, np.zeros(len(q)), np.zeros(len(q))
+        self._t, self._seq = 0.0, 0
+
+    def read(self) -> ServoState:
+        self._seq += 1
+        stamp = Header(stamp=self._t)
+        truth = GroundTruth(name=self.joints, position=self._sign * self._q + self._offset, velocity=self._sign * self._qd,
+                            effort=self._sign * self._tau, source=type(self).__name__, header=stamp)
+        return ServoState(name=self.keys, position=self._q.copy(), velocity=self._qd.copy(), effort=self._tau.copy(), seq=self._seq,
+                          header=stamp, truth=truth)
 
     def write(self, command: ServoCommand, defines: Mapping[str, float] | None = None) -> None:
-        mode = servo_mode(command)
-        if mode == "velocity":
-            # WHY perfect tracking of the integrated target (commands.servo_mode): the board's control position runs at the velocity
-            self._qd = optional(command.velocity)
-            self._q += self._qd * self.period_s
-            self._tau = 0.0
-        elif mode == "position":
-            cap = capped(command, self.config.cap_nm)
-            effort = max(-cap, min(cap, optional(command.feedforward_effort)))
-            self._q, self._qd, self._tau = float(command.position[0]), optional(command.velocity), effort
-        else:
-            self._qd = self._tau = 0.0
+        for k, key in enumerate(command.name):
+            if key not in self._index:
+                raise ValueError(f"KinematicConfig has no servo {key!r}; it drives {list(self.keys)}")
+            i = self._index[key]
+            mode = servo_mode(command, k)
+            if mode == "velocity":
+                # WHY perfect tracking of the integrated target (commands.servo_mode): the board's control position runs at the velocity
+                self._qd[i] = optional(command.velocity, k)
+                self._q[i] += self._qd[i] * self.period_s
+                self._tau[i] = 0.0
+            elif mode == "position":
+                cap = capped(command, float(self._cap[i]), k)
+                self._q[i] = float(command.position[k])
+                self._qd[i] = optional(command.velocity, k)
+                self._tau[i] = max(-cap, min(cap, optional(command.feedforward_effort, k)))
+            else:
+                self._qd[i] = self._tau[i] = 0.0
         self._t += self.period_s
+
+    def settings(self) -> dict[str, float]:
+        """The configurable settings as this running backend uses them (HardwareInterface.configure's read back)."""
+        return {"period_s": float(self.period_s), "cap_nm": float(self.config.cap_nm)}
+
+    def close(self) -> None:
+        pass
 
 
 @dataclass(frozen=True)
