@@ -39,6 +39,48 @@ from .commands import cap_setting, capped, optional, period_setting, servo_mode
 
 SCENES = Path.home() / ".cache" / "sim2real" / "sysid" / "scenes"  # the pipeline's scene cache: a scene written once is reused
 
+# A physical stop's softness when the twin states none: cad2robot's own (its MuJoCo scene writes every hardstops.json stop as
+# solreflimit="0.002" solimplimit="0.99 0.99"; the rest of solimp is MuJoCo's default). WHY not MuJoCo's default limit (0.02 s, 0.9-0.95):
+# that is ten times softer, and on a light link a capped seek torque presses it degrees deep (2026-11-30, the One Dof Test Rack's
+# description MJCF: the 45 g stop plate under a 2.5 N.m seek ran 160 deg past its q = 0 stop).
+STOP_SOLREF = (0.002, 1.0)
+STOP_SOLIMP = (0.99, 0.99, 0.001, 0.5, 2.0)
+# The far side of a one-sided stop: a range MuJoCo needs both ends of, this far out it never acts.
+OPEN_SIDE_RAD = 1.0e4
+
+
+def with_stops(xml: str, joint: str, stops_rad: tuple[float | None, float | None], *, solref=STOP_SOLREF, solimp=STOP_SOLIMP) -> str:
+    """`xml` (a rack twin scene) with `joint` limited to `stops_rad` (lower, upper; None = no stop on that side), in the scene's frame.
+
+    WHY a joint limit and not contact geometry: it is how cad2robot simulates a hardstops.json stop (the fcl sweep's angle as the
+    joint's range), and a bare hinge has no geometry to touch. WHY the file's own angle unit: an MJCF hinge range is in degrees unless
+    the compiler says radian, and bare_hinge_xml has no compiler element (the backlash hinge's says radian); one is added, saying radian."""
+    from xml.etree import ElementTree  # noqa: PLC0415
+
+    lower, upper = stops_rad
+    if lower is None and upper is None:
+        raise ValueError("with_stops: give at least one stop")
+    lower = -OPEN_SIDE_RAD if lower is None else float(lower)
+    upper = OPEN_SIDE_RAD if upper is None else float(upper)
+    if not (math.isfinite(lower) and math.isfinite(upper) and lower < upper):
+        raise ValueError(f"with_stops: the stops must be finite with lower < upper, got {stops_rad}")
+    root = ElementTree.fromstring(xml)
+    compiler = root.find("compiler")
+    if compiler is None:
+        compiler = ElementTree.Element("compiler", angle="radian")
+        root.insert(0, compiler)
+    elif compiler.get("angle", "degree") != "radian":
+        raise ValueError(f"with_stops: the scene's compiler angle is {compiler.get('angle', 'degree')!r}; stops are written in radians")
+    found = [element for element in root.iter("joint") if element.get("name") == joint]
+    if len(found) != 1:
+        raise ValueError(f"with_stops: the scene has {len(found)} joints named {joint!r}")
+    element = found[0]
+    element.set("limited", "true")
+    element.set("range", f"{lower!r} {upper!r}")
+    element.set("solreflimit", " ".join(repr(float(value)) for value in solref))
+    element.set("solimplimit", " ".join(repr(float(value)) for value in solimp))
+    return ElementTree.tostring(root, encoding="unicode")
+
 
 def _definition(defines: Mapping[str, float] | None, key: str) -> float | None:
     """The requested position for a single-servo board, validated before stepping the model."""
@@ -69,6 +111,12 @@ class MujocoConfig:
     # header.stamp (+ the board's delay) and advance(t) moves the plant to a row's stamp: a logged tape replayed on its own clock,
     # row for row as JointTwin.replay rounds it (round(t / physics_dt_s)), jitter and all (sim2real.hardware.tape.play)
     clock: str = "steps"
+    # The joint's physical stops (lower, upper) in rad, in initial_rad's frame (the twin's; None = no stop on that side), or None for no
+    # stop at all (the twin of record as written). WHY here (2026-11-30, the One Dof Test Rack's hard-stop stations): every rack twin of
+    # record is a bare hinge with no range, so a hard-stop seek on it turned forever (CAN 13's plate went -172 -> -545 deg through its
+    # CAD stop at -344); the stops are the station's, from its description (cad2robot hardstops.json) or a measurement, never the twin's.
+    # Softness: the twin's stop_solref / stop_solimp when it states them (bam_rack_twin calibrate_stop), else cad2robot's (STOP_SOLREF).
+    stops_rad: tuple[float | None, float | None] | None = None
 
     def for_run(self, *, initial_rad: float, period_s: float) -> MujocoConfig:
         return dataclasses.replace(self, initial_rad=float(initial_rad), period_s=float(period_s))
@@ -90,10 +138,22 @@ class MujocoConfig:
         twin = parameters if hasattr(parameters, "joint_effects") else pendulum.twin_parameters(rd if parameters is None else parameters)
         pid = self.pid if self.pid is not None else pendulum.board_pid()
         dt = float(self.physics_dt_s) if self.physics_dt_s is not None else float(rack.physics_dt_for(twin, pid))
-        scene = Path(self.scene) if self.scene else Path(self.scene_dir) / f"{joint}__{twin.digest()}__dt{round(dt * 1e7)}.xml"
+        stops = None if self.stops_rad is None else tuple(None if q is None else float(q) + float(self.frame_offset_rad) for q in self.stops_rad)
+        if stops is not None and self.scene:
+            raise ValueError("MujocoConfig.stops_rad writes the stops into the scene it writes; a given scene file is played as written")
+        suffix = ""
+        if stops is not None:
+            import hashlib  # noqa: PLC0415
+
+            # WHY in the name: the cache is keyed by file name, and a stopless scene of the same twin must never be reused for it
+            suffix = "__stops" + hashlib.sha256(repr((stops, twin.stop_solref, twin.stop_solimp)).encode()).hexdigest()[:8]
+        scene = Path(self.scene) if self.scene else Path(self.scene_dir) / f"{joint}__{twin.digest()}__dt{round(dt * 1e7)}{suffix}.xml"
         if not scene.is_file():
             scene.parent.mkdir(parents=True, exist_ok=True)
             rack.write_twin_scene(None, joint, twin, scene, physics_dt_s=dt)
+            if stops is not None:
+                scene.write_text(with_stops(scene.read_text(encoding="utf-8"), joint, stops,
+                                            solref=twin.stop_solref or STOP_SOLREF, solimp=twin.stop_solimp or STOP_SOLIMP), encoding="utf-8")
         return RackTwinBackend(joints.key(joint), joint, rack.JointTwin(scene, joint, twin, pid, physics_dt_s=dt), self)
 
 
@@ -401,4 +461,4 @@ class MjcfBackend:
             self._viewer = None
 
 
-__all__ = ["MjcfBackend", "MjcfConfig", "MujocoConfig", "RackTwinBackend"]
+__all__ = ["MjcfBackend", "MjcfConfig", "MujocoConfig", "RackTwinBackend", "STOP_SOLIMP", "STOP_SOLREF", "with_stops"]
