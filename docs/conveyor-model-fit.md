@@ -60,5 +60,9 @@ the truth's surfaces with 30 µm noise; ChArUco corners with PnP-like pose noise
 | left / right top z (mm) | 0.114 / 0.108 | 0.023 / 0.021 | – |
 
 On the bed level box's ruler-v2 stage (arm DH error, hand-eye residual, force-sensor touches, the stage's depth bias),
-`bed_level_calibration_agent/tools/belt_model_fit_study.py` and its `analysis/belt-model-fit.md` give the same table per
-world and per frame.
+`bed_level_calibration_agent/tools/belt_model_fit_study.py` gives the same table per world and per frame
+(`site/analysis/media/belt-model-fit/study.json`; gated by its `tests/test_belt_model_fit.py`). Worst over five worlds:
+touch in the commanded chart 0.21 mm height, 0.014 deg tilt, 0.022 deg yaw, 0.42 mm face (the rigid model vs a rail the
+arm's error bends), 0.10 mm top; depth through the true camera pose 0.08 deg tilt, 0.08 deg yaw, 0.3 mm crown, but height
+and tops carry the stage camera's ~2.5 mm range bias and the faces 3-7 mm, because the stage ray-marches a heightfield
+and returns the visible face's pixels at rail-top height inside the belt (the exact ray cast above gets 0.06 mm).
