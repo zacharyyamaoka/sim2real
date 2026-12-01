@@ -1,0 +1,629 @@
+{
+  "schema": "bam-deployment/1",
+  "id": "one-dof-test-rack",
+  "title": "One Dof Test Rack \u00b7 CAN 1 / 14 (GIM43 plate) + CAN 4 / 11 / 12 / 13 / 21 (JMC plates, r4.11)",
+  "kind": "rack",
+  "summary": "TEST FIXTURE (sim2real tests/test_pendulum_board_pin.py): bam_ws origin/main's one-dof-test-rack record @ f6d9394ab (2026-11-30, CAN 11 flashed kp 800 / kd 12 / ilimit 1.0), CAN 11's component only. CAN 11 (the JMC60 heavy pendulum, board e68d08fb) is reinstated on main on fdcanusb 272813EF (2026-11-28). OTHER STATIONS STALE ON MAIN (2026-11-18): since 2026-11-15 the rack runs all six pendulum stations, CAN 1/11/12/13/14/15 on fdcanusb 272813EF, with only CAN 4/21 removed (their boards are the five-bar's J2/C1). The live record is on branch claude/1dof-rack-sim-to-real-435fc0 (84170ff87); it lands on main once configwrite/framecheck require --adapter (W1's hold), because this record's CAN 11-15 overlap the full arm's ids on 0607623A. The physical One Dof Test Rack, commissioned station by station. Three moteus-c1 + SteadyWin GIM4305-10 servos on fdcanusb 272813EF, all on the GIM43 plate (camera-confirmed 2026-10-21); their joints are not in the v1 CAD export, so they have no CAD twin until the v2 export lands. The bigger motors on the other plates are not wired yet.",
+  "components": [
+    {
+      "id": "can11",
+      "type": "moteus_servo",
+      "can_id": 11,
+      "adapter_serial": "272813EF",
+      "firmware": "1.1.2",
+      "firmware_git": "657b5c5",
+      "firmware_history": [
+        {
+          "git": "657b5c5",
+          "since_utc": "2026-10-23T17:46:49Z",
+          "source": "electrical probe 2026-10-23 (read-only)"
+        }
+      ],
+      "station": "JMC60 plates, JMC60 plate link with tags 8-12",
+      "cad_joint": null,
+      "mapping_status": "camera-identified-2026-10-23",
+      "mapping_note": "io-diagnostics identify turns 2026-10-23 08:15-08:40 (16-28 deg at <= 3 N.m output, ArUco rest vs held): /home/bam/io-diagnostics/reports/media/round2/live/identify-can{11,12,13,21}.png",
+      "frame": {
+        "board_frame": "output",
+        "output_per_board": 1.0,
+        "status": "configured",
+        "note": "configured 10:1, board ratio 0.1"
+      },
+      "moteus_config": {
+        "kp": 800.0,
+        "ki": 16000.0,
+        "kd": 12.0,
+        "rotor_to_output_ratio": 0.1,
+        "max_current_A": 20.0,
+        "default_timeout_s": 0.5,
+        "timeout_mode": 12,
+        "output_sign": 1,
+        "position_min": -1.0,
+        "position_max": 1.0,
+        "Kv": 112.982,
+        "resistance_ohm": 0.211417,
+        "poles": 10,
+        "max_voltage": 46.0,
+        "voltage_mode_control": 0,
+        "ilimit": 1.0,
+        "source": "conf get, read-only, 2026-11-30T08:54:32Z (python -m bam_rack_twin.hardware config-record), after the flash at 2026-11-30T09:22:59Z of servo.pid_position kp 400 -> 800, kd 8 -> 12, ilimit 0.5 -> 1.0 (ki 16000 unchanged); won the real G3 ladder v2, worst stop 0.149 mm, worst full RMS 0.858 mm, 0 aborts"
+      },
+      "motor": "JMC 60ASM200 (inferred) + StepperOnline AD60-G10-D14 10:1",
+      "gearbox": "10:1 planetary",
+      "inertia_prior_kg_m2": {
+        "value": 0.01313,
+        "range": [
+          0.00347,
+          0.10332
+        ],
+        "status": "prior, not identified",
+        "source": "datasheet rotor x N^2 + the 60 mm 10:1 planetary's input-side band x N^2 + the unweighed link (log-centre of its bound); bam_rack_twin uses it only when the torque regression gives no usable inertia (no chirp moved this joint on 2026-10-23)",
+        "terms": {
+          "rotor_reflected": {
+            "value": 0.00183,
+            "source": "JMC 60ASM200 rotor 1.83e-5 kg.m^2 (robotparts parts/jmc-60asm200-5-1024c/part.py, model_card.DATASHEETS) x 10^2; motor identity inferred from Kv/R"
+          },
+          "gearbox_input_reflected": {
+            "value": 0.0013,
+            "range": [
+              0.00064,
+              0.00149
+            ],
+            "source": "StepperOnline AD60-G10-D14 input-side inertia unpublished; 60 mm / 10:1 / ~3 arcmin planetaries print 0.12-0.14 kg.cm^2 input-side, a 14 mm-bore clamp hub computes 0.098-0.149, the 8-20 arcmin lineage 0.064 (zach_brain World Model/Chunks & Concepts/C - Planetary Gearbox Input-Referred Inertia.md) -> [0.064, 0.149] kg.cm^2 x 10^2"
+          },
+          "load": {
+            "value": 0.01,
+            "range": [
+              0.001,
+              0.1
+            ],
+            "source": "the link carrying tags 8-12, not weighed: low end a bare aluminium tag link (~0.15 kg, 250 mm: m L^2 / 3 ~ 3e-3); high end a pendulum whose 4.66 N.m restoring torque (2026-10-23 gravity sweep) is its own weight, m r = 0.475 kg.m at r_com 0.1-0.2 m; value the log-centre. The 2026-10-23 training runs do not pin it (identified+ replay q RMS 9.2 -> 8.7 mrad from 1e-3 to 0.3 kg.m^2)"
+          }
+        }
+      },
+      "driver": "moteus-r4.11",
+      "bus_voltage_window_v": [
+        30.0,
+        44.0
+      ],
+      "camera_tags": [
+        {
+          "id": 8,
+          "dictionary": "DICT_4X4_50",
+          "size_m": null,
+          "part": "JMC60 plate link with tags 8-12"
+        },
+        {
+          "id": 9,
+          "dictionary": "DICT_4X4_50",
+          "size_m": null,
+          "part": "JMC60 plate link with tags 8-12"
+        },
+        {
+          "id": 10,
+          "dictionary": "DICT_4X4_50",
+          "size_m": null,
+          "part": "JMC60 plate link with tags 8-12"
+        },
+        {
+          "id": 11,
+          "dictionary": "DICT_4X4_50",
+          "size_m": null,
+          "part": "JMC60 plate link with tags 8-12"
+        },
+        {
+          "id": 12,
+          "dictionary": "DICT_4X4_50",
+          "size_m": null,
+          "part": "JMC60 plate link with tags 8-12"
+        }
+      ],
+      "config_history": [
+        {
+          "since_utc": "2026-10-23T17:46:49Z",
+          "moteus_config": {
+            "kp": 20.0,
+            "ki": 0.0,
+            "kd": 0.1,
+            "rotor_to_output_ratio": 0.1,
+            "max_current_A": 4.0,
+            "default_timeout_s": 0.1,
+            "timeout_mode": 12,
+            "output_sign": 1,
+            "position_min": -1.0,
+            "position_max": 1.0,
+            "Kv": 112.982,
+            "resistance_ohm": 0.211417,
+            "poles": 10,
+            "max_voltage": 46.0,
+            "source": "conf get, read-only, 2026-10-23T17:46:49Z (python -m bam_rack_twin.hardware electrical); registered on Zach's word 2026-10-23 ('register CAN 11/12/21 from the pending file')"
+          },
+          "frame": {
+            "board_frame": "output",
+            "output_per_board": 1.0,
+            "status": "configured",
+            "note": "configured 10:1, board ratio 0.1"
+          },
+          "source": "electrical probe 2026-10-23T17:46:49Z (read-only); registered 2026-10-23 on Zach's word"
+        },
+        {
+          "since_utc": "2026-10-23T22:24:33Z",
+          "moteus_config": {
+            "kp": 100.0,
+            "ki": 0.0,
+            "kd": 2.0,
+            "rotor_to_output_ratio": 0.1,
+            "max_current_A": 4.0,
+            "default_timeout_s": 0.1,
+            "timeout_mode": 12,
+            "output_sign": 1,
+            "position_min": -1.0,
+            "position_max": 1.0,
+            "Kv": 112.982,
+            "resistance_ohm": 0.211417,
+            "poles": 10,
+            "max_voltage": 46.0,
+            "source": "conf get, read-only, 2026-10-23T22:24:33Z (python -m bam_rack_twin.hardware config-record)"
+          },
+          "frame": {
+            "board_frame": "output",
+            "output_per_board": 1.0,
+            "status": "configured",
+            "note": "configured 10:1, board ratio 0.1"
+          },
+          "source": "conf get 2026-10-23T22:24:33Z"
+        },
+        {
+          "since_utc": "2026-10-25T20:22:22Z",
+          "moteus_config": {
+            "kp": 100.0,
+            "ki": 0.0,
+            "kd": 2.0,
+            "rotor_to_output_ratio": 0.1,
+            "max_current_A": 4.0,
+            "default_timeout_s": 0.1,
+            "timeout_mode": 12,
+            "output_sign": 1,
+            "position_min": -1.0,
+            "position_max": 1.0,
+            "Kv": 112.982,
+            "resistance_ohm": 0.211417,
+            "poles": 10,
+            "max_voltage": 46.0,
+            "voltage_mode_control": 0,
+            "source": "conf get, read-only, 2026-10-25T20:22:22Z (python -m bam_rack_twin.hardware config-record)"
+          },
+          "frame": {
+            "board_frame": "output",
+            "output_per_board": 1.0,
+            "status": "configured",
+            "note": "configured 10:1, board ratio 0.1"
+          },
+          "source": "conf get 2026-10-25T20:22:22Z"
+        },
+        {
+          "since_utc": "2026-10-29T07:46:36Z",
+          "moteus_config": {
+            "kp": 150.0,
+            "ki": 0.0,
+            "kd": 3.0,
+            "rotor_to_output_ratio": 0.1,
+            "max_current_A": 4.0,
+            "default_timeout_s": 0.1,
+            "timeout_mode": 12,
+            "output_sign": 1,
+            "position_min": -1.0,
+            "position_max": 1.0,
+            "Kv": 112.982,
+            "resistance_ohm": 0.211417,
+            "poles": 10,
+            "max_voltage": 46.0,
+            "voltage_mode_control": 0,
+            "ilimit": 0.0,
+            "source": "conf get, read-only, 2026-10-29T07:46:36Z (python -m bam_rack_twin.hardware config-record)"
+          },
+          "frame": {
+            "board_frame": "output",
+            "output_per_board": 1.0,
+            "status": "configured",
+            "note": "configured 10:1, board ratio 0.1"
+          },
+          "source": "conf get 2026-10-29T07:46:36Z"
+        },
+        {
+          "since_utc": "2026-10-29T07:50:14Z",
+          "moteus_config": {
+            "kp": 200.0,
+            "ki": 0.0,
+            "kd": 4.0,
+            "rotor_to_output_ratio": 0.1,
+            "max_current_A": 4.0,
+            "default_timeout_s": 0.1,
+            "timeout_mode": 12,
+            "output_sign": 1,
+            "position_min": -1.0,
+            "position_max": 1.0,
+            "Kv": 112.982,
+            "resistance_ohm": 0.211417,
+            "poles": 10,
+            "max_voltage": 46.0,
+            "voltage_mode_control": 0,
+            "ilimit": 0.0,
+            "source": "conf get, read-only, 2026-10-29T07:50:14Z (python -m bam_rack_twin.hardware config-record)"
+          },
+          "frame": {
+            "board_frame": "output",
+            "output_per_board": 1.0,
+            "status": "configured",
+            "note": "configured 10:1, board ratio 0.1"
+          },
+          "source": "conf get 2026-10-29T07:50:14Z"
+        },
+        {
+          "since_utc": "2026-10-29T07:56:03Z",
+          "moteus_config": {
+            "kp": 200.0,
+            "ki": 16000.0,
+            "kd": 4.0,
+            "rotor_to_output_ratio": 0.1,
+            "max_current_A": 4.0,
+            "default_timeout_s": 0.1,
+            "timeout_mode": 12,
+            "output_sign": 1,
+            "position_min": -1.0,
+            "position_max": 1.0,
+            "Kv": 112.982,
+            "resistance_ohm": 0.211417,
+            "poles": 10,
+            "max_voltage": 46.0,
+            "voltage_mode_control": 0,
+            "ilimit": 0.8,
+            "source": "conf get, read-only, 2026-10-29T07:56:03Z (python -m bam_rack_twin.hardware config-record)"
+          },
+          "frame": {
+            "board_frame": "output",
+            "output_per_board": 1.0,
+            "status": "configured",
+            "note": "configured 10:1, board ratio 0.1"
+          },
+          "source": "conf get 2026-10-29T07:56:03Z"
+        },
+        {
+          "since_utc": "2026-10-29T08:03:12Z",
+          "moteus_config": {
+            "kp": 200.0,
+            "ki": 16000.0,
+            "kd": 4.0,
+            "rotor_to_output_ratio": 0.1,
+            "max_current_A": 4.0,
+            "default_timeout_s": 0.1,
+            "timeout_mode": 12,
+            "output_sign": 1,
+            "position_min": -1.0,
+            "position_max": 1.0,
+            "Kv": 112.982,
+            "resistance_ohm": 0.211417,
+            "poles": 10,
+            "max_voltage": 46.0,
+            "voltage_mode_control": 0,
+            "ilimit": 0.5,
+            "source": "conf get, read-only, 2026-10-29T08:03:12Z (python -m bam_rack_twin.hardware config-record)"
+          },
+          "frame": {
+            "board_frame": "output",
+            "output_per_board": 1.0,
+            "status": "configured",
+            "note": "configured 10:1, board ratio 0.1"
+          },
+          "source": "conf get 2026-10-29T08:03:12Z"
+        },
+        {
+          "since_utc": "2026-11-15T20:47:58Z",
+          "moteus_config": {
+            "kp": 200.0,
+            "ki": 16000.0,
+            "kd": 4.0,
+            "rotor_to_output_ratio": 0.1,
+            "max_current_A": 19.4,
+            "default_timeout_s": 0.1,
+            "timeout_mode": 12,
+            "output_sign": 1,
+            "position_min": -1.0,
+            "position_max": 1.0,
+            "Kv": 112.982,
+            "resistance_ohm": 0.211417,
+            "poles": 10,
+            "max_voltage": 46.0,
+            "voltage_mode_control": 0,
+            "ilimit": 0.5,
+            "source": "conf get, read-only, 2026-11-15T20:47:58Z (python -m bam_rack_twin.hardware config-record)"
+          },
+          "frame": {
+            "board_frame": "output",
+            "output_per_board": 1.0,
+            "status": "configured",
+            "note": "configured 10:1, board ratio 0.1"
+          },
+          "source": "conf get 2026-11-15T20:47:58Z"
+        },
+        {
+          "since_utc": "2026-11-16T02:48:57Z",
+          "moteus_config": {
+            "kp": 400.0,
+            "ki": 16000.0,
+            "kd": 8.0,
+            "rotor_to_output_ratio": 0.1,
+            "max_current_A": 19.4,
+            "default_timeout_s": 0.1,
+            "timeout_mode": 12,
+            "output_sign": 1,
+            "position_min": -1.0,
+            "position_max": 1.0,
+            "Kv": 112.982,
+            "resistance_ohm": 0.211417,
+            "poles": 10,
+            "max_voltage": 46.0,
+            "voltage_mode_control": 0,
+            "ilimit": 0.5,
+            "source": "conf get, read-only, 2026-11-16T02:48:57Z (python -m bam_rack_twin.hardware config-record)"
+          },
+          "frame": {
+            "board_frame": "output",
+            "output_per_board": 1.0,
+            "status": "configured",
+            "note": "configured 10:1, board ratio 0.1"
+          },
+          "source": "conf get 2026-11-16T02:48:57Z"
+        },
+        {
+          "since_utc": "2026-11-17T05:12:50Z",
+          "moteus_config": {
+            "kp": 400.0,
+            "ki": 16000.0,
+            "kd": 8.0,
+            "rotor_to_output_ratio": 0.1,
+            "max_current_A": 19.4,
+            "default_timeout_s": 0.5,
+            "timeout_mode": 12,
+            "output_sign": 1,
+            "position_min": -1.0,
+            "position_max": 1.0,
+            "Kv": 112.982,
+            "resistance_ohm": 0.211417,
+            "poles": 10,
+            "max_voltage": 46.0,
+            "voltage_mode_control": 0,
+            "ilimit": 0.5,
+            "source": "conf get, read-only, 2026-11-17T05:12:50Z (python -m bam_rack_twin.hardware config-record)"
+          },
+          "frame": {
+            "board_frame": "output",
+            "output_per_board": 1.0,
+            "status": "configured",
+            "note": "configured 10:1, board ratio 0.1"
+          },
+          "source": "conf get 2026-11-17T05:12:50Z"
+        },
+        {
+          "since_utc": "2026-11-17T12:13:42Z",
+          "moteus_config": {
+            "kp": 800.0,
+            "ki": 16000.0,
+            "kd": 12.0,
+            "rotor_to_output_ratio": 0.1,
+            "max_current_A": 19.4,
+            "default_timeout_s": 0.5,
+            "timeout_mode": 12,
+            "output_sign": 1,
+            "position_min": -1.0,
+            "position_max": 1.0,
+            "Kv": 112.982,
+            "resistance_ohm": 0.211417,
+            "poles": 10,
+            "max_voltage": 46.0,
+            "voltage_mode_control": 0,
+            "ilimit": 0.5,
+            "source": "conf get, read-only, 2026-11-17T12:13:42Z (python -m bam_rack_twin.hardware config-record)"
+          },
+          "frame": {
+            "board_frame": "output",
+            "output_per_board": 1.0,
+            "status": "configured",
+            "note": "configured 10:1, board ratio 0.1"
+          },
+          "source": "conf get 2026-11-17T12:13:42Z"
+        },
+        {
+          "since_utc": "2026-11-17T12:21:05Z",
+          "moteus_config": {
+            "kp": 400.0,
+            "ki": 16000.0,
+            "kd": 8.0,
+            "rotor_to_output_ratio": 0.1,
+            "max_current_A": 19.4,
+            "default_timeout_s": 0.5,
+            "timeout_mode": 12,
+            "output_sign": 1,
+            "position_min": -1.0,
+            "position_max": 1.0,
+            "Kv": 112.982,
+            "resistance_ohm": 0.211417,
+            "poles": 10,
+            "max_voltage": 46.0,
+            "voltage_mode_control": 0,
+            "ilimit": 0.5,
+            "source": "conf get, read-only, 2026-11-17T12:21:05Z (python -m bam_rack_twin.hardware config-record)"
+          },
+          "frame": {
+            "board_frame": "output",
+            "output_per_board": 1.0,
+            "status": "configured",
+            "note": "configured 10:1, board ratio 0.1"
+          },
+          "source": "conf get 2026-11-17T12:21:05Z"
+        },
+        {
+          "since_utc": "2026-11-30T00:09:12Z",
+          "moteus_config": {
+            "kp": 400.0,
+            "ki": 16000.0,
+            "kd": 8.0,
+            "rotor_to_output_ratio": 0.1,
+            "max_current_A": 20.0,
+            "default_timeout_s": 0.5,
+            "timeout_mode": 12,
+            "output_sign": 1,
+            "position_min": -1.0,
+            "position_max": 1.0,
+            "Kv": 112.982,
+            "resistance_ohm": 0.211417,
+            "poles": 10,
+            "max_voltage": 46.0,
+            "voltage_mode_control": 0,
+            "ilimit": 0.5,
+            "source": "conf get, read-only, 2026-11-30T00:09:55Z (board_limits/scripts/readback.py after config-write --can-id 11, flashed 2026-11-30T00:09:12Z)"
+          },
+          "frame": {
+            "board_frame": "output",
+            "output_per_board": 1.0,
+            "status": "configured",
+            "note": "configured 10:1, board ratio 0.1"
+          },
+          "source": "conf get 2026-11-30T00:09:55Z",
+          "note": "config-write (stock path, full backup first, RAM then flash): servo.max_current_A 19.4 -> 20, servo.max_power_W 72 -> 900, servo.max_regen_power_W nan -> 72 (Zach 2026-11-29: 'the board should always allow us to go to the physical limits, so that within the code we are able to operate at anywhere in between'); see board_limits_2026_11_29"
+        },
+        {
+          "since_utc": "2026-11-30T09:22:59Z",
+          "moteus_config": {
+            "kp": 800.0,
+            "ki": 16000.0,
+            "kd": 12.0,
+            "rotor_to_output_ratio": 0.1,
+            "max_current_A": 20.0,
+            "default_timeout_s": 0.5,
+            "timeout_mode": 12,
+            "output_sign": 1,
+            "position_min": -1.0,
+            "position_max": 1.0,
+            "Kv": 112.982,
+            "resistance_ohm": 0.211417,
+            "poles": 10,
+            "max_voltage": 46.0,
+            "voltage_mode_control": 0,
+            "ilimit": 1.0,
+            "source": "conf get, read-only, 2026-11-30T08:54:32Z (python -m bam_rack_twin.hardware config-record), after the flash at 2026-11-30T09:22:59Z of servo.pid_position kp 400 -> 800, kd 8 -> 12, ilimit 0.5 -> 1.0 (ki 16000 unchanged); won the real G3 ladder v2, worst stop 0.149 mm, worst full RMS 0.858 mm, 0 aborts"
+          },
+          "frame": {
+            "board_frame": "output",
+            "output_per_board": 1.0,
+            "status": "configured",
+            "note": "configured 10:1, board ratio 0.1"
+          },
+          "source": "conf get 2026-11-30T08:54:32Z; flashed 2026-11-30T09:22:59Z",
+          "note": "servo.pid_position kp 400 -> 800, kd 8 -> 12, ilimit 0.5 -> 1.0 (ki 16000 unchanged), flashed 2026-11-30T09:22:59Z; undo = restore board_config/can11-20261130T085346Z-before.cfg (/archive/datasets/bam_rig/rack_2026-11-30/tta_can11_v2/); results /home/bam/trajectory_tracking_agent/feedback/2026-11-30-can11-ladder-v2-results.md"
+        }
+      ],
+      "controller_uuid": "e68d08fb",
+      "controller_uuid_full": "e68d08fb-bc19-4e80-9d59-26e1c9624cde",
+      "previous_adapter_serial": "0607623A",
+      "retired_history": [
+        {
+          "since_utc": "2026-11-10T18:00:22Z",
+          "reason": "CAN 11 on this adapter names the five-bar's J1 board (uuid e00da862) since 2026-11-10; this JMC60 station's board (uuid e68d08fb) left the bus 2026-11-09",
+          "evidence": "/archive/datasets/bam_rig/rack_2026-11-10/fivebar_map/mapping.json",
+          "ended_utc": "2026-11-15T15:50:00Z",
+          "ended_reason": "Zach plugged the rack back in (2026-11-15) with this station's own board (same uuid) on 272813EF",
+          "ended_evidence": "read-only uuid query 2026-11-15 ~15:50Z (registers 0x150-0x153) on fdcanusb 272813EF: CAN 1 32bb145a, 11 e68d08fb, 12 3beb3655, 13 2c4971e7, 14 c3414184, 15 3d5b7053; addressed id scan 1-40 found exactly 1, 11, 12, 13, 14, 15, all at 24 V"
+        }
+      ],
+      "measured_2026_11_15": {
+        "link": "heavy arm with tags 8-15 (CAD v1 revolute_2 one_dof_arm: 1.99 kg, COM 0.217 m)",
+        "gravity_nm": 4.42,
+        "gravity_bottom_rad": 0.26,
+        "coulomb_nm": 0.8,
+        "swept_rad": [
+          -0.06,
+          0.49
+        ],
+        "tip_length_m": 0.339,
+        "tip_how": "CAD v1 one_dof_arm mesh, max radius from the joint axis",
+        "cad_joint_inferred": "revolute_2",
+        "omega_max_24v_rad_s": 2.5,
+        "omega_max_bound": "board max current 4 A (flag 99)",
+        "evidence": [
+          "/archive/datasets/bam_rig/onedof_2026-11-15/bringup/can11_range",
+          "/archive/datasets/bam_rig/onedof_2026-11-15/bringup/can11_speed",
+          "/archive/datasets/bam_rig/onedof_2026-11-15/bringup/can11_speed_bracket"
+        ],
+        "frame": "board output frame accepted 2026-11-15T16:04-16:05Z (bringup/frame_receipts), valid this power cycle",
+        "bus_v": 24.0,
+        "facts": "records/one-dof-test-rack/pendulum_stations.json"
+      },
+      "bus_voltage_window_v_note": "2026-11-28: was [20, 28] (the 24 V supply of 11-15); the bus reads 35.5-36.0 V since (read-only query 2026-11-28T23:43:47Z, mode 0 fault 0; like_keras lk-always-on-pendulum 36 V). High 44.0 = the board's rating: moteus r4.11 voltage_max 44 V (robotparts parts/mjbots-moteus-r4-11/part.py, mjbots product page 'Voltage Input: 10-44V'), the same cited value as board.PREFLIGHT_VOLTAGE_V. NOT the 46 in moteus_config.max_voltage: that is the firmware's configured overvoltage fault, set above the datasheet maximum, so the datasheet binds. Low 30.0 = board.PREFLIGHT_VOLTAGE_V's supply-presence check (not a capability cap; the board's own floor is 10 V).",
+      "landed_on_main": "2026-11-28 from branch claude/1dof-rack-sim-to-real-435fc0 @ 84170ff87 (this station only; CAN 1/12/13/14/15 stay as main had them until each is re-verified live): uuid e68d08fb answered on 272813EF and config-check 17/17 OK 2026-11-28 ~22:58Z",
+      "board_limits_2026_11_29": {
+        "question": "Zach 2026-11-29, verbatim: \"the board should always allow us to go to the physical limits, so that within the code we are able to operate at anywhere in between that. is this the case? right now?\"",
+        "answer_before": "no: servo.max_power_W 72 W (the binding limit of today's 0->180 deg speed sweep, 0.8 s/leg) and servo.max_current_A 19.4 A sat below the physical limits",
+        "answer_after": "yes for every key with a cited physical limit (below); the code caps carry the recommended limits",
+        "board": {
+          "servo.max_power_W": {
+            "before": 72.0,
+            "after": 900.0,
+            "effective_at_36V_W": 525.0,
+            "physical": "moteus r4.11 'Peak Electrical Power: 900W @ 30V', derated linearly to 400 W at 38 V and above at servo.pwm_rate_hz 30000 (robotparts parts/mjbots-moteus-r4-11/part.py POWER_RAW / POWER_NOTE, mjbots hardware reference); fw 1.1.2 (657b5c5 fw/bldc_servo.cc ~L1025) uses min(servo.max_power_W, that factory profile) while servo.override_board_max_power is 0 (it is), so 900 = the board's own profile at every bus voltage: 525 W at 36.0 V, 400 W at >= 38 V",
+            "why_900_not_nan": "equal in firmware (nan = the factory profile); a finite number passes origin/main configwrite.parse_assignments and reads the same in every tool"
+          },
+          "servo.max_current_A": {
+            "before": 19.4,
+            "after": 20.0,
+            "physical": "JMC 60ASM200 max phase current 20.0 A (robotparts parts/jmc-60asm200-5-1024c, JMC selection list, private source); r4.11 peak phase current 100 A is higher. 20 A x kt_out 0.732 N.m/A (twin can11-r18a) = 14.6 N.m at the output, under the AD60-G10-D14's 18 N.m maximum permissible torque"
+          },
+          "servo.max_regen_power_W": {
+            "before": "nan",
+            "after": 72.0,
+            "why": "not a torque or speed limit: fw 1.1.2 (bldc_servo_control.h, pre-emptive regen d-axis injection) dissipates regen above this in the windings before the bus rises. Before this write the |power| limit (72 W, both directions, bldc_servo_control.h ~L1025) held regen into the bus at 72 W; raising max_power_W alone would have let up to 525 W pump the shared 36 V / 600 W supply (CNCTOPBAOS, regen absorption not stated by its listing; no regen clamp fitted, robotparts decision regen-clamps is a purchase) whose boards' absolute maximum is 44 V. Kept at the 72 W the 2026-11-29 sweep ran under (measured peak regen 13.7 W, bus 35.0-36.0 V, can11-can15-electrical-intake.JOC9hI). Raise when a clamp or a measured supply sink says the bus takes more"
+          },
+          "unchanged_not_limiting": {
+            "servo.max_velocity": "500 rev/s (output) vs the motor's 3200 rpm max = 5.33 output rev/s: far above, not limiting",
+            "servo.default_velocity_limit / default_accel_limit": "nan / nan: no board trajectory limit",
+            "servo.pid_position.max_desired_rate": "0: disabled",
+            "servo.fw.enable": "0: back-EMF at 3200 rpm is 17.6 V (5.5 V/krpm) under the 36 V bus, so no field weakening is needed to reach the rated/max speed",
+            "servo.pwm_rate_hz": "30000 (factory); 60000 would double the board power profile at an efficiency cost, but 525 W already exceeds what the 200 W motor can use at its 20 A / 3200 rpm limits",
+            "servopos.position_min/max": "-1 / +1 output rev vs the code's full-turn window [-3.0563, +3.3082] rad (-0.49 / +0.53 rev): wider than the code; the pendulum's own physical range is not measured (needs a measurement before widening)",
+            "servo.max_voltage": "46 V (r4.11 factory default for this revision; fault point), flux braking from 43.5 V (margin 2.5): kept, the bus-voltage window",
+            "servo.fault_temperature / temperature_margin": "80 C / 20 (derate from 60 C): kept, thermal fault limits (r4.11 rated -40..85 C)",
+            "servo.timeout_max_torque_Nm": "5: damping in the watchdog timeout mode only, not a motion limit"
+          }
+        },
+        "code_caps": {
+          "torque_cap_nm": "12.6 N.m in the runner = JMC 60ASM200 peak torque 1.3 N.m (selection list) x 10 x 0.97 gearbox efficiency (Zach 2026-11-13 rule); the AD60's 18 N.m is the other bound",
+          "overspeed_rad_s": "33.5 rad/s in the runner (session guard)",
+          "bus_voltage_window_v": [
+            30.0,
+            44.0
+          ],
+          "power_recommended": "no per-sample power cap in the rack runner; recommended limits: the motor's 200 W rated (continuous) power and the shared 600 W supply minus the held arm's draw. The torque cap x overspeed bound the mechanical power at 422 W"
+        },
+        "receipts": "/archive/datasets/bam_rig/rack_2026-11-29/board_limits",
+        "boards_on_272813EF": "only CAN 11 answers (probe 2026-11-29T23:5xZ: 1, 2-5, 12-16, 21 silent); CAN 12/13 are the full arm's on 0607623A, not touched"
+      }
+    }
+  ],
+  "cad": {
+    "share_url": null,
+    "data_file_id": null,
+    "version": null,
+    "payload": "cad2robot/1 one_dof_test_rack (bundle a7b1095; /home/bam/.cache/cad2robot-build/bundles/a7b1095/fixtures/cad2robot/one_dof_test_rack)",
+    "note": "The payload's 39 MB of STL stays out of git; bam_rack_twin reads it by path."
+  },
+  "sources": [
+    {
+      "kind": "runtrace-v1",
+      "root": "/home/bam/.cache/rack-twin-build/runs",
+      "bundles": [
+        "one-dof-test-rack__*"
+      ]
+    }
+  ],
+  "notes": "Raw evidence (board frame, read-only) lives in /archive/datasets/bam_rig/rack_<date>/; python -m bam_rack_twin scorecard converts it to runtrace-v1 (joint output frame) plus CAD and identified twin replays under the source root above."
+}
