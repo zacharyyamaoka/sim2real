@@ -114,6 +114,8 @@
   "known": {
     "note": "configuration the description states and identification does not touch (the board's own numbers, the gear split)",
     "board_pid": "bam_rack_twin.stations: CAN 11's output_pid() (kp 200, ki 16000, kd 4 N.m/rev, ilimit 0.5), conf get 2026-10-29",
+    "board_config_utc": "2026-10-29T08:03:12Z",
+    "board_config_utc_source": "the rack record's CAN 11 config_history entry of that conf get (kp 200 / kd 4 / ilimit 0.5, 4 A, 0.1 s timeout): the board the frozen schedule was built for and the 2026-11-28 golden was captured under; pipeline._rack() reads the station as of this time (Station.at), never the live record's newest",
     "board_knobs": "the twin of record's current_loop_hz 200, command_delay_s 0.001, current_limit (0.732 N.m/A, 4 A), hard friction solref",
     "rotor_inertia_fraction": 0.022,
     "rotor_inertia_fraction_source": "the record's inertia prior terms: JMC 60ASM200 rotor 1.83e-3 + gearbox input 1.3e-3 kg.m^2 at the output, of a ~0.14 kg.m^2 axis",

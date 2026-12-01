@@ -59,8 +59,29 @@ def _rack():
     from bam_rack_twin.stations import DEFAULT_RECORD_PATH, load_stations  # noqa: PLC0415
 
     label, record = rack_schedule.record_twin(11)
-    station = next(s for s in load_stations(DEFAULT_RECORD_PATH) if s.can_id == 11)
-    return label, record, station
+    live = next(s for s in load_stations(DEFAULT_RECORD_PATH) if s.can_id == 11)
+    return label, record, _board_of_record(live)
+
+
+def _board_of_record(live):
+    """CAN 11's station as configured when the description says (known.board_config_utc), from the record's config history.
+
+    WHY pinned and not the live record's newest (2026-12-01, tests/test_pendulum_board_pin.py): the sealed-truth ruler is frozen to
+    the board its schedule was built for. These gains drive the sealed truth's excitation runs and every replay, so when the real
+    board was retuned (bam_ws da8a8bc9e 2026-11-28: kp 200 -> 400, kd 4 -> 8, 4 -> 19.4 A, timeout 0.1 -> 0.5 s; f6d9394ab
+    2026-11-30: kp 800, kd 12, ilimit 1.0) the golden calibration silently moved (gravity 5.066 -> 5.108, M4 1.34x -> 6.02x).
+    Following the live gains instead is a deliberate re-capture: move board_config_utc in description.json, re-tune, and capture
+    a new golden on purpose."""
+    at = _known().get("board_config_utc")
+    if not at:
+        raise ValueError("description.json known.board_config_utc is missing: the tracer would play whatever the live rack record says")
+    if not callable(getattr(live, "at", None)):
+        raise RuntimeError(f"bam_rack_twin's Station has no at(): this bam_rack_twin cannot give CAN 11's board as of {at}; "
+                           "update bam_rack_twin (Station.at reads the record's config_history)")
+    dated = [e for e in live.config_history if e.get("since_utc") and e["since_utc"] <= at]
+    if live.config_history and not dated:
+        raise ValueError(f"the rack record's CAN 11 config_history starts after {at}: it does not hold the board the tracer was built for")
+    return live.at(at)
 
 
 # --- plan ---------------------------------------------------------------------------------------------------------------------
