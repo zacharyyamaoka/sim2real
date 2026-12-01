@@ -8,7 +8,7 @@ Two steps, two venvs (the twins of record are bam_rack_twin's; the rack's descri
 `runs` plays the stock seek (robot_msgs find_hardstop, the move robot_skills' HomeHardstops makes) down then up on CAN 13's and CAN 1's
 twins of record (sim2real MujocoConfig, their board gains of record) WITH the stations' stops, and CAN 13 once WITHOUT them (what the
 rack's sim did before 2026-11-30), and writes traces.json and the q(t) plot. `render` replays those true joint angles on the rack's own
-description (bam_ws deployments/one_dof_test_rack: the Fusion export a7b1095 with its stops, and the GIM43 joints it adds), every
+description (bam_ws deployments/one_dof_test_rack: its pinned Fusion export with its stops, and the GIM43 joints it adds), every
 other joint at its CAD zero, and writes the hero video (mp4 + gif) and stills. Nothing here opens a bus: sim only.
 """
 
@@ -27,8 +27,10 @@ DEPLOYMENT = Path("/home/bam/bam_ws/src/deployments/one_dof_test_rack")
 DEPLOYMENT_LANE = Path("/home/bam/bam_ws/.claude/worktrees/one-dof-rack/src/deployments/one_dof_test_rack")  # origin/main's tip
 DEG = 180.0 / math.pi
 
-# what each hard-stop station's moving body is in the rack's description (deployment description/robot_description.py)
-BODIES = {"shoulder_hardstop": "jmc60_hardstop_plate", "wrist_hardstop": "v6shs_x2_540e673a58f3_x0_x2_5b8988c556fe_x0_6"}
+# the hard-stop stations; each one's moving body is read from the rack's description (its joint's child), never named here.
+# WHY: the export's link names are positional slugs that moved between exports (a7b1095's `v6shs_..._x0_6` is `shorter_holder`
+# from v42 on); the deployment's description/robot_description.py is the one place that names them.
+JOINTS = ("shoulder_hardstop", "wrist_hardstop")
 TITLES = {"shoulder_hardstop": "CAN 13 · JMC60 stop plate", "wrist_hardstop": "CAN 1 · GIM43 disc with pin"}
 
 
@@ -104,8 +106,8 @@ def render(out: Path, deployment: Path, *, speed_up: float = 2.5, fps: int = 30,
     model = mujoco.MjModel.from_xml_string(xml)
     data = mujoco.MjData(model)
     highlight = {"shoulder_hardstop": (0.95, 0.45, 0.10, 1.0), "wrist_hardstop": (0.95, 0.45, 0.10, 1.0)}
-    for joint, body in BODIES.items():
-        body_id = model.body(body).id
+    for joint in JOINTS:
+        body_id = model.jnt_bodyid[model.joint(joint).id]
         for geom in range(model.ngeom):
             if model.geom_bodyid[geom] == body_id:
                 model.geom_rgba[geom] = highlight[joint]
@@ -135,7 +137,7 @@ def render(out: Path, deployment: Path, *, speed_up: float = 2.5, fps: int = 30,
     for index in range(frames):
         t = min(duration, index / fps * speed_up)
         data.qpos[:] = 0.0
-        for joint in BODIES:
+        for joint in JOINTS:
             data.qpos[model.joint(joint).qposadr[0]] = angle(joint, t)
         mujoco.mj_kinematics(model, data)
         panels = []
@@ -169,7 +171,7 @@ def render(out: Path, deployment: Path, *, speed_up: float = 2.5, fps: int = 30,
     gif = [Image.fromarray(frame).resize((frame.shape[1] // 2, frame.shape[0] // 2)) for frame in video[:: max(1, fps // 10)]]
     gif[0].save(out / "rack_hardstops.gif", save_all=True, append_images=gif[1:], duration=100, loop=0)
     # stills at the moments worth comparing: the start, each station pressed on its lower stop, then on its upper stop
-    for joint in BODIES:
+    for joint in JOINTS:
         run = document["stations"][joint]
         lower, upper = run["stops_rad"]
         q = np.asarray(run["q"])
