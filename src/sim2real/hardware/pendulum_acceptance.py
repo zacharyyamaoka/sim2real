@@ -1622,6 +1622,27 @@ class RackSource:
         return answer(out, {**faults["evidence"], "session": str(self.sessions.get(gate) or self.sessions.get(f"{st.slot}.{gate}")),
                             "runs": len(runs)})
 
+    def update_rollback(self, st: Station) -> dict | None:
+        """P8 from a receipt (``--session P8=<json>``): {"previous_tree", "update_tree", "update_session", "rollback_session"}: the runner
+        updated to a new pinned tree and brought the station up (its session complete), then rolled back to the previous tree and brought
+        it up again. A rollback not run is not_run (partial), never a pass."""
+        path = self.sessions.get("P8") or self.sessions.get(f"{st.slot}.P8")
+        if path is None:
+            return None
+        try:
+            receipt = json.loads(Path(path).read_text())
+        except (OSError, ValueError):
+            receipt = {}
+        upd, upd_start = self._session_status(Path(receipt["update_session"]) if receipt.get("update_session") else None)
+        rb, rb_start = self._session_status(Path(receipt["rollback_session"]) if receipt.get("rollback_session") else None)
+        trees = receipt.get("previous_tree"), receipt.get("update_tree")
+        return answer([measurement("a new pinned runner tree (update != previous)", all(trees) and trees[0] != trees[1]),
+                       measurement("bring-up after the update: its session complete", bool(upd)),
+                       measurement("bring-up after the rollback: its session complete, after the update's",
+                                   None if not receipt.get("rollback_session") else bool(rb) and (rb_start or 0) > (upd_start or 0),
+                                   outcome=None if receipt.get("rollback_session") else "not_run")],
+                      {**receipt, "receipt": str(path)})
+
     def crash(self, st: Station) -> dict | None:
         """P9 from p9_crash.py's receipt (``--session P9=<receipt.json>``) and the two sessions it names; None without one."""
         path = self.sessions.get("P9") or self.sessions.get(f"{st.slot}.P9")
@@ -2044,7 +2065,9 @@ class PendulumAcceptance:
                            for m in a["measurements"]], {f"after the {'update' if v == 'update' else 'rollback'}": a["evidence"]
                                                          for v, a in rows})
         if isinstance(self.source, RackSource):
-            return not_run("an update and a rollback of the rack's pinned runner tree, each followed by P2 (motion): not scheduled")
+            read = self.source.update_rollback(st)
+            return read if read is not None else not_run(
+                "an update and a rollback of the rack's pinned runner tree, each followed by P2 (motion): not scheduled")
         return measure()
 
     def _gate_P9(self, st):

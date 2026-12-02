@@ -440,6 +440,23 @@ def test_s9_on_the_rack_reads_a_duty_session_and_needs_its_span(tmp_path):
     assert s9(600.0)["status"] == "fail" and s9(1900.0, fault=True)["status"] == "fail"
 
 
+def test_p8_on_the_rack_needs_the_update_and_the_rollback(tmp_path):
+    st = PA.station("pendulum_can15")
+    twin = PA.TwinStation(st)
+    upd = PA.write_session(tmp_path / "upd", 15, [twin.staircase("h", **PA.STAIRCASE_HOME)], start_wall=1000.0)
+    rb = PA.write_session(tmp_path / "rb", 15, [twin.staircase("h", **PA.STAIRCASE_HOME)], start_wall=2000.0)
+
+    def p8(**doc):
+        receipt = tmp_path / f"p8_{len(doc)}_{doc.get('rollback_session') is None}.json"
+        receipt.write_text(json.dumps({"previous_tree": "tree_a", "update_tree": "tree_b", "update_session": str(upd), **doc}))
+        return PA.driver("pendulum_can15", "rack", sessions={"P8": receipt}).run_gate("P8")
+
+    assert p8(rollback_session=str(rb))["status"] == "pass"
+    assert p8()["status"] == "partial"  # the rollback not run: never a pass
+    assert p8(rollback_session=str(rb), update_tree="tree_a")["status"] == "fail"  # no new tree
+    assert p8(rollback_session=str(tmp_path / "missing"))["status"] == "fail"
+
+
 def test_the_held_gravity_fit_needs_both_sides():
     holds = [{"q_rad": q, "tau_nm": 2.0 * math.sin(q - 0.2), "side": 1.0} for q in (0.0, 0.3, 0.6, 0.9)]
     assert PA.fit_held_gravity(holds) is None and PA.fit_held_gravity([]) is None
