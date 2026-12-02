@@ -375,7 +375,9 @@ ROUTINES = (
          "gravity sweeps bare and with the weighed mass at a known radius", "the joint's range, both ways", 1,
          "the extra gravity torque of a known mass at a known radius against the board's reported torque: Kt_true / Kt_board",
          tests=("servo.known_mass",),
-         code=(CodeHome(BAM_WS, f"{TWIN}/drive_gain.py"),), status="implemented",
+         code=(CodeHome(BAM_WS, f"{TWIN}/drive_gain.py"),
+               CodeHome(SIM2REAL, "src/sim2real/fit/known_mass.py", note="the pure fit any arm hands its paired differences to (2026-12-02)")),
+         status="implemented",
          oracle_note="not in the sysid ladder: the oracle's truth hides no torque-scale error (the board's Kt is the description's), so there is "
                      "nothing to recover yet",
          alternatives=("servo.dynamometer",)),
@@ -495,7 +497,8 @@ ROUTINES = (
          "the load half their difference; the median over the cycles, 95 % by a bootstrap over them widened by one tick of the ramp. "
          "WHY a cap and not a torque command: under the position loop the motor reaches the flank at the walk's speed, where a free "
          "rotor's impact would break a light output loose early",
-         code=(CodeHome(SIM2REAL, "sysid/examples/ur_wrist_test_rig/rig.py", note="Breakaway, breakaway (any ProbeDrive: the five calls a board answers)"),),
+         code=(CodeHome(SIM2REAL, "sysid/examples/ur_wrist_test_rig/rig.py", note="Breakaway, breakaway (any ProbeDrive: the five calls a board answers)"),
+               CodeHome(SIM2REAL, "src/sim2real/fit/breakaway.py", note="the fit, lifted out of the rig (2026-12-02)")),
          status="implemented",
          oracle_note="graded on the one-click seam against the UR wrist's sealed truth (tests/test_ur_wrist_one_click.py, sim2real.rig), not "
                      "in sysid's noise ladder: the ladder runs the five-function pipelines, not rigs on the seam",
