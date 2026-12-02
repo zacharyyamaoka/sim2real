@@ -1,0 +1,1455 @@
+"""The One Dof Test Rack's pendulum stations as a Deployment Acceptance Test driver: `run_gate(gate_id)` on the rack or on its twin.
+
+    from sim2real.hardware.pendulum_acceptance import driver
+    from robot_skills.tasks.acceptance import run_acceptance_test, run_ladder
+    twin = driver("pendulum_can11", "twin")                                  # every gate measured on a simulated plant
+    run_ladder(("pendulum_can11", "pendulum"), robot=twin)                   # the whole DAT, servo sub-assembly first
+    rack = driver("pendulum_can11", "rack")                                  # the real rack: read-only, never a motion command
+    run_acceptance_test(("pendulum_can11", "pendulum"), robot=rack, only=("S1", "S2", "S5", "P11"))
+
+    python -m sim2real.hardware.pendulum_acceptance run pendulum_can11 --backend twin [--fault P4]
+    python -m sim2real.hardware.pendulum_acceptance run pendulum_can11 --backend rack --only S1,S2,S5,P11 --record <rack record>
+    python -m sim2real.hardware.pendulum_acceptance run pendulum_can11 --backend rack --session P4=<rack_launch --out dir>
+
+WHY one driver over two sources (2026-12-02, the rack's 3-lane push to a passing DAT; Zach's rule "prove in sim before hardware"):
+every gate is judged by ONE evaluator here, fed by a source: `TwinSource` measures it on a simulated plant (a robot_msgs
+HardwareInterface on sim2real's analytical or MuJoCo backend, plus the board around it: sign, encoder zero, identity, bus, heat),
+`RackSource` on the real rack. Each gate's `injected_fault` (robot_skills tasks/acceptance/gates.py) is a fault IN THE TWIN (a halved
+kp, a flipped motor, a heavier link), so the mutation test proves the evaluator catches the physical fault, not a status flip.
+
+WHY fail closed (Zach: "a gate's first test is every input missing must not pass"): an evaluator given a missing or non-finite
+number fails; a source that cannot measure a gate (the rack and a gate that moves) answers not_run with the reason and the command
+that would measure it. Never a pass.
+
+WHY the rack source never moves a motor: motion on the rack is scheduled by its owners (the dispatcher, Lane C), through the rack's
+guarded runner (bam_rack_twin.hardware.rack_launch). A motion gate reads that run back: `--session P4=<out dir>` scores the run's own
+samples (q_target vs q, the reply's bus voltage); without one it reports not_run and the command (`ready_to_run`). Its bus reads go
+through the stock, gated, read-only tools: moteus_servo.diagnostics (ids, uuid, firmware, mode/fault/reply loss; refuses a held
+port and takes the rack's bus lock) and bam_rack_twin's config-check.
+
+Layering: sim2real may not import robot_diagnostics (the checks layer, above it) at module level; the stock checks it reuses
+(stock.health.fault_codes, stock.boot.classify_boot) and robot_skills / robot_bt (the PreflightCheck tree, the leaves'
+CheckTrackingError / CheckBusHealth, recover_to_ready) are imported lazily inside the gate that uses them, as sim2real.twin does.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import math
+import os
+import subprocess
+import time
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+
+DEG = math.pi / 180.0
+RACK = "one-dof-test-rack"
+RACK_ADAPTER = "272813EF"
+RACK_BUS_LOCK = Path(os.environ.get("RACK_BUS_LOCK", "/home/bam/.cache/rack-commissioning/bus.272813EF.lock"))
+MOTEUS_SERVO = Path(os.environ.get("MOTEUS_SERVO_DIR", "/home/bam/bam_ws/src/core/mdp/agent/actuators/moteus_servo"))
+RACK_TWIN = Path(os.environ.get("BAM_RACK_TWIN_DIR", "/home/bam/bam_ws/src/dev/bam_rack_twin"))
+EVIDENCE = Path(os.environ.get("RACK_ACCEPTANCE_EVIDENCE", "/archive/datasets/bam_rig/rack_acceptance"))
+# WHY separate roots for the twin: a twin run is not the robot, so it never becomes the deployment's latest.json (which Deployment DB
+# reads as the robot's) nor touches the robot's stamped robot_bt state
+TWIN_RESULTS = Path(os.environ.get("ROBOT_ACCEPTANCE_TWIN", "~/.local/share/robot_acceptance_twin")).expanduser()
+TWIN_STATE = Path(os.environ.get("ROBOT_BT_STATE_TWIN", "~/.local/share/robot_bt/twin")).expanduser()
+
+
+# =========================================================================== stations (what is unique to each copy)
+@dataclass(frozen=True)
+class Station:
+    """One pendulum station of the rack, as the acceptance gates need it. Every number says where it comes from (`sources`)."""
+
+    deployment: str
+    slot: str  # its slot on the rack (Deployment DB links.py)
+    can_id: int
+    adapter: str
+    joint: str
+    board_uuid: str  # the board of record (8 hex)
+    firmware: str  # the firmware of record
+    unit: str  # the unit's serial (Deployment DB installs.jsonl)
+    gravity_nm: float  # m g r of the description (P1's reference)
+    bottom_rad: float  # the gravity bottom, joint frame
+    inertia_kg_m2: float
+    coulomb_nm: float
+    damping_nm_s_rad: float
+    kp: float  # the board's servo.pid_position.kp, N.m/rev (output frame)
+    kd: float  # N.m.s/rev
+    cap_nm: float  # the runner's torque cap
+    config: Mapping[str, float]  # the config of record (the twin's board starts at it; S2 diffs against it)
+    tape_rad: float  # the 1.0 rung: 0 -> tape_rad -> 0 from the bottom, raised cosine legs
+    tape_leg_s: float
+    kt_nm_a: float  # output torque per q-axis amp (the winding's I^2 R heat)
+    winding_ohm: float
+    torque_noise_nm: float
+    bus_supply_v: float = 36.0
+    max_bus_voltage_v: float = 44.0
+    max_tracking_error_deg: float = 2.0
+    winding_cap_c: float = 120.0
+    stop_allocation_mrad: float = 3.6
+    sources: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def kp_nm_rad(self) -> float:
+        return self.kp / (2.0 * math.pi)
+
+    @property
+    def kd_nm_s_rad(self) -> float:
+        return self.kd / (2.0 * math.pi)
+
+
+def _module_of(deployment: str):
+    """The station's deployment module (sim2real.hardware.pendulum for CAN 11; pendulum_can15, Lane C's, once it exists), else None."""
+    import importlib  # noqa: PLC0415
+
+    name = {"pendulum_can11": "pendulum", "pendulum_can15": "pendulum_can15"}.get(deployment)
+    if name is None:
+        return None
+    try:
+        return importlib.import_module(f"{__package__}.{name}")
+    except ImportError:
+        return None
+
+
+def _allocation(can_id: int) -> float:
+    from ..cards.servo_gates import STOP_ALLOCATION_MRAD  # noqa: PLC0415
+
+    return float(STOP_ALLOCATION_MRAD[can_id])
+
+
+def _can11() -> Station:
+    module = _module_of("pendulum_can11")
+    return Station(
+        deployment="pendulum_can11", slot="shoulder_pendulum", can_id=module.CAN_ID, adapter=module.ADAPTER, joint=module.JOINT,
+        board_uuid="e68d08fb", firmware="1.1.2", unit="moteus:e68d08fb",
+        gravity_nm=4.66, bottom_rad=0.26, inertia_kg_m2=0.14, coulomb_nm=0.8, damping_nm_s_rad=0.05,
+        kp=800.0, kd=12.0, cap_nm=12.6,
+        config={"servo.pid_position.kp": 800.0, "servo.pid_position.ki": 16000.0, "servo.pid_position.kd": 12.0,
+                "servo.max_current_A": 20.0, "motor_position.rotor_to_output_ratio": 0.1, "servo.max_voltage": 46.0},
+        tape_rad=-math.pi, tape_leg_s=0.5, kt_nm_a=0.73, winding_ohm=0.2, torque_noise_nm=0.02,
+        bus_supply_v=36.0, max_bus_voltage_v=44.0, max_tracking_error_deg=2.0, winding_cap_c=120.0,
+        stop_allocation_mrad=_allocation(module.CAN_ID),
+        sources={
+            "board_uuid": "Deployment DB installs.jsonl (moteus:e68d08fb) and the read-only uuid read of 2026-12-02",
+            "firmware": "1.1.2: every rack board's firmware of record since the 2026-10-18 flash (moteus_servo diagnostics: latest)",
+            "gravity_nm": "4.66 N.m measured: robot_skills gates.py P1 target (pendulum_can11)",
+            "bottom_rad": "the rack record's can11 measured_2026_11_15.gravity_bottom_rad",
+            "inertia_kg_m2": "~0.14 kg.m^2: sysid examples/pendulum_can11 (the axis inertia of record)",
+            "coulomb_nm": "the rack record's can11 measured_2026_11_15.coulomb_nm",
+            "damping_nm_s_rad": "agent: 0.05 (small: the real 674 deg/s rung peaked near 8 N.m, about inertia x accel alone)",
+            "kp/kd/config": "board of record: kp 800 / kd 12 / ki 16000 / max_current_A 20 (bam_ws origin/main f6d9394ab; read back 2026-12-02)",
+            "cap_nm/tape": "can11_speed_sweep_v2 REAL_COMMAND.txt: 12.6 N.m cap; fastest rung 0 -> -180 deg -> 0 at 0.5 s per leg",
+            "kt_nm_a": "the 11-30 twin: 8.07 N.m at 11.0 A (REAL_COMMAND.txt)",
+            "winding_ohm/winding_cap_c": "agent defaults: no JMC60 winding resistance or cap of record (class B 130 C less 10 C)",
+            "torque_noise_nm": "sysid examples/pendulum_can11 world.json noise.torque_nm",
+            "max_bus_voltage_v": "the record's bus window 30-44 V (bam_ws origin/main da8a8bc9e, from the board's rating)",
+            "max_tracking_error_deg": "agent: 1.7x the worst real rung's peak (1.18 deg, can11_speed_sweep_v2 real 2026-11-30)",
+            "stop_allocation_mrad": "sim2real.cards.servo_gates.STOP_ALLOCATION_MRAD[11]",
+        })
+
+
+def _can15() -> Station:
+    module = _module_of("pendulum_can15")  # Lane C's module (2026-12-02); its names when it is there, the same values otherwise
+    can_id = getattr(module, "CAN_ID", 15)
+    return Station(
+        deployment="pendulum_can15", slot="wrist_pendulum", can_id=can_id, adapter=getattr(module, "ADAPTER", RACK_ADAPTER),
+        joint=getattr(module, "JOINT", "can15_hinge"), board_uuid=getattr(module, "CONTROLLER_UUID", "3d5b7053"), firmware="1.1.2",
+        unit="moteus:3d5b7053",
+        gravity_nm=0.117, bottom_rad=0.15, inertia_kg_m2=2.5e-3, coulomb_nm=0.073, damping_nm_s_rad=0.005,
+        kp=150.0, kd=2.0, cap_nm=1.5,
+        config={"servo.pid_position.kp": 150.0, "servo.pid_position.ki": 0.0, "servo.pid_position.kd": 2.0,
+                "servo.max_current_A": 6.0, "motor_position.rotor_to_output_ratio": 0.1, "servo.max_voltage": 54.0},
+        tape_rad=-math.pi, tape_leg_s=0.3, kt_nm_a=0.25, winding_ohm=0.983, torque_noise_nm=0.002,
+        bus_supply_v=float(getattr(module, "BUS_V", 36.0)), max_bus_voltage_v=44.0, max_tracking_error_deg=2.0, winding_cap_c=120.0,
+        stop_allocation_mrad=_allocation(can_id),
+        sources={
+            "board_uuid": "read-only uuid read 2026-12-02 (CAN 15 answers 3d5b7053-3d4b-4ec5-82a6-5e78b8e27973) = the rack record's can15",
+            "firmware": "1.1.2 (moteus_servo diagnostics 2026-12-02: latest)",
+            "gravity_nm": "0.117 N.m: sim2real.hardware.pendulum_can15 (the record's 0.114 measured 2026-11-15)",
+            "bottom_rad/coulomb_nm": "the rack record's can15 measured_2026_11_15 (branch claude/1dof-rack-sim-to-real-435fc0)",
+            "inertia_kg_m2/damping/cap_nm/kt": "agent estimates (no fit of record): m = G/(g r_com) ~ 0.18 kg at 0.065 m plus the rotor "
+                                              "through 10:1; R 0.983 ohm from pendulum_can15's motor",
+            "kp/kd/config": "the board's live config read 2026-12-02 (kp 150, kd 2, max_current_A 6): NOT yet a config of record",
+            "tape": "agent: 0 -> -180 deg -> 0 at 0.3 s per leg (16 rad/s peak, under the measured 20.9 rad/s top speed)",
+            "max_bus_voltage_v": "the rack's shared 36 V supply window (30-44 V, as CAN 11's record)",
+            "max_tracking_error_deg": "agent: CAN 11's default until a CAN 15 run sets one",
+            "stop_allocation_mrad": "sim2real.cards.servo_gates.STOP_ALLOCATION_MRAD[15]",
+        })
+
+
+STATION_BUILDERS: dict[str, Callable[[], Station]] = {"pendulum_can11": _can11, "pendulum_can15": _can15}
+SLOTS = {"shoulder_pendulum": "pendulum_can11", "wrist_pendulum": "pendulum_can15"}
+
+
+def station(deployment: str) -> Station:
+    if deployment not in STATION_BUILDERS:
+        raise KeyError(f"no pendulum station {deployment!r}; known: {', '.join(STATION_BUILDERS)}")
+    return STATION_BUILDERS[deployment]()
+
+
+# =========================================================================== answers and the evaluators (shared: twin and rack)
+def measurement(name: str, value: Any, unit: str = "", low: float | None = None, high: float | None = None,
+                outcome: str | None = None) -> dict:
+    """OpenHTF's measurement (robot_skills result.py): the number, its limits and its outcome. A missing or non-finite number fails."""
+    if outcome is None:
+        if isinstance(value, bool):
+            outcome = "pass" if value else "fail"
+        elif value is None or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            outcome = "fail"
+        else:
+            ok = (low is None or float(value) >= low) and (high is None or float(value) <= high)
+            outcome = "pass" if ok else "fail"
+    if isinstance(value, float) and math.isfinite(value):
+        value = round(value, 6)
+    return {"name": name, "value": value, "unit": unit, "low": low, "high": high, "outcome": outcome}
+
+
+def answer(measurements: Iterable[dict], evidence: Mapping[str, Any] | None = None, *, status: str | None = None) -> dict:
+    """A gate's answer: pass only when there is at least one measurement and every one passed (fail closed)."""
+    measurements = list(measurements)
+    if status is None:
+        outcomes = [m["outcome"] for m in measurements]
+        if not outcomes or "fail" in outcomes:
+            status = "fail"
+        elif all(o == "pass" for o in outcomes):
+            status = "pass"
+        else:
+            status = "partial"
+    out = {"status": status, "evidence": dict(evidence or {}), "measurements": measurements}
+    if not measurements and status == "fail":
+        out["evidence"].setdefault("reason", "no measurement: nothing to judge (fail closed)")
+    return out
+
+
+def not_run(reason: str, **evidence: Any) -> dict:
+    return {"status": "not_run", "evidence": {"reason": reason, **evidence}, "measurements": []}
+
+
+def _leaf_judges(leaf: str, peak: float | None, limit: float | None, *, on_robot: bool = True) -> bool:
+    """The robot_skills leaf itself (CheckTrackingError / CheckBusHealth) on these numbers, as a robot would tick it."""
+    import importlib  # noqa: PLC0415
+
+    module = importlib.import_module(f"robot_skills.skills.leaves.{leaf}")
+    names = {"check_tracking_error": ("peak_tracking_error_deg", "max_tracking_error_deg"),
+             "check_bus_health": ("peak_bus_voltage_v", "max_bus_voltage_v")}[leaf]
+    params = {names[0]: peak, names[1]: limit, **({"robot": object()} if on_robot else {})}
+    return module.tick({}, params) == "SUCCESS"
+
+
+def judge_identity(st: Station, seen: Mapping[str, Any] | None) -> dict:
+    """S1: answers on its CAN id with the board and firmware of record."""
+    seen = dict(seen or {})
+    uuid = str(seen.get("uuid") or "")
+    return answer([
+        measurement("answers on CAN id", seen.get("can_id") == st.can_id),
+        measurement("board uuid == record", bool(uuid) and uuid.lower().startswith(st.board_uuid.lower())),
+        measurement("firmware == record", seen.get("firmware") == st.firmware),
+    ], {"can_id": seen.get("can_id"), "uuid": uuid or None, "firmware": seen.get("firmware"), "record_uuid": st.board_uuid,
+        "record_firmware": st.firmware, **({"source": seen["source"]} if seen.get("source") else {})})
+
+
+def judge_config(record: Mapping[str, float], live: Mapping[str, Any] | None, *, source: str = "") -> dict:
+    """S2: every key of the config of record read back equal (relative 1e-6). A key not read is a difference (fail closed)."""
+    live = dict(live or {})
+    diff = {}
+    for key, want in record.items():
+        got = live.get(key)
+        try:
+            same = got is not None and math.isclose(float(got), float(want), rel_tol=1e-6, abs_tol=1e-9)
+        except (TypeError, ValueError):
+            same = False
+        if not same:
+            diff[key] = {"record": want, "live": got}
+    return answer([measurement("config keys differing from the record", len(diff) if record else None, "1", high=0)],
+                  {"diff": diff, "keys": sorted(record), **({"source": source} if source else {})})
+
+
+def judge_gravity(st: Station, measured_nm: float | None, how: str = "") -> dict:
+    """P1: m g r within 5 % of the description."""
+    error = None if measured_nm is None else 100.0 * abs(measured_nm - st.gravity_nm) / st.gravity_nm
+    return answer([measurement("m*g*r", measured_nm, "N.m"), measurement("|m*g*r - description|", error, "%", high=5.0)],
+                  {"description_nm": st.gravity_nm, "how": how})
+
+
+def judge_sign(encoder_delta: float | None, camera_delta: float | None, description_sign: int = 1) -> dict:
+    """S3: the encoder moves the way an independent sensor sees the link move, and as the description's sign says."""
+    ok = (encoder_delta is not None and camera_delta is not None and abs(camera_delta) > 1e-3
+          and math.copysign(1, encoder_delta) * math.copysign(1, camera_delta) == description_sign)
+    return answer([measurement("encoder step", encoder_delta, "rad"), measurement("camera step", camera_delta, "rad"),
+                   measurement("sign == description", bool(ok))], {"description_sign": description_sign})
+
+
+def judge_homing(st: Station, zeros_rad: Iterable[float] | None) -> dict:
+    """S4: the spread (sigma) of 5 homes within the joint's stop allocation."""
+    zeros = [float(z) for z in (zeros_rad or ())]
+    sigma = 1000.0 * float(np.std(zeros, ddof=1)) if len(zeros) >= 5 else None
+    return answer([measurement("homes", len(zeros), "1", low=5), measurement("sigma of the homing zero", sigma, "mrad",
+                                                                           high=st.stop_allocation_mrad)],
+                  {"zeros_rad": [round(z, 6) for z in zeros], "allocation": "sim2real.cards.servo_gates.STOP_ALLOCATION_MRAD"})
+
+
+def judge_hanging_zero(offset_deg: float | None) -> dict:
+    """P3: the stored hanging zero against the camera, within 1 deg."""
+    return answer([measurement("|encoder - camera| at the hanging zero", None if offset_deg is None else abs(offset_deg), "deg",
+                               high=1.0)])
+
+
+def judge_faults(runs: Iterable[Mapping[str, Any]]) -> dict:
+    """S5 / S9 / P10: robot_diagnostics stock.health.fault_codes over the runs' fault channels (hard faults 32-50, watchdog)."""
+    from robot_diagnostics.data import Trajectory  # noqa: PLC0415  WHY lazy: the checks layer sits above sim2real
+    from robot_diagnostics.stock.health import FaultCodesConfig, fault_codes  # noqa: PLC0415
+
+    runs = [r for r in runs if r.get("fault") is not None and len(r["fault"])]
+    trajectories = [Trajectory(t=np.asarray(r["t"], float), q_rad=np.asarray(r["q"], float), fault=np.asarray(r["fault"], float),
+                               mode=np.asarray(r["mode"], float) if r.get("mode") is not None else None, run=str(r.get("name", "")))
+                    for r in runs]
+    if not trajectories:
+        return answer([measurement("faults", None, "1", high=0)], {"reason": "no fault channel recorded"})
+    result = fault_codes(FaultCodesConfig(), trajectories)
+    value = result.value
+    return answer([measurement("hard faults and watchdog timeouts", value, "1", high=0)],
+                  {"check": "robot_diagnostics.stock.health.fault_codes", "verdict": result.verdict, "message": result.message,
+                   "rows": int(sum(len(r["fault"]) for r in runs)), "runs": [str(r.get("name", "")) for r in runs][:12]})
+
+
+def peak_tracking_error_deg(run: Mapping[str, Any]) -> float | None:
+    error = np.abs(np.asarray(run["q_target"], float) - np.asarray(run["q"], float))
+    error = error[np.isfinite(error)]
+    return float(np.degrees(error.max())) if error.size else None
+
+
+def peak_bus_voltage_v(runs: Iterable[Mapping[str, Any]]) -> float | None:
+    values = [np.asarray(r["voltage"], float) for r in runs if r.get("voltage") is not None]
+    values = np.concatenate(values) if values else np.array([])
+    values = values[np.isfinite(values)]
+    return float(values.max()) if values.size else None
+
+
+def judge_tracking(st: Station, run: Mapping[str, Any] | None, max_deg: float | None = None) -> dict:
+    """P4: peak tracking error <= max_tracking_error_deg, judged by robot_skills' CheckTrackingError leaf (on a robot: unknown fails)."""
+    limit = st.max_tracking_error_deg if max_deg is None else max_deg
+    peak = None if run is None else peak_tracking_error_deg(run)
+    leaf = _leaf_judges("check_tracking_error", peak, limit)
+    return answer([measurement("peak_tracking_error_deg", peak, "deg", high=limit),
+                   measurement("CheckTrackingError", leaf)],
+                  {"run": None if run is None else run.get("name"), "time_factor": None if run is None else run.get("time_factor")})
+
+
+def judge_bus(st: Station, runs: Iterable[Mapping[str, Any]] | None, max_v: float | None = None, *, rungs_complete: bool | None = True,
+              what: str = "speed ladder") -> dict:
+    """P5 / R3: every rung completes and the peak bus voltage <= max_bus_voltage_v (robot_skills' CheckBusHealth leaf)."""
+    runs = list(runs or ())
+    limit = st.max_bus_voltage_v if max_v is None else max_v
+    peak = peak_bus_voltage_v(runs) if runs else None
+    leaf = _leaf_judges("check_bus_health", peak, limit)
+    return answer([measurement("every rung completes", bool(runs) and bool(rungs_complete)),
+                   measurement("peak_bus_voltage_v", peak, "V", high=limit), measurement("CheckBusHealth", leaf)],
+                  {what: [{"name": r.get("name"), "time_factor": r.get("time_factor"), "reason": r.get("reason"),
+                           "peak_v": peak_bus_voltage_v([r])} for r in runs]})
+
+
+def judge_servo_gates(facts: Mapping[str, Any], wanted: Iterable[str], allocation_mrad: float | None) -> dict:
+    """S6 (T1 T2 T5 T6) / P6 (T2): sim2real.metrics.servo_gates.evaluate on the facts; every wanted gate must pass."""
+    from ..cards.servo_gates import SERVO  # noqa: PLC0415
+    from ..metrics.servo_gates import evaluate  # noqa: PLC0415
+
+    gates = {g.id: g for g in evaluate(facts, SERVO, allocation_mrad=allocation_mrad)}
+    return answer([measurement(f"{gid} {gates[gid].name}", gates[gid].value if isinstance(gates[gid].value, (int, float)) else None,
+                               "", outcome="pass" if gates[gid].status == "pass" else "fail") for gid in wanted],
+                  {gid: {"status": gates[gid].status, "detail": gates[gid].detail, "target": str(gates[gid].target)} for gid in wanted})
+
+
+def judge_thermal(st: Station, peak_winding_c: float | None, thermistor_c: float | None, model_thermistor_c: float | None,
+                  cap_c: float | None = None) -> dict:
+    """S7: the burst's peak winding temperature under the cap; the thermistor within 5 degC of the model."""
+    cap = st.winding_cap_c if cap_c is None else cap_c
+    gap = None if thermistor_c is None or model_thermistor_c is None else abs(thermistor_c - model_thermistor_c)
+    return answer([measurement("peak winding temperature", peak_winding_c, "degC", high=cap),
+                   measurement("|thermistor - model|", gap, "degC", high=5.0)], {"cap_c": cap})
+
+
+def judge_ready(ready: Mapping[str, Any] | None, *, within_s: float | None = None) -> dict:
+    """P2 / S8 / P7 / P9 / R2: PreflightCheck succeeded AND the robot is measured READY (its joint frame agrees with the camera)."""
+    ready = dict(ready or {})
+    out = [measurement("PreflightCheck", ready.get("preflight") == "SUCCESS"),
+           measurement("|joint - camera| after bring-up", ready.get("frame_error_deg"), "deg", high=1.0)]
+    if "boot" in ready:
+        out.insert(0, measurement("reboot detected", ready.get("boot") == "REBOOTED"))
+    if within_s is not None:
+        out.append(measurement("time to READY", ready.get("elapsed_s"), "s", high=within_s))
+    return answer(out, {k: v for k, v in ready.items() if k not in ("frame_error_deg",)})
+
+
+def judge_stamped_state(state: Mapping[str, Any] | None, *, max_age_s: float = 600.0) -> dict:
+    """P11: the stamped state part is measured; own computer, fleet viewer and remote control have no check yet (partial)."""
+    state = dict(state or {})
+    age = state.get("age_s")
+    return answer([measurement("stamped state saved and loads", bool(state.get("loads"))),
+                   measurement("state age", age, "s", high=max_age_s),
+                   measurement("own computer", None, "", outcome="not_run"),
+                   measurement("in the fleet viewer", None, "", outcome="not_run"),
+                   measurement("remote control", None, "", outcome="not_run")],
+                  {**state, "not_measured": "own computer, fleet viewer (none exists yet), remote control: no check proves them"})
+
+
+# =========================================================================== the twin: a simulated plant and the board around it
+# Each gate's injected fault (robot_skills gates.py `injected_fault`) as a change to the twin; keyed by the gate's own id.
+FAULTS = {
+    "S1": "flash a different firmware (the twin board reports 1.1.1)",
+    "S2": "servo.pid_position.kp x1.5 on the twin board",
+    "S3": "motor direction flipped (the board's output sign -1)",
+    "S4": "a loose encoder magnet: the encoder zero creeps twice the stop allocation per home",
+    "S5": "a hard fault code (33) in the fault channel",
+    "S6": "the twin of record's friction x4",
+    "S7": "the winding cap below the burst's peak",
+    "S8": "board_boot_verdict reports SAME_BOOT after the power cut",
+    "S9": "one fault code mid-sweep",
+    "P1": "a 10 % heavier link",
+    "P2": "the encoder unplugged (Home fails)",
+    "P3": "the stored hanging zero offset by 2 deg",
+    "P4": "a snagged cable: a drag as strong as the link's weight (1.1 x m g r of Coulomb friction)",
+    "P5": "max_bus_voltage_v below the regen spike",
+    "P6": "the twin replayed with a 30 % heavier link",
+    "P7": "power cut with the power-cycle flag cleared (no re-home)",
+    "P8": "an update whose homing import is broken",
+    "P9": "recover_to_ready returns False",
+    "P10": "a fault code at 1 h",
+    "P11": "the heartbeat stopped (the stamped state is never saved)",
+    "R1": "a board with another uuid in the slot",
+    "R2": "one station left unhomed",
+    "R3": "max_bus_voltage_v below the shared bus's regen spike",
+}
+ROTOR_TURN_RAD = 2.0 * math.pi / 10.0  # one rotor turn at the output (10:1): what an absolute rotor encoder cannot tell apart
+
+
+def raised_cosine(amplitude: float, leg_s: float, dwell_s: float = 0.25) -> Callable[[float], tuple[float, float, float]]:
+    """0 -> amplitude -> 0 (raised-cosine legs, a dwell at the far end): (q, qd, qdd) at t from the start."""
+    total = 2 * leg_s + dwell_s
+
+    def at(t: float) -> tuple[float, float, float]:
+        if t <= 0.0 or t >= total:  # at rest before and after (a raised cosine's end acceleration is not zero: never hold it)
+            return 0.0, 0.0, 0.0
+        if t <= leg_s:
+            s, sign = t, 1.0
+        elif t <= leg_s + dwell_s:
+            return amplitude, 0.0, 0.0
+        else:
+            s, sign = total - t, -1.0
+        w = math.pi / leg_s
+        return (amplitude * (1 - math.cos(w * s)) / 2, sign * amplitude * w * math.sin(w * s) / 2,
+                amplitude * w * w * math.cos(w * s) / 2)
+
+    at.duration_s = total  # type: ignore[attr-defined]
+    return at
+
+
+class TwinStation:
+    """One station's twin: a robot_msgs HardwareInterface on a simulated backend (the physics) plus the board around it.
+
+    Frames: the physical angle q_phys (what a camera sees: the backend's GroundTruth); the board's raw angle
+    q_raw = sign * q_phys + encoder_offset; the joint frame q = q_raw - zero, `zero` set by homing (None: not homed)."""
+
+    def __init__(self, st: Station, faults: Iterable[str] = (), *, backend: str = "analytical", seed: int = 0,
+                 gravity_scale: float = 1.0) -> None:
+        self.st, self.faults, self.backend_name = st, frozenset(faults), backend
+        self.rng = np.random.default_rng(seed)
+        self.sign = -1 if "S3" in self.faults else 1
+        self.gravity_scale = gravity_scale * (1.10 if "P1" in self.faults else 1.0)
+        self.kp = st.kp
+        # P4: a snagged cable dragging as hard as the link's own weight (robot_skills gates.py P4 injected_fault)
+        self.drag_nm = 1.1 * st.gravity_nm if "P4" in self.faults else 0.0
+        self.config = dict(st.config)
+        if "S2" in self.faults:
+            self.config["servo.pid_position.kp"] = self.config["servo.pid_position.kp"] * 1.5
+        self.firmware = "1.1.1" if "S1" in self.faults else st.firmware
+        self.uuid = ("deadbeef" if "R1" in self.faults else st.board_uuid) + "-twin"
+        self.encoder_ok = "P2" not in self.faults
+        self.software = "pinned"  # the runner tree the twin runs (P8: "update" is a new pinned tree, "pinned" the rollback)
+        self.encoder_offset = 0.731  # an arbitrary absolute-encoder origin: the joint frame exists only after homing
+        self.zero: float | None = None
+        self.boot = 1
+        self.boot_wall_s = 0.0
+        self.t = 0.0
+        self.winding_c = self.thermistor_c = 22.0
+        self.ambient_c = 22.0
+        self.fault_next: int | None = None
+        self.hw = self._build()
+        self.runs: list[dict] = []
+
+    # ---- the physics: a sim2real backend behind a HardwareInterface
+    def _build(self):
+        from robot_msgs.control import HardwareInterface  # noqa: PLC0415
+
+        values = {"gravity_nm": self.st.gravity_nm * self.gravity_scale, "gravity_bottom_rad": self.st.bottom_rad,
+                  "armature_kg_m2": self.st.inertia_kg_m2, "damping_nm_s_rad": self.st.damping_nm_s_rad,
+                  "frictionloss_nm": self.st.coulomb_nm + getattr(self, "drag_nm", 0.0)}
+        config = _module_of(self.st.deployment).ROBOT_CONFIG if _module_of(self.st.deployment) is not None else _robot_config(self.st)
+        if self.backend_name == "mujoco":
+            from .mujoco import MujocoConfig  # noqa: PLC0415  WHY lazy: MuJoCo and bam_rack_twin are the sim extra / rig venv
+
+            return HardwareInterface.from_robot_description(None, MujocoConfig(), config=config, parameters=values)
+        from .simple import AnalyticalConfig  # noqa: PLC0415
+
+        pid = SimpleNamespace(kp=self.kp, kd=self.st.kd)
+        return HardwareInterface.from_robot_description(None, AnalyticalConfig(pid=pid, cap_nm=self.st.cap_nm, period_s=0.005, substeps=5,
+                                                                               initial_rad=self.st.bottom_rad),
+                                                        config=config, parameters=values)
+
+    @property
+    def period_s(self) -> float:
+        return float(self.hw.period_s)
+
+    def _phys(self) -> tuple[float, float, float, float]:
+        state = self.hw.read()
+        q = float(state.truth.position[0]) if state.truth is not None else float(state.position[0])
+        return q, float(state.velocity[0]), float(state.effort[0]), float(state.position[0])
+
+    def raw(self) -> float:
+        q, *_ = self._phys()
+        return self.sign * q + self.encoder_offset + float(self.rng.normal(0.0, 2e-5))
+
+    def joint(self) -> float | None:
+        return None if self.zero is None else self.raw() - self.zero
+
+    def camera(self) -> float:
+        """The camera stand-in: the physical angle (the backend's ground truth), in the joint frame of the description."""
+        q, *_ = self._phys()
+        return q
+
+    def model_effort(self, q_joint: float, qdd: float = 0.0, qd: float = 0.0) -> float:
+        """The description's feed-forward in the joint frame (gravity + inertia + viscous), as the runner's ff_model_nm; Coulomb
+        friction is left to the feedback (what makes a lag, and so P4, depend on the plant)."""
+        return (self.st.gravity_nm * math.sin(q_joint - self.st.bottom_rad) + self.st.inertia_kg_m2 * qdd
+                + self.st.damping_nm_s_rad * qd)
+
+    def _write(self, q_joint_target: float | None, qd: float = 0.0, ff: float = 0.0, mode: str = "position") -> None:
+        from robot_msgs.control import ServoCommand  # noqa: PLC0415
+        from robot_msgs.std import Header  # noqa: PLC0415
+
+        names = self.hw.joint_names
+        if mode != "position" or q_joint_target is None or self.zero is None:
+            self.hw.write(ServoCommand(name=names, position=[math.nan], mode=("stop",), header=Header(stamp=self.t)))
+        else:
+            q_phys = (q_joint_target + self.zero - self.encoder_offset) * self.sign
+            kp = self.kp / (2 * math.pi)
+            self.hw.write(ServoCommand(name=names, position=[q_phys], velocity=[self.sign * qd], feedforward_effort=[self.sign * ff],
+                                       stiffness=[kp], damping=[self.st.kd_nm_s_rad], header=Header(stamp=self.t)))
+        self.t += self.period_s
+
+    def tape(self, name: str, amplitude: float, leg_s: float, *, time_factor: float = 1.0, fault_at_s: float | None = None,
+             dwell_s: float = 0.25) -> dict:
+        """The runner's tape: a prelude holding the bottom, then 0 -> amplitude -> 0 from the bottom (raised-cosine legs)."""
+        self.run(f"{name} prelude", None, 0.5, hold=self.st.bottom_rad)
+        target = raised_cosine(amplitude, leg_s, dwell_s)
+        return self.run(name, target, target.duration_s + 0.3, time_factor=time_factor, fault_at_s=fault_at_s)
+
+    def run(self, name: str, target: Callable[[float], tuple[float, float, float]] | None, duration_s: float, *,
+            hold: float | None = None, time_factor: float = 1.0, heat_a: float = 0.0, fault_at_s: float | None = None) -> dict:
+        """Play a joint-frame target from the bottom (or hold `hold`, or limp when both are None) and record what the runner records."""
+        steps = max(1, int(round(duration_s / self.period_s)))
+        rows = {k: np.empty(steps) for k in ("t", "q_target", "q", "q_camera", "tau", "voltage", "fault", "mode", "temp_c", "winding_c")}
+        for i in range(steps):
+            local = i * self.period_s
+            if target is not None and self.zero is not None:
+                # WHY the target at the END of the step: the board advances its setpoint at the commanded velocity between
+                # commands (moteus position mode), and the state is read at the step's end; a held start-of-step target would be a
+                # lag of qd x period the real board does not have
+                q_t, qd_t, qdd_t = target(local + self.period_s)
+                q_t += self.st.bottom_rad  # WHY from the bottom: the rack's tapes run 0 -> A -> 0 from the gravity bottom
+                self._write(q_t, qd_t, self.model_effort(q_t, qdd_t, qd_t))
+            elif hold is not None and self.zero is not None:
+                q_t = hold
+                self._write(hold, 0.0, self.model_effort(hold))
+            else:
+                q_t = math.nan
+                self._write(None, mode="stop")
+            q_phys, qd_phys, tau_phys, _ = self._phys()
+            power = tau_phys * qd_phys
+            # WHY this bus model (agent's, fitted to the 11-30 real sweep): +2.5 V at ~51 W braking (38.5 V peak), -2 V at ~122 W drive
+            volts = self.st.bus_supply_v + 0.05 * max(0.0, -power) - 0.016 * max(0.0, power)
+            current = abs(tau_phys) / self.st.kt_nm_a + heat_a
+            self._heat(current, self.period_s)
+            fault = 0.0
+            if "S5" in self.faults and i == steps // 2:
+                fault = 33.0
+            if fault_at_s is not None and abs(local - fault_at_s) < self.period_s / 2:
+                fault = 33.0
+            q_joint = self.joint()
+            rows["t"][i], rows["q_target"][i] = self.t, q_t
+            rows["q"][i] = math.nan if q_joint is None else q_joint
+            rows["q_camera"][i], rows["tau"][i] = q_phys, self.sign * tau_phys + float(self.rng.normal(0.0, self.st.torque_noise_nm))
+            rows["voltage"][i], rows["fault"][i], rows["mode"][i] = volts, fault, 10.0 if q_t == q_t else 0.0
+            rows["temp_c"][i], rows["winding_c"][i] = self.thermistor_c, self.winding_c
+        out = {"name": name, "time_factor": time_factor, "reason": "complete", **rows}
+        self.runs.append(out)
+        return out
+
+    def _heat(self, current_a: float, dt: float) -> None:
+        """A two-node heat model (winding -> board thermistor -> air): the twin's own; agent's constants, not a fit."""
+        power = current_a ** 2 * self.st.winding_ohm
+        self.winding_c += dt * (power - (self.winding_c - self.thermistor_c) / 1.5) / 60.0
+        self.thermistor_c += dt * ((self.winding_c - self.thermistor_c) / 1.5 - (self.thermistor_c - self.ambient_c) / 2.0) / 400.0
+
+    def heat_model(self, history: Iterable[tuple[float, float]]) -> float:
+        """The thermistor the heat model predicts for a (current, dt) history from ambient: S7's model side."""
+        winding = thermistor = self.ambient_c
+        for current, dt in history:
+            power = current ** 2 * self.st.winding_ohm
+            winding += dt * (power - (winding - thermistor) / 1.5) / 60.0
+            thermistor += dt * ((winding - thermistor) / 1.5 - (thermistor - self.ambient_c) / 2.0) / 400.0
+        return thermistor
+
+    def coast(self, seconds: float) -> None:
+        """Let time pass with the motor stopped (heat decays): the sampled duty cycles' gaps."""
+        steps = int(seconds / 1.0)
+        for _ in range(steps):
+            self._heat(0.0, 1.0)
+        self.t += seconds
+
+    # ---- the board's lifecycle
+    def power_cycle(self) -> None:
+        """Cut and restore the board's power: a new boot, and the absolute rotor encoder no longer knows which rotor turn it is on."""
+        self.boot += 1
+        self.boot_wall_s = self.t
+        self.encoder_offset += ROTOR_TURN_RAD
+        self.hw.close()
+        self.hw = self._build()
+
+    def home(self) -> float | None:
+        """Find the gravity bottom from held efforts at +-0.25 rad and set the joint zero there; returns the bottom in raw frame."""
+        if self.software == "update" and "P8" in self.faults:
+            raise ImportError("cannot import name 'Home' from 'robot_skills.skills.home' (the injected broken update)")
+        if not self.encoder_ok:
+            return None
+        if "S4" in self.faults:  # a loose magnet creeping: the encoder zero slips twice the allocation per home
+            self.encoder_offset += 2.0 * self.st.stop_allocation_mrad / 1000.0
+        self.zero = None
+        self.run("home: hang limp", None, 1.5)  # the link comes to rest near its bottom (within the friction band)
+        self.zero = self.raw() - self.st.bottom_rad  # provisional: where it hangs
+        delta = 0.25
+        (q1, t1), (q2, t2) = self.held(self.st.bottom_rad + delta), self.held(self.st.bottom_rad - delta)
+        # tau_i = G sin(q_i - b) at the MEASURED holds: tan b = (t1 sin q2 - t2 sin q1) / (t1 cos q2 - t2 cos q1)
+        numerator, denominator = t1 * math.sin(q2) - t2 * math.sin(q1), t1 * math.cos(q2) - t2 * math.cos(q1)
+        if abs(t1 - t2) < 1e-9 or not math.isfinite(numerator / denominator if denominator else math.nan):
+            return None
+        bottom_joint = math.atan(numerator / denominator)
+        if abs(math.remainder(bottom_joint - self.st.bottom_rad, 2 * math.pi)) > math.pi / 2:
+            bottom_joint += math.pi  # the other root of tan is the top: the link hung near the bottom, so the bottom is the near one
+        bottom_raw = bottom_joint + self.zero
+        self.zero = bottom_raw - self.st.bottom_rad + (2.0 * DEG if "P3" in self.faults else 0.0)
+        self.run("home settle", None, 0.5, hold=self.st.bottom_rad)
+        return bottom_raw
+
+    def held(self, q_joint: float) -> tuple[float, float]:
+        """(joint angle, effort) held at `q_joint`, the mean of an approach from above and one from below.
+
+        WHY both approaches: friction holds part of the load at rest, with the sign of the approach; the mean cancels it (why
+        the real homing dithers, and robot_skills mass_id sweeps both directions)."""
+        reads = []
+        for approach in (+0.08, -0.08):
+            self.run("approach", None, 0.6, hold=q_joint + approach)
+            run = self.run("hold", None, 1.2, hold=q_joint)
+            reads.append((float(np.mean(run["q"][-40:])), float(np.mean(run["tau"][-40:]))))
+        q, tau = np.mean(reads, axis=0)
+        return float(q), float(tau)
+
+    def frame_error_deg(self) -> float | None:
+        """How far the joint frame is from the camera (the physical angle): READY's measured half."""
+        joint = self.joint()
+        return None if joint is None else abs(joint - self.camera()) / DEG
+
+
+def _robot_config(st: Station):
+    from robot_msgs.control import JointTable, Servo  # noqa: PLC0415
+    from robot_msgs.robot import RobotConfig  # noqa: PLC0415
+
+    bus = f"fdcanusb:{st.adapter}"
+    return RobotConfig.for_hardware(st.deployment, JointTable(bus=bus, joints={st.joint: Servo(can_id=st.can_id)}),
+                                    {bus: f"/dev/serial/by-id/usb-mjbots_fdcanusb_{st.adapter}-if00"})
+
+
+SPEEDS = (0.1, 0.25, 0.5, 0.75, 1.0)  # robot_skills WarmUpSpeedRamp's rungs
+
+
+class TwinSource:
+    """Every gate measured on the twin. `faults`: gate ids whose injected fault is applied to the twin (a prefix limits it to a slot)."""
+
+    mode = "twin"
+
+    def __init__(self, stations: Iterable[Station], faults: Iterable[str] = (), *, backend: str = "analytical", seed: int = 0) -> None:
+        self.backend = backend
+        self.faults = tuple(faults)
+        self.plants = {s.deployment: TwinStation(s, self._faults_for(s), backend=backend, seed=seed + i) for i, s in enumerate(stations)}
+        self.state_saves = 0
+
+    def _faults_for(self, st: Station) -> set[str]:
+        out = set()
+        for fault in self.faults:
+            head, _, gate = fault.rpartition(".")
+            slot = head.split(".")[0] if head else ""
+            if not slot or slot in (st.slot, "servo") or head == "servo":
+                out.add(gate)
+        return out
+
+    def plant(self, st: Station) -> TwinStation:
+        return self.plants[st.deployment]
+
+    def clock_s(self) -> float:
+        return max(p.t for p in self.plants.values())
+
+    # ---- what the robot_bt driver protocol asks (PreflightCheck)
+    def ensure_homed(self, st: Station) -> bool:
+        plant = self.plant(st)
+        return plant.zero is not None or plant.home() is not None
+
+    def warm_up(self, st: Station, time_factor: float) -> dict:
+        plant = self.plant(st)
+        if plant.zero is None:
+            return {"ok": False, "reason": "not homed"}
+        run = plant.tape(f"warm-up {time_factor:g}x", st.tape_rad, st.tape_leg_s / time_factor, time_factor=time_factor)
+        limit = st.max_bus_voltage_v - (st.max_bus_voltage_v - st.bus_supply_v) * 0.99 if "P5" in plant.faults else st.max_bus_voltage_v
+        return {"ok": True, "peak_tracking_error_deg": peak_tracking_error_deg(run), "max_tracking_error_deg": st.max_tracking_error_deg,
+                "peak_bus_voltage_v": peak_bus_voltage_v([run]), "max_bus_voltage_v": limit}
+
+    # ---- the gates
+    def identity(self, st: Station) -> dict:
+        plant = self.plant(st)
+        return judge_identity(st, {"can_id": st.can_id, "uuid": plant.uuid, "firmware": plant.firmware, "source": f"twin ({self.backend})"})
+
+    def config(self, st: Station) -> dict:
+        return judge_config(st.config, self.plant(st).config, source="the twin board's config")
+
+    def gravity(self, st: Station) -> dict:
+        plant = self.plant(st)
+        if not self.ensure_homed(st):
+            return judge_gravity(st, None, "not homed")
+        (q1, t1), (q2, t2) = plant.held(st.bottom_rad + 1.2), plant.held(st.bottom_rad - 1.2)
+        measured = (t1 - t2) / (math.sin(q1 - st.bottom_rad) - math.sin(q2 - st.bottom_rad))
+        return judge_gravity(st, measured, "held effort at the bottom +-1.2 rad, approached both ways (robot_skills mass_id's "
+                                           "principle), twin")
+
+    def sign(self, st: Station) -> dict:
+        plant = self.plant(st)
+        if not self.ensure_homed(st):
+            return judge_sign(None, None)
+        enc0, cam0 = plant.joint(), plant.camera()
+        plant.run("sign step", None, 1.0, hold=st.bottom_rad + 0.3)
+        return judge_sign(plant.joint() - enc0, plant.camera() - cam0)
+
+    def homing(self, st: Station) -> dict:
+        plant = self.plant(st)
+        zeros = []
+        for i in range(5):
+            plant.run("away", None, 0.3) if plant.zero is None else plant.run("away", None, 0.8, hold=st.bottom_rad + 0.4 * (-1) ** i)
+            bottom = plant.home()
+            if bottom is None:
+                break
+            zeros.append(bottom)
+        return judge_homing(st, zeros)
+
+    def hanging_zero(self, st: Station) -> dict:
+        plant = self.plant(st)
+        if not self.ensure_homed(st):
+            return judge_hanging_zero(None)
+        run = plant.run("hang limp", None, 3.0)
+        return judge_hanging_zero(float(np.mean(run["q"][-20:] - run["q_camera"][-20:])) / DEG)
+
+    def diagnostics(self, st: Station) -> dict:
+        plant = self.plant(st)
+        plant.run("diagnostics watch", None, 2.0, hold=None if plant.zero is None else st.bottom_rad)
+        return judge_faults(plant.runs)
+
+    def tracking(self, st: Station) -> dict:
+        plant = self.plant(st)
+        if not self.ensure_homed(st):
+            return judge_tracking(st, None)
+        return judge_tracking(st, plant.tape("tape 1.0x", st.tape_rad, st.tape_leg_s))
+
+    def speed_ladder(self, st: Station, *, shared: bool = False) -> dict:
+        plants = list(self.plants.values()) if shared else [self.plant(st)]
+        if not all(self.ensure_homed(p.st) for p in plants):
+            return judge_bus(st, None)
+        runs = []
+        for speed in SPEEDS:
+            if shared:  # every station moving at once: the shared bus sees the sum of their regen
+                rung = [p.tape(f"{p.st.deployment} {speed:g}x", p.st.tape_rad, p.st.tape_leg_s / speed, time_factor=speed) for p in plants]
+                n = min(len(r["voltage"]) for r in rung)
+                rise = sum(np.asarray(r["voltage"][:n]) - p.st.bus_supply_v for r, p in zip(rung, plants))
+                runs.append({"name": f"shared {speed:g}x", "time_factor": speed, "reason": "complete",
+                             "voltage": st.bus_supply_v + rise})
+            else:
+                runs.append(plants[0].tape(f"ladder {speed:g}x", st.tape_rad, st.tape_leg_s / speed, time_factor=speed))
+        gate = "R3" if shared else "P5"
+        spike = max(peak_bus_voltage_v(runs) or st.bus_supply_v, st.bus_supply_v)
+        limit = st.bus_supply_v + 0.5 * (spike - st.bus_supply_v) if gate in self._faults_for(st) else None
+        return judge_bus(st, runs, limit, rungs_complete=all(r.get("reason") == "complete" for r in runs),
+                         what="shared bus" if shared else "speed ladder")
+
+    def _repeats(self, st: Station, gravity_scale: float, coulomb_scale: float, n: int, seed: int) -> list[np.ndarray]:
+        """n plays of one tape on a fresh plant: run-to-run friction scatter (+-10 %) is the rack-against-itself floor's source."""
+        out = []
+        for i in range(n):
+            varied = dataclasses.replace(st, coulomb_nm=st.coulomb_nm * coulomb_scale * (1.0 + 0.1 * np.random.default_rng(seed + i).normal()))
+            twin = TwinStation(varied, (), backend=self.backend, seed=seed + i, gravity_scale=gravity_scale)
+            twin.home()
+            twin.zero = twin.raw() - twin.camera()  # WHY: the floor compares the motion, not each home's sub-mrad zero
+            run = twin.tape("fidelity tape", -1.0, 0.8, dwell_s=0.5)
+            out.append(np.asarray(run["q"]))
+        return out
+
+    def twin_facts(self, st: Station, gate: str) -> dict:
+        """sim2real servo_gates facts on the twin: the 'real' is the twin plant with run-to-run scatter, the twin of record replays it."""
+        faults = self._faults_for(st)
+        real = self._repeats(st, 1.0, 1.0, 5, 100)
+        mean = np.mean(real, axis=0)
+        floor_mrad = 1000.0 * float(np.mean([np.sqrt(np.mean((r - mean) ** 2)) for r in real]))
+        twin_gravity = 1.3 if ("P6" in faults and gate == "P6") else 1.0
+        twin_coulomb = 4.0 if ("S6" in faults and gate == "S6") else 1.0
+        record = self._repeats(st, twin_gravity, twin_coulomb, 1, 999)[0]
+        twin_mrad = 1000.0 * float(np.sqrt(np.mean((record - mean) ** 2)))
+        gain_error = None
+        if gate == "S6":
+            gravity = self.gravity(st)
+            measured = next((m["value"] for m in gravity["measurements"] if m["name"] == "m*g*r"), None)
+            gain_error = None if measured is None else 100.0 * (measured - st.gravity_nm) / st.gravity_nm
+        # T5 on the twin: the ratio and the gear gap seen by the camera across a reversal (the analytical twin has no gap)
+        plant = self.plant(st)
+        self.ensure_homed(st)
+        run = plant.tape("reversal", 0.2, 1.0, dwell_s=0.2)
+        moving = np.abs(np.diff(run["q_camera"])) > 1e-5
+        slope = float(np.polyfit(run["q"][1:][moving], run["q_camera"][1:][moving], 1)[0]) if moving.sum() > 10 else math.nan
+        lost = float(np.max(np.abs((run["q"] - run["q"][0]) - (run["q_camera"] - run["q_camera"][0])))) / DEG * 60.0
+        return {"floor": {"kind": "repeats", "repeats": len(real), "mrad": floor_mrad}, "twin_mrad": twin_mrad,
+                "encoder_blind": {"ratio_verified": bool(abs(slope - 1.0) < 0.01), "gap_ci_half_arcmin": min(lost, 60.0),
+                                  "stiffness_measured": bool(math.isfinite(slope))},
+                "drive_gain_error_pct": gain_error}
+
+    def unit_twin(self, st: Station) -> dict:
+        return judge_servo_gates(self.twin_facts(st, "S6"), ("T1", "T2", "T5", "T6"), st.stop_allocation_mrad)
+
+    def station_fidelity(self, st: Station) -> dict:
+        return judge_servo_gates(self.twin_facts(st, "P6"), ("T2",), st.stop_allocation_mrad)
+
+    def thermal(self, st: Station) -> dict:
+        plant = self.plant(st)
+        history = []
+        start = len(plant.runs)
+        run = plant.run("thermal burst (d-axis, at standstill)", None, 60.0, heat_a=0.6 * st.config.get("servo.max_current_A", 10.0))
+        current = 0.6 * st.config.get("servo.max_current_A", 10.0)
+        history = [(current, plant.period_s)] * len(run["t"])
+        predicted = plant.heat_model(history) + (plant.runs[start]["temp_c"][0] - plant.ambient_c)
+        peak = float(np.max(run["winding_c"]))
+        cap = peak - 5.0 if "S7" in plant.faults else None
+        return judge_thermal(st, peak, float(run["temp_c"][-1]), predicted, cap)
+
+    def ready(self, st: Station, *, cold: bool = False, power_cut: bool = False, crash: bool = False, guard_trip: bool = False,
+              driver: Any = None) -> dict:
+        """Tick robot_skills' PreflightCheck (the stock tree) on this twin and measure READY: the joint frame against the camera."""
+        plant = self.plant(st)
+        blackboard = {} if cold else {"calibrated": True, "homed": plant.zero is not None, "warmed_up": True, "electrical_checked": True}
+        boot = None
+        if cold:
+            plant.power_cycle()
+            plant.zero = None
+        if power_cut:
+            if plant.zero is None and plant.home() is None:
+                return {"preflight": "FAILURE (could not home before the power cut)", "frame_error_deg": None}
+            blackboard["homed"] = True
+            driver.remember_boot(st)
+            plant.power_cycle()
+            boot = driver.board_boot_verdict()
+        if crash:
+            blackboard["faulted"] = True
+        if guard_trip:
+            plant.run("guard trip", None, 0.1)
+            blackboard["faulted"] = True
+        start = plant.t
+        result = driver.preflight(blackboard)
+        out = {"preflight": result, "frame_error_deg": plant.frame_error_deg(), "elapsed_s": round(plant.t - start, 3),
+               "homed": plant.zero is not None}
+        if boot is not None:
+            out["boot"] = boot
+        return out
+
+    def duty(self, st: Station, minutes: float, every_min: float, fault_gate: str) -> dict:
+        """S9 / P10: the duty cycle sampled: one tape every `every_min` of twin time, the heat carried across the gaps."""
+        plant = self.plant(st)
+        if not self.ensure_homed(st):
+            return answer([measurement("homed", False)])
+        samples = int(minutes / every_min) + 1
+        fault_at = samples // 2 if fault_gate in plant.faults else None
+        runs, errors, peaks = [], [], []
+        zero_start = plant.zero
+        for k in range(samples):
+            run = plant.tape(f"duty {k * every_min:g} min", st.tape_rad, st.tape_leg_s, fault_at_s=0.2 if fault_at == k else None)
+            runs.append(run)
+            errors.append(peak_tracking_error_deg(run))
+            peaks.append(float(np.max(run["winding_c"])))
+            if k < samples - 1:
+                plant.coast(every_min * 60.0)
+        bottom_end = plant.home()
+        faults = judge_faults(runs)
+        drift_pct = 100.0 * abs(errors[-1] - errors[0]) / errors[0] if errors and errors[0] else None
+        homing_drift = None if bottom_end is None or zero_start is None else 1000.0 * abs((bottom_end - st.bottom_rad) - zero_start)
+        out = faults["measurements"] + [measurement("peak winding temperature", max(peaks), "degC", high=st.winding_cap_c)]
+        if fault_gate == "S9":
+            out.append(measurement("homing drift", homing_drift, "mrad", high=st.stop_allocation_mrad))
+        else:
+            out.append(measurement("tracking drift", drift_pct, "%", high=20.0))
+        return answer(out, {"sampled": f"one tape every {every_min:g} min over {minutes:g} min of twin time", **faults["evidence"]})
+
+    def stamped_state(self, st: Station, driver: Any) -> dict:
+        from robot_bt import session  # noqa: PLC0415
+
+        name = driver.state_name(st)
+        if "P11" not in self.plant(st).faults:
+            driver.save_state(st)
+        try:
+            state = session.load_state(name)
+            stamp = getattr(state, "stamp", None) or (getattr(state, "meta", None) or {}).get("saved_at")
+        except Exception as error:  # noqa: BLE001 - not loading is the measurement
+            return judge_stamped_state({"loads": False, "error": f"{type(error).__name__}: {error}"})
+        saved = driver.saved_at.get(name)
+        return judge_stamped_state({"loads": saved is not None, "stamp": stamp, "age_s": None if saved is None else
+                                    round(time.time() - saved, 3), "name": name})
+
+
+# =========================================================================== the rack: read-only, through the stock gated tools
+class RackSource:
+    """Every gate the real rack can answer without moving: identity, config, health, the stamped state; motion gates read a session.
+
+    `record`: the rack record the config-check diffs against (bam_rack_twin records/one-dof-test-rack/deployment.json of record);
+    `sessions`: {gate id: a rack_launch --out dir} already run by the rack's owners (the motion this driver never sends)."""
+
+    mode = "real"
+
+    def __init__(self, stations: Iterable[Station], *, record: str | Path | None = None, sessions: Mapping[str, str | Path] | None = None,
+                 evidence_dir: str | Path | None = None, queries: int = 20) -> None:
+        self.stations = list(stations)
+        self.record = None if record is None else Path(record)
+        self.sessions = {k: Path(v) for k, v in (sessions or {}).items()}
+        self.queries = queries
+        self.evidence = Path(evidence_dir) if evidence_dir else EVIDENCE / time.strftime("%Y-%m-%d", time.gmtime())
+        self._diag: dict[str, dict] = {}
+
+    def clock_s(self) -> float:
+        return time.time()
+
+    def _save(self, name: str, text: str) -> str:
+        self.evidence.mkdir(parents=True, exist_ok=True)
+        path = self.evidence / f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{name}"
+        path.write_text(text)
+        return str(path)
+
+    def diagnose(self, purpose: str, queries: int | None = None) -> dict:
+        """moteus_servo.diagnostics diagnose on the rack adapter (gated: a held port or the rack's bus lock is a refusal), cached."""
+        if purpose in self._diag:
+            return self._diag[purpose]
+        ids = sorted({1, 11, 12, 13, 14, 15} | {s.can_id for s in self.stations})
+        command = [str(MOTEUS_SERVO / ".venv/bin/python"), "-m", "moteus_servo.diagnostics", "--bus-lock", str(RACK_BUS_LOCK),
+                   "--expect-ids", ",".join(map(str, ids)), "--timeout", "60", "diagnose", "--device", RACK_ADAPTER,
+                   "--range", "1", "16", "--queries", str(queries or self.queries)]
+        env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+        try:
+            done = subprocess.run(command, cwd=MOTEUS_SERVO, env=env, capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            out = {"error": f"{type(error).__name__}: {error}", "boards": {}, "command": " ".join(command)}
+            self._diag[purpose] = out
+            return out
+        path = self._save(f"diagnose-{purpose}.jsonl", done.stdout)
+        boards: dict[int, dict] = {}
+        bus = {}
+        for line in done.stdout.splitlines():
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            where = str(record.get("path", ""))
+            if "/can/" not in where:
+                if where.endswith("/can") and record.get("record") == "status":
+                    bus = record
+                continue
+            can_id = int(where.rsplit("/", 1)[1])
+            board = boards.setdefault(can_id, {"can_id": can_id, "status": {}})
+            if record.get("record") == "entity":
+                identity = record.get("identity") or {}
+                board.update(uuid=str(record.get("hardware_id", "")).removeprefix("moteus:") or None,
+                             firmware=identity.get("sw_version"), model=identity.get("model"))
+            elif record.get("record") == "status":
+                part = str(record.get("name", "")).rsplit(": ", 1)[-1]
+                board["status"][part] = {"level": record.get("level"), "message": record.get("message"),
+                                         "values": {v["key"]: v["value"] for v in record.get("values") or []},
+                                         "measurements": {m["key"]: m.get("value") for m in record.get("measurements") or []}}
+        out = {"boards": boards, "bus": bus, "evidence": path, "returncode": done.returncode, "command": " ".join(command),
+               "stderr": done.stderr[-2000:]}
+        self._diag[purpose] = out
+        return out
+
+    def identity(self, st: Station) -> dict:
+        diag = self.diagnose("identity")
+        board = diag["boards"].get(st.can_id)
+        if board is None:
+            return judge_identity(st, None) | {"evidence": {"reason": f"CAN {st.can_id} did not answer", "diagnose": diag.get("evidence"),
+                                                            "error": diag.get("error"), "bus": (diag.get("bus") or {}).get("message")}}
+        one = (board["status"].get("id") or {}).get("level") == "ok"
+        seen = {"can_id": st.can_id if one else None, "uuid": board.get("uuid"), "firmware": board.get("firmware"),
+                "source": diag.get("evidence")}
+        return judge_identity(st, seen)
+
+    def config(self, st: Station) -> dict:
+        """bam_rack_twin config-check (read-only, its own tolerance rules) against the rack record."""
+        if self.record is None or not self.record.is_file():
+            return not_run("no rack record given (--record): the config of record is bam_rack_twin's records/one-dof-test-rack")
+        command = [str(RACK_TWIN / ".venv/bin/python"), "-m", "bam_rack_twin.hardware", "config-check", "--can-id", str(st.can_id),
+                   "--record", str(self.record)]
+        env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+        env["BAM_RACK_BUS_LOCK"] = str(RACK_BUS_LOCK)
+        try:
+            done = subprocess.run(command, cwd=RACK_TWIN, env=env, capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return answer([measurement("config-check verdict OK", False)], {"error": f"{type(error).__name__}: {error}"})
+        text = done.stdout + ("\n" + done.stderr if done.stderr else "")
+        path = self._save(f"config-check-can{st.can_id}.txt", text)
+        verdict = next((line.split("config:", 1)[1].strip() for line in done.stdout.splitlines()
+                        if line.startswith(f"CAN {st.can_id} config:")), None)
+        if verdict is None and ("holds the bus lock" in text or "busy" in text.lower()):
+            # WHY not_run, not fail: another process holding the bus is "not checked" (pendulum_rack_check exit 3), never a pass
+            return not_run("config-check refused: another process holds the bus (not checked)", output=path,
+                           refused=text.strip().splitlines()[-1][:400])
+        differing = [line.strip() for line in done.stdout.splitlines() if "MISMATCH" in line or "differs" in line or "UNREAD" in line]
+        return answer([measurement("config-check verdict OK", verdict == "OK")],
+                      {"verdict": verdict, "differing": differing[:20], "record": str(self.record), "output": path,
+                       "returncode": done.returncode, **({"refused": text.strip().splitlines()[-1][:400]} if verdict is None and text.strip()
+                                                         else {})})
+
+    def diagnostics(self, st: Station) -> dict:
+        """S5: mode stopped, no fault, every reply over `queries` queries, the bus error-active (the stock moteus diagnostics)."""
+        diag = self.diagnose("health", self.queries)
+        board = diag["boards"].get(st.can_id)
+        servo = (board or {}).get("status", {}).get("servo") or {}
+        values, measured = servo.get("values") or {}, servo.get("measurements") or {}
+        fault = str(values.get("fault", ""))
+        return answer([measurement("board status level", servo.get("level") == "ok"),
+                       measurement("fault code", 0 if fault.startswith("0 ") or fault == "0" else (None if not fault else 1), "1", high=0),
+                       measurement("reply loss", measured.get("reply_loss"), "%", high=0.0),
+                       measurement("bus voltage", measured.get("voltage"), "V", low=30.0, high=st.max_bus_voltage_v)],
+                      {"message": servo.get("message"), "mode": values.get("mode"), "queries": measured.get("queries"),
+                       "temperature_c": measured.get("temperature"), "bus": (diag.get("bus") or {}).get("message"),
+                       "diagnose": diag.get("evidence"), "check": "moteus_servo.diagnostics diagnose (robot_diagnostics io plugin)"})
+
+    def session(self, gate: str, st: Station) -> list[dict] | None:
+        """A rack_launch --out dir's runs for this station: each runs/s*_can<id>_samples.npz with its .json (the runner's own log)."""
+        folder = self.sessions.get(gate) or self.sessions.get(f"{st.slot}.{gate}")
+        if folder is None:
+            return None
+        runs = []
+        for npz in sorted((folder / "runs").glob(f"*_can{st.can_id}_samples.npz")):
+            data = np.load(npz)
+            meta = {}
+            if npz.with_suffix(".json").is_file():
+                meta = json.loads(npz.with_suffix(".json").read_text())
+            started = float(np.nanmin(data["wall"])) if "wall" in data.files and np.isfinite(data["wall"]).any() else None
+            runs.append({"name": str(npz), "reason": meta.get("reason"), "time_factor": None,
+                         "started_utc": None if started is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)),
+                         **{k: data[k] for k in ("t", "q_target", "q", "voltage", "fault", "mode") if k in data.files}})
+        return runs
+
+    def tracking(self, st: Station) -> dict:
+        runs = self.session("P4", st)
+        if not runs:
+            return not_run("motion: this driver never moves the rack; run the 1.0x tape, then pass --session P4=<its out dir>",
+                           command=ready_to_run(st).get("P4"))
+        worst = max(runs, key=lambda r: peak_tracking_error_deg(r) or math.inf)
+        complete = all(r.get("reason") == "complete" for r in runs)
+        out = judge_tracking(st, worst)
+        out["measurements"].append(measurement("every run complete", complete))
+        out["evidence"].update(session=str(self.sessions.get("P4")), runs=len(runs),
+                               session_started_utc=min((r["started_utc"] for r in runs if r.get("started_utc")), default=None))
+        return answer(out["measurements"], out["evidence"])
+
+    def speed_ladder(self, st: Station, *, shared: bool = False) -> dict:
+        gate = "R3" if shared else "P5"
+        stations = self.stations if shared else [st]
+        runs = [r for s in stations for r in (self.session(gate, s) or [])]
+        if not runs:
+            return not_run(f"motion: this driver never moves the rack; run the ladder, then pass --session {gate}=<its out dir>",
+                           command=ready_to_run(st).get(gate))
+        out = judge_bus(st, runs, rungs_complete=all(r.get("reason") == "complete" for r in runs),
+                        what="shared bus" if shared else "speed ladder")
+        out["evidence"].update(session=str(self.sessions.get(gate)),
+                               session_started_utc=min((r["started_utc"] for r in runs if r.get("started_utc")), default=None))
+        return out
+
+    def stamped_state(self, st: Station, driver: Any) -> dict:
+        from robot_bt import session  # noqa: PLC0415
+
+        name = driver.state_name(st)
+        driver.save_state(st)
+        try:
+            session.load_state(name)
+        except Exception as error:  # noqa: BLE001
+            return judge_stamped_state({"loads": False, "error": f"{type(error).__name__}: {error}", "name": name})
+        saved = driver.saved_at.get(name)
+        return judge_stamped_state({"loads": saved is not None, "age_s": None if saved is None else round(time.time() - saved, 3),
+                                    "name": name, "path": str(session.state_dir(name) / "latest.json")})
+
+
+MOTION = {"S3", "S4", "S6", "S7", "S8", "S9", "P1", "P2", "P3", "P6", "P7", "P8", "P9", "P10", "R2"}
+
+
+def ready_to_run(st: Station) -> dict[str, str]:
+    """The exact command for each motion gate that has one on the rack today; a motion gate missing here has no real command yet."""
+    twin = "env -u VIRTUAL_ENV /home/bam/.local/bin/uv run --directory /archive/datasets/bam_rig/rack_2026-11-29/can11_speed_sweep/tree_ba21eede/src/dev/bam_rack_twin --frozen --extra hardware --extra record python -m bam_rack_twin.hardware.rack_launch"
+    out = {}
+    if st.can_id == 11:
+        sweep = "/archive/datasets/bam_rig/rack_2026-11-30/can11_speed_sweep_v2"
+        launch = f"{twin} --plan {sweep}/plans/can11_speed_sweep_v2_real.json --out {sweep}/real/<new out dir> --log {sweep}/real/<new out dir>.log"
+        out["P4"] = launch
+        out["P5"] = launch
+    return out
+
+
+# =========================================================================== the driver robot_skills' DAT calls
+class PendulumAcceptance:
+    """`run_gate(gate_id) -> {status, evidence, measurements}` for a pendulum deployment, the rack, or the servo sub-assembly.
+
+    Gate ids come as the acceptance tree names them: "S1" (the servo alone), "servo.S1" (in the pendulum), "P4", and on the rack
+    "shoulder_pendulum.servo.S1", "wrist_pendulum.P4", "R1"."""
+
+    def __init__(self, deployment: str, source: TwinSource | RackSource, stations: Iterable[Station]) -> None:
+        self.deployment = deployment
+        self.source = source
+        self.stations = {s.deployment: s for s in stations}
+        self.by_slot = {s.slot: s for s in self.stations.values()}
+        self.saved_at: dict[str, float] = {}
+        self._boot_seen: dict[str, int] = {}
+        self.acceptance_mode = source.mode
+
+    # ---- robot_skills' DAT
+    def run_gate(self, gate_id: str) -> dict:
+        st, gate = self._route(gate_id)
+        if st is None:
+            return not_run(f"{gate_id}: no station of this driver answers it ({', '.join(self.stations)})")
+        method = getattr(self, f"_gate_{gate}", None)
+        if method is None:
+            return not_run(f"{gate}: no check in this driver")
+        return method(st)
+
+    def _route(self, gate_id: str) -> tuple[Station | None, str]:
+        parts = gate_id.split(".")
+        gate = parts[-1]
+        slot = parts[0] if len(parts) > 1 and parts[0] in self.by_slot else None
+        if slot:
+            return self.by_slot[slot], gate
+        if gate.startswith("R"):
+            return next(iter(self.stations.values())), gate
+        return self.stations.get(self.deployment.split("/")[0]) or next(iter(self.stations.values())), gate
+
+    def unit(self) -> dict:
+        st = self.stations.get(self.deployment.split("/")[0])
+        if st is None:
+            return {}
+        config = json.dumps(dict(sorted(st.config.items())), sort_keys=True)
+        return {"firmware": st.firmware, "config_hash": "sha256:" + hashlib.sha256(config.encode()).hexdigest()[:16],
+                "station": f"{RACK}:{st.slot}" + (" (twin)" if self.acceptance_mode == "twin" else ""), "serial": st.unit}
+
+    def clock_s(self) -> float:
+        return self.source.clock_s()
+
+    # ---- robot_bt's driver protocol (PreflightCheck)
+    def home(self) -> bool:
+        if isinstance(self.source, RackSource):
+            return False  # WHY: this driver never moves the rack; homing is the motion lane's (homing_agent run_real.py)
+        # WHY always home here: the tree (EnsureHomed, HandlePowerCycle) decides WHEN; a stale zero after a power cut is the fault
+        return all(self.source.plant(st).home() is not None for st in self.stations.values())
+
+    def calibrate(self) -> bool:
+        return not isinstance(self.source, RackSource)
+
+    def execute_joint_trajectory(self, name: str, time_factor: float) -> dict:
+        if isinstance(self.source, RackSource):
+            return {"ok": False, "reason": "this driver never moves the rack"}
+        answers = [self.source.warm_up(st, float(time_factor)) for st in self.stations.values()]
+        if not all(a.get("ok") for a in answers):
+            return {"ok": False}
+        return {"ok": True, "peak_tracking_error_deg": max(a["peak_tracking_error_deg"] for a in answers),
+                "max_tracking_error_deg": min(a["max_tracking_error_deg"] for a in answers),
+                "peak_bus_voltage_v": max(a["peak_bus_voltage_v"] for a in answers),
+                "max_bus_voltage_v": min(a["max_bus_voltage_v"] for a in answers)}
+
+    def recover_to_ready(self) -> bool:
+        from robot_skills.skills.recover.recovery import recover_to_ready  # noqa: PLC0415
+
+        def execute() -> dict:
+            if isinstance(self.source, RackSource):
+                return {"result": "REFUSED: this driver never moves the rack"}
+            for st in self.stations.values():
+                plant = self.source.plant(st)
+                if "P9" in plant.faults:
+                    return {"result": "FAILED (injected: recover_to_ready returns False)"}
+                plant.run("recover: stop, then hold", None, 0.3)
+                if not self.source.ensure_homed(st):
+                    return {"result": "NOT HOMED"}
+                plant.run("recover: to ready", None, 1.0, hold=st.bottom_rad)
+            return {"result": "READY"}
+
+        return recover_to_ready(execute).ready is True
+
+    def remember_boot(self, st: Station) -> None:
+        if isinstance(self.source, TwinSource):
+            self._boot_seen[st.deployment] = self.source.plant(st).boot
+
+    def board_boot_verdict(self) -> str:
+        """robot_diagnostics stock.boot.classify_boot on the boards' (uuid, uptime) reads: the leaf BoardsKeptPowerSinceHoming asks it."""
+        if isinstance(self.source, RackSource):
+            return "UNKNOWN"  # WHY: the diagnose read carries no uptime counter yet; UNKNOWN fails safe (re-home)
+        from robot_diagnostics.stock.boot import BootStamp, classify_boot  # noqa: PLC0415
+
+        verdicts = []
+        for st in self.stations.values():
+            plant = self.source.plant(st)
+            if "S8" in plant.faults or "P7" in plant.faults:
+                verdicts.append("SAME_BOOT")  # the injected fault: the boot check lies
+                continue
+            seen = self._boot_seen.get(st.deployment, plant.boot)
+            # the twin's uptime counter: ms since its boot, on the twin's clock
+            last = BootStamp(board_id=plant.uuid, uptime_ms=int(1000 * (plant.t - (plant.boot_wall_s if seen == plant.boot else 0.0))) + 10_000,
+                             host_wall_s=plant.t - 1.0, host_boottime_s=plant.t - 1.0, host_boot_id="twin")
+            now = BootStamp(board_id=plant.uuid, uptime_ms=int(1000 * (plant.t - plant.boot_wall_s)) + (10_000 + 1000 if seen == plant.boot else 5),
+                            host_wall_s=plant.t, host_boottime_s=plant.t, host_boot_id="twin")
+            verdicts.append(classify_boot(last, now).verdict.value)
+        return next((v for v in verdicts if v != "SAME_BOOT"), "SAME_BOOT")
+
+    def detect_power_cycle(self) -> bool:
+        if isinstance(self.source, RackSource):
+            return False
+        return any(self._boot_seen.get(st.deployment, self.source.plant(st).boot) != self.source.plant(st).boot
+                   and not ({"S8", "P7"} & self.source.plant(st).faults) for st in self.stations.values())
+
+    def acknowledge_power_cycle(self) -> None:
+        if isinstance(self.source, TwinSource):
+            for st in self.stations.values():
+                self._boot_seen[st.deployment] = self.source.plant(st).boot
+
+    def preflight(self, blackboard: Mapping[str, Any]) -> str:
+        """Tick robot_skills' PreflightCheck (the stock tree) once on this driver from `blackboard`; SUCCESS or FAILURE."""
+        from robot_bt.run import BehaviorTree  # noqa: PLC0415
+        from robot_msgs.behavior import BTState  # noqa: PLC0415
+        from robot_skills.tasks.acceptance.run import _robot_bt_repo  # noqa: PLC0415
+
+        bt = BehaviorTree(_robot_bt_repo(), "PreflightCheck", robot=self)
+        bt.set_state(BTState(tree_id="PreflightCheck", blackboard=dict(blackboard)))
+        try:
+            after = bt.run_until_done()
+        except Exception as error:  # noqa: BLE001 - a driver error inside the tree is a failed bring-up
+            return f"FAILURE ({type(error).__name__}: {error})"
+        return getattr(after, "status", None) or ("SUCCESS" if after.blackboard.get("last_active_s") is not None else "FAILURE")
+
+    def state_name(self, st: Station) -> str:
+        return st.deployment if self.acceptance_mode == "real" else f"{st.deployment}@twin"
+
+    def save_state(self, st: Station) -> None:
+        from robot_bt import session  # noqa: PLC0415
+
+        name = self.state_name(st)
+        session.save_state(session.load_state(name), name, note="acceptance P11: the stamped state (heartbeat)")
+        self.saved_at[name] = time.time()
+
+    # ---- the gates (one evaluator each; the source measures)
+    def _gate_S1(self, st):
+        return self.source.identity(st)
+
+    def _gate_S2(self, st):
+        return self.source.config(st)
+
+    def _gate_S5(self, st):
+        return self.source.diagnostics(st)
+
+    def _gate_R1(self, st):
+        """Every installed slot's board answers on the shared bus with its uuid of record."""
+        rows = [(slot, self.by_slot[slot]) for slot in self.by_slot]
+        answers = {slot: self.source.identity(s) for slot, s in rows}
+        return answer([measurement(f"{slot}: CAN {s.can_id} uuid {s.board_uuid}", answers[slot]["status"] == "pass") for slot, s in rows],
+                      {slot: answers[slot]["evidence"] for slot, _ in rows})
+
+    def _gate_P11(self, st):
+        return self.source.stamped_state(st, self)
+
+    def _motion(self, gate: str, st: Station, measure: Callable[[], dict]) -> dict:
+        if isinstance(self.source, RackSource):
+            command = ready_to_run(st).get(gate)
+            return not_run("motion: this driver never moves the rack; the rack's owners schedule it" +
+                           ("" if command else " (no real command for this gate yet)"), **({"command": command} if command else {}))
+        return measure()
+
+    def _gate_P1(self, st):
+        return self._motion("P1", st, lambda: self.source.gravity(st))
+
+    def _gate_S3(self, st):
+        return self._motion("S3", st, lambda: self.source.sign(st))
+
+    def _gate_S4(self, st):
+        return self._motion("S4", st, lambda: self.source.homing(st))
+
+    def _gate_P2(self, st):
+        return self._motion("P2", st, lambda: judge_ready(self.source.ready(st, cold=True, driver=self)))
+
+    def _gate_P3(self, st):
+        return self._motion("P3", st, lambda: self.source.hanging_zero(st))
+
+    def _gate_P4(self, st):
+        return self.source.tracking(st)
+
+    def _gate_P5(self, st):
+        return self.source.speed_ladder(st)
+
+    def _gate_R3(self, st):
+        return self.source.speed_ladder(st, shared=True)
+
+    def _gate_S6(self, st):
+        return self._motion("S6", st, lambda: self.source.unit_twin(st))
+
+    def _gate_P6(self, st):
+        return self._motion("P6", st, lambda: self.source.station_fidelity(st))
+
+    def _gate_S7(self, st):
+        return self._motion("S7", st, lambda: self.source.thermal(st))
+
+    def _gate_S8(self, st):
+        return self._motion("S8", st, lambda: judge_ready(self.source.ready(st, power_cut=True, driver=self)))
+
+    def _gate_P7(self, st):
+        return self._motion("P7", st, lambda: judge_ready(self.source.ready(st, power_cut=True, driver=self), within_s=120.0))
+
+    def _gate_P8(self, st):
+        def measure():
+            rows = []
+            for version in ("update", "pinned"):  # update to a new pinned runner tree, then roll back to the one before
+                for each in self.stations.values():
+                    self.source.plant(each).software = version
+                rows.append((version, judge_ready(self.source.ready(st, cold=True, driver=self))))
+            return answer([dict(m, name=f"after the {'update' if v == 'update' else 'rollback'}: {m['name']}") for v, a in rows
+                           for m in a["measurements"]], {f"after the {'update' if v == 'update' else 'rollback'}": a["evidence"]
+                                                         for v, a in rows})
+        if isinstance(self.source, RackSource):
+            return not_run("an update and a rollback of the rack's pinned runner tree, each followed by P2 (motion): not scheduled")
+        return measure()
+
+    def _gate_P9(self, st):
+        def measure():
+            crash = self.source.ready(st, crash=True, driver=self)
+            trip = self.source.ready(st, guard_trip=True, driver=self)
+            a, b = judge_ready(crash), judge_ready(trip)
+            return answer([dict(m, name=f"script crash: {m['name']}") for m in a["measurements"]] +
+                          [dict(m, name=f"guard trip: {m['name']}") for m in b["measurements"]],
+                          {"script crash": a["evidence"], "guard trip": b["evidence"],
+                           "check": "robot_skills.skills.recover.recovery.recover_to_ready via PreflightCheck's RecoverToReady"})
+        return self._motion("P9", st, measure)
+
+    def _gate_S9(self, st):
+        return self._motion("S9", st, lambda: self.source.duty(st, 30.0, 5.0, "S9"))
+
+    def _gate_P10(self, st):
+        return self._motion("P10", st, lambda: self.source.duty(st, 120.0, 15.0, "P10"))
+
+    def _gate_R2(self, st):
+        def measure():
+            rows = []
+            for each in self.stations.values():
+                plant = self.source.plant(each)
+                if "R2" in plant.faults and each is next(iter(self.stations.values())):
+                    plant.encoder_ok = False  # left unhomed: its homing cannot run
+                rows.append((each, judge_ready(self.source.ready(each, cold=True, driver=self))))
+            return answer([dict(m, name=f"{s.slot}: {m['name']}") for s, a in rows for m in a["measurements"]],
+                          {s.slot: a["evidence"] for s, a in rows})
+        return self._motion("R2", st, measure)
+
+
+def driver(deployment: str, backend: str = "twin", *, faults: Iterable[str] = (), sim: str = "analytical", seed: int = 0,
+           record: str | Path | None = None, sessions: Mapping[str, str | Path] | None = None,
+           evidence_dir: str | Path | None = None) -> PendulumAcceptance:
+    """The driver for a pendulum deployment ("pendulum_can11", "pendulum_can11/servo", "pendulum_can15") or the rack ("one-dof-test-rack").
+
+    backend "twin": every gate measured on the twin (`sim`: "analytical" or "mujoco"; `faults`: gate ids whose fault is injected).
+    backend "rack": the real rack, read-only (`record`: the rack record for config-check; `sessions`: motion runs to score)."""
+    base = deployment.split("/")[0]
+    stations = [station(d) for d in SLOTS.values()] if base == RACK else [station(base)]
+    if backend == "twin":
+        source: TwinSource | RackSource = TwinSource(stations, faults, backend=sim, seed=seed)
+    elif backend == "rack":
+        if faults:
+            raise ValueError("faults are injected into the twin only; on the rack a fault is a real change")
+        source = RackSource(stations, record=record, sessions=sessions, evidence_dir=evidence_dir)
+    else:
+        raise ValueError(f"backend {backend!r}: twin or rack")
+    return PendulumAcceptance(deployment, source, stations)
+
+
+# =========================================================================== command line
+def _main(argv: list[str] | None = None) -> int:
+    import argparse  # noqa: PLC0415
+
+    parser = argparse.ArgumentParser(prog="python -m sim2real.hardware.pendulum_acceptance", description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="verb", required=True)
+    run = sub.add_parser("run", help="run a deployment's acceptance test on the twin or the rack and save it")
+    run.add_argument("deployment", help="pendulum_can11, pendulum_can15, pendulum_can11/servo or one-dof-test-rack")
+    run.add_argument("--backend", choices=("twin", "rack"), default="twin")
+    run.add_argument("--sim", choices=("analytical", "mujoco"), default="analytical")
+    run.add_argument("--model", help="the acceptance model (default: pendulum, servo for <id>/servo, pendulum_rack for the rack)")
+    run.add_argument("--only", default="", help="comma list of gates: a partial run (the rest not_run)")
+    run.add_argument("--fault", action="append", default=[], help="twin only: inject this gate's fault into the twin; repeatable")
+    run.add_argument("--record", help="rack only: the rack record config-check diffs against")
+    run.add_argument("--session", action="append", default=[], help="rack only: GATE=<rack_launch --out dir> to score; repeatable")
+    run.add_argument("--ladder", action="store_true", help="run every sub-assembly first (the servo, then the pendulum)")
+    run.add_argument("--no-save", action="store_true")
+    sub.add_parser("ready", help="the motion gates and the exact command that runs each on the rack today")
+    args = parser.parse_args(argv)
+
+    if args.verb == "ready":
+        for name in STATION_BUILDERS:
+            st = station(name)
+            commands = ready_to_run(st)
+            for gate in sorted(MOTION | {"P4", "P5", "R3"}):
+                print(f"{name} {gate}: {commands.get(gate, '(no real command yet)')}")
+        return 0
+    from robot_skills.tasks.acceptance import run_acceptance_test, run_ladder  # noqa: PLC0415
+
+    if args.backend == "twin":
+        os.environ.setdefault("ROBOT_ACCEPTANCE", str(TWIN_RESULTS))
+        from robot_bt import session  # noqa: PLC0415
+
+        session.STATE_ROOT = TWIN_STATE
+    sessions = dict(item.split("=", 1) for item in args.session)
+    robot = driver(args.deployment, args.backend, faults=args.fault, sim=args.sim, record=args.record, sessions=sessions)
+    model = args.model or ("pendulum_rack" if args.deployment == RACK else "servo" if args.deployment.endswith("/servo") else "pendulum")
+    only = tuple(x for x in args.only.split(",") if x)
+    if args.ladder:
+        results = run_ladder((args.deployment, model), robot=robot, save=not args.no_save)
+    else:
+        results = [run_acceptance_test((args.deployment, model), robot=robot, save=not args.no_save, only=only)]
+    for result in results:
+        print(f"{result.deployment:28s} {result.model:14s} {result.verdict:5s} mode={result.mode} {result.counts} "
+              f"{result.duration_s:g} s" + (f"  ({result.verdict_reason})" if result.verdict_reason else ""))
+        for gate in result.gates:
+            if gate.status != "pass" or args.only:
+                why = gate.evidence.get("reason") or "; ".join(f"{m['name']}={m['value']}" for m in gate.measurements
+                                                               if m.get("outcome") != "pass")[:160]
+                print(f"    {gate.id:28s} {gate.status:8s} {why}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())
+
+
+__all__ = ["FAULTS", "MOTION", "PendulumAcceptance", "RackSource", "SLOTS", "Station", "TwinSource", "TwinStation", "answer",
+           "driver", "judge_bus", "judge_config", "judge_faults", "judge_gravity", "judge_hanging_zero", "judge_homing", "judge_identity",
+           "judge_ready", "judge_servo_gates", "judge_sign", "judge_stamped_state", "judge_thermal", "judge_tracking", "measurement",
+           "not_run", "peak_bus_voltage_v", "peak_tracking_error_deg", "ready_to_run", "station"]

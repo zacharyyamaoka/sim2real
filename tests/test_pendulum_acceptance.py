@@ -1,0 +1,247 @@
+"""The pendulum stations' Deployment Acceptance Test driver (sim2real.hardware.pendulum_acceptance), twin first.
+
+What it must prove (the rack's 3-lane push, 2026-12-02; Zach's rules "prove in sim before hardware" and "a gate's first test is
+every input missing must not pass"):
+- on the twin, the same driver runs the whole DAT of pendulum_can11 end to end (servo sub-assembly, then the pendulum);
+- each gate's injected fault, applied to the twin, turns that gate red (mutation score 100 %, printed);
+- every evaluator fails closed on a missing number; the rack source never moves (motion gates read not_run with a reason) and
+  scores a recorded session and the stock diagnostics read when it has them.
+
+Needs robot_skills, robot_bt and robot_diagnostics beside sim2real:
+    env -u VIRTUAL_ENV PYTHONPATH=/home/bam/bam_ws/src/core/robot_skills/src:/home/bam/bam_ws/src/core/robot_bt/src:/home/bam/bam_ws/src/core/robot_diagnostics/src:/home/bam/robot_metrics/src .venv/bin/python -m pytest tests/test_pendulum_acceptance.py
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+pytest.importorskip("robot_skills.tasks.acceptance", reason="the DAT runner (robot_skills) beside sim2real: see the module docstring")
+pytest.importorskip("robot_bt", reason="robot_bt ticks the acceptance tree and PreflightCheck")
+pytest.importorskip("robot_diagnostics.stock.health", reason="the stock fault and boot checks (robot_diagnostics)")
+
+from robot_skills.tasks.acceptance import run_acceptance_test, run_ladder  # noqa: E402
+from robot_skills.tasks.acceptance import gates as G  # noqa: E402
+
+from sim2real.hardware import pendulum_acceptance as PA  # noqa: E402
+
+SLOW = os.environ.get("SIM2REAL_SLOW") == "1"
+
+
+@pytest.fixture(autouse=True)
+def roots(tmp_path, monkeypatch):
+    import robot_bt.session as session
+
+    monkeypatch.setenv("ROBOT_ACCEPTANCE", str(tmp_path / "acceptance"))
+    monkeypatch.setenv("DEPLOYMENT_INSTALLS", str(tmp_path / "installs.jsonl"))
+    monkeypatch.setattr(session, "STATE_ROOT", tmp_path / "bt")
+    return tmp_path
+
+
+# ---- every input missing must not pass ------------------------------------------------------------------------------
+def test_every_evaluator_fails_closed_on_missing_inputs():
+    st = PA.station("pendulum_can11")
+    missing = [PA.judge_identity(st, None), PA.judge_identity(st, {}), PA.judge_config(st.config, None), PA.judge_config({}, {}),
+               PA.judge_gravity(st, None), PA.judge_gravity(st, math.nan), PA.judge_sign(None, None), PA.judge_homing(st, None),
+               PA.judge_homing(st, [0.1, 0.1]), PA.judge_hanging_zero(None), PA.judge_faults([]), PA.judge_tracking(st, None),
+               PA.judge_bus(st, None), PA.judge_bus(st, [{"voltage": np.array([np.nan])}]), PA.judge_thermal(st, None, None, None),
+               PA.judge_ready(None), PA.judge_ready({"preflight": "SUCCESS"}), PA.judge_stamped_state(None),
+               PA.answer([])]
+    assert [a["status"] for a in missing] == ["fail"] * len(missing)
+    # and the motion checks themselves (robot_skills' leaves) refuse an unknown number once a robot is attached
+    assert PA._leaf_judges("check_tracking_error", None, 2.0) is False
+    assert PA._leaf_judges("check_bus_health", 36.0, None) is False
+
+
+def test_the_twin_has_a_fault_for_every_gate_with_a_check():
+    owned = {g.id for g in G.SERVO + G.PENDULUM + G.PENDULUM_RACK if g.check}
+    assert owned == set(PA.FAULTS), "every gate a robot runs needs its fault in the twin (mutation test)"
+
+
+# ---- the twin: one gate at a time, nominal green and its fault red ----------------------------------------------------
+CASES = [("pendulum_can11", g) for g in ("S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "P1", "P2", "P3", "P4", "P5", "P6",
+                                         "P7", "P8", "P9", "P10", "P11")] + [("one-dof-test-rack", g) for g in ("R1", "R2", "R3")]
+
+
+def test_each_injected_fault_turns_its_gate_red_mutation_score_100():
+    """Nominal: every gate passes on the twin (P11 is partial: own computer, fleet viewer and remote control have no check). With
+    its injected fault in the twin, the same gate fails. The score is printed."""
+    caught, missed = 0, []
+    for deployment, gate in CASES:
+        nominal = PA.driver(deployment, "twin").run_gate(gate)
+        faulted = PA.driver(deployment, "twin", faults=[gate]).run_gate(gate)
+        want = "partial" if gate == "P11" else "pass"
+        ok = nominal["status"] == want and faulted["status"] == "fail"
+        caught += ok
+        if not ok:
+            missed.append((deployment, gate, nominal["status"], faulted["status"]))
+    print(f"\ntwin mutation score: {caught}/{len(CASES)} injected faults caught = {100.0 * caught / len(CASES):.1f} %")
+    assert missed == []
+
+
+def test_whole_twin_dat_of_pendulum_can11_end_to_end():
+    """The servo sub-assembly first (its isolated gates are stored), then the pendulum: every gate measured on the twin.
+
+    The pendulum is amber, never green: P11's own computer, fleet viewer and remote control have no check yet."""
+    servo, pendulum = run_ladder(("pendulum_can11", "pendulum"), robot=PA.driver("pendulum_can11", "twin"))
+    assert servo.deployment == "pendulum_can11/servo" and servo.verdict == "green" and servo.mode == "twin"
+    assert pendulum.mode == "twin" and pendulum.verdict == "amber", pendulum.verdict_reason
+    assert {g.id for g in pendulum.gates if g.status != "pass"} == {"P11"} and pendulum.gate("P11").status == "partial"
+    s7 = pendulum.gate("servo.S7")  # isolated: read from the servo's stored twin result, with its stamp
+    assert s7.status == "pass" and s7.evidence["from"] == "pendulum_can11/servo" and s7.evidence["from_mode"] == "twin"
+    p4 = pendulum.gate("P4")
+    peak = next(m for m in p4.measurements if m["name"] == "peak_tracking_error_deg")
+    assert 0.2 < peak["value"] < peak["high"]  # the twin's 1.0x rung tracks like the rack (0.39 - 1.18 deg real, 2026-11-30)
+    assert pendulum.unit["serial"] == "moteus:e68d08fb" and pendulum.unit["station"].endswith("(twin)")
+
+
+@pytest.mark.parametrize("gate", ["S5", "P4", "P10"])
+def test_a_twin_fault_through_the_whole_dat_turns_the_verdict_red(gate):
+    """A physical fault in the twin, through the whole tree: red, caught by its gate or by an earlier one that sees the same
+    fault (a snagged cable also bends the held-torque gravity of P1, at identity), and nothing after the red stage runs."""
+    run_acceptance_test(("pendulum_can11/servo", "servo"), robot=PA.driver("pendulum_can11/servo", "twin"))
+    planned = gate if gate.startswith("P") else f"servo.{gate}"
+    result = run_acceptance_test(("pendulum_can11", "pendulum"), robot=PA.driver("pendulum_can11", "twin", faults=[gate]), save=False)
+    failed = [g for g in result.gates if g.status == "fail"]
+    assert result.verdict == "red" and failed
+    first = failed[0]
+    assert G.STAGES.index(first.stage) <= G.STAGES.index(result.gate(planned).stage)
+    assert result.gate(planned).status in ("fail", "not_run")
+    later = [g for g in result.gates if G.STAGES.index(g.stage) > G.STAGES.index(first.stage) and "from" not in g.evidence]
+    assert all(g.status == "not_run" for g in later)
+    print(f"\n{gate}: caught by {', '.join(g.id for g in failed)}")
+
+
+@pytest.mark.skipif(not SLOW, reason="every fault through the whole DAT (~15 min): SIM2REAL_SLOW=1")
+def test_every_twin_fault_through_the_whole_dat_slow():
+    run_acceptance_test(("pendulum_can11/servo", "servo"), robot=PA.driver("pendulum_can11/servo", "twin"))
+    for _, gate in CASES[:20]:
+        planned = gate if gate.startswith("P") else f"servo.{gate}"
+        if planned in ("servo.S6", "servo.S7", "servo.S8", "servo.S9"):
+            continue  # isolated in the pendulum: read from the servo's stored result, measured in its own run
+        result = run_acceptance_test(("pendulum_can11", "pendulum"), robot=PA.driver("pendulum_can11", "twin", faults=[gate]),
+                                     save=False)
+        assert result.gate(planned).status == "fail" and result.verdict == "red", gate
+
+
+# ---- the rack: never moves; scores what its owners ran; reads the stock diagnostics -----------------------------------
+def test_the_rack_driver_never_moves_and_says_how_each_motion_gate_would_be_measured():
+    rack = PA.driver("pendulum_can11", "rack")
+    assert rack.home() is False and rack.calibrate() is False
+    assert rack.execute_joint_trajectory("warmup_pick_place", 1.0)["ok"] is False
+    assert rack.board_boot_verdict() == "UNKNOWN"  # fails safe: PreflightCheck would re-home
+    for gate in ("P1", "servo.S3", "servo.S4", "P2", "P3", "servo.S6", "servo.S7", "servo.S8", "P7", "P8", "P9", "P10"):
+        out = rack.run_gate(gate)
+        assert out["status"] == "not_run", gate
+        assert "never moves" in out["evidence"]["reason"] or "not scheduled" in out["evidence"]["reason"], gate
+    p4 = rack.run_gate("P4")
+    assert p4["status"] == "not_run" and "rack_launch" in p4["evidence"]["command"]
+    with pytest.raises(ValueError, match="twin only"):
+        PA.driver("pendulum_can11", "rack", faults=["P4"])
+
+
+def _session(folder: Path, can_id: int, peaks_deg: list[float], volts: list[float], reason: str = "complete") -> Path:
+    runs = folder / "runs"
+    runs.mkdir(parents=True)
+    for i, (peak, volt) in enumerate(zip(peaks_deg, volts)):
+        t = np.linspace(0.0, 1.0, 101)
+        target = np.sin(t)
+        measured = target.copy()
+        measured[50] -= math.radians(peak)
+        voltage = np.full_like(t, 36.0)
+        voltage[60] = volt
+        np.savez(runs / f"s{i:02d}_can{can_id}_samples.npz", t=t, q_target=target, q=measured, voltage=voltage, fault=np.zeros_like(t),
+                 mode=np.full_like(t, 10.0))
+        (runs / f"s{i:02d}_can{can_id}_samples.json").write_text(json.dumps({"reason": reason}))
+    return folder
+
+
+def test_the_rack_scores_a_recorded_session_from_the_runners_own_samples(tmp_path):
+    good = _session(tmp_path / "good", 11, [0.4, 0.7], [37.0, 38.5])
+    rack = PA.driver("pendulum_can11", "rack", sessions={"P4": good, "P5": good})
+    p4, p5 = rack.run_gate("P4"), rack.run_gate("P5")
+    assert p4["status"] == "pass" and p5["status"] == "pass"
+    assert next(m for m in p4["measurements"] if m["name"] == "peak_tracking_error_deg")["value"] == pytest.approx(0.7, abs=1e-6)
+    assert next(m for m in p5["measurements"] if m["name"] == "peak_bus_voltage_v")["value"] == 38.5
+    bad = _session(tmp_path / "bad", 11, [2.5], [44.5], reason="guard: overspeed")
+    rack = PA.driver("pendulum_can11", "rack", sessions={"P4": bad, "P5": bad})
+    assert rack.run_gate("P4")["status"] == "fail" and rack.run_gate("P5")["status"] == "fail"
+    empty = tmp_path / "empty"
+    (empty / "runs").mkdir(parents=True)
+    assert PA.driver("pendulum_can11", "rack", sessions={"P4": empty}).run_gate("P4")["status"] == "not_run"
+
+
+REAL_SWEEP = Path("/archive/datasets/bam_rig/rack_2026-11-30/can11_speed_sweep_v2/real/can11_speed_sweep_v2_1130")
+
+
+@pytest.mark.skipif(not (REAL_SWEEP / "runs").is_dir(), reason="the 2026-11-30 CAN 11 real sweep is on this machine only")
+def test_the_real_11_30_sweep_scores_under_both_limits():
+    rack = PA.driver("pendulum_can11", "rack", sessions={"P4": REAL_SWEEP, "P5": REAL_SWEEP})
+    p4, p5 = rack.run_gate("P4"), rack.run_gate("P5")
+    peak = next(m for m in p4["measurements"] if m["name"] == "peak_tracking_error_deg")["value"]
+    volts = next(m for m in p5["measurements"] if m["name"] == "peak_bus_voltage_v")["value"]
+    print(f"\nreal 11-30 sweep: peak tracking {peak:.3f} deg, peak bus {volts:.2f} V")
+    assert 1.1 < peak < 1.2 and volts == 38.5 and p4["status"] == "pass" and p5["status"] == "pass"
+
+
+def _diagnose_lines(uuid15: str = "3d5b7053-3d4b-4ec5-82a6-5e78b8e27973", fault: str = "0 (none)", firmware: str = "1.1.2") -> str:
+    lines = [{"record": "status", "path": "fdcanusb-272813EF/can", "level": "ok", "message": "6 board(s) answer"}]
+    for can_id, uuid in ((11, "e68d08fb-bc19-4e80-9d59-26e1c9624cde"), (15, uuid15)):
+        where = f"fdcanusb-272813EF/can/{can_id}"
+        lines += [{"record": "entity", "path": where, "hardware_id": f"moteus:{uuid}", "identity": {"sw_version": firmware}},
+                  {"record": "status", "path": where, "name": f"fdcanusb 272813EF CAN {can_id}: servo", "level": "ok",
+                   "message": "stopped, no fault, 20/20 replies", "values": [{"key": "mode", "value": "stopped (0)"},
+                                                                             {"key": "fault", "value": fault}],
+                   "measurements": [{"key": "voltage", "value": 36.5}, {"key": "reply_loss", "value": 0.0}, {"key": "queries", "value": 20}]},
+                  {"record": "status", "path": where, "name": f"fdcanusb 272813EF CAN {can_id}: id", "level": "ok",
+                   "message": f"one board answers CAN {can_id}"}]
+    return "\n".join(json.dumps(line) for line in lines) + "\n"
+
+
+def test_the_rack_reads_identity_health_and_the_slots_from_the_stock_diagnostics(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(stdout=fake_run.text, stderr="", returncode=0)
+
+    fake_run.text = _diagnose_lines()
+    monkeypatch.setattr(PA.subprocess, "run", fake_run)
+    rack = PA.driver("one-dof-test-rack", "rack", evidence_dir=tmp_path / "evidence")
+    assert rack.run_gate("shoulder_pendulum.servo.S1")["status"] == "pass"
+    assert rack.run_gate("wrist_pendulum.servo.S5")["status"] == "pass"
+    assert rack.run_gate("R1")["status"] == "pass"
+    assert all("--device" in c and "272813EF" in c and "diagnose" in c for c in calls)  # the gated, read-only diagnose; nothing else
+    assert list((tmp_path / "evidence").glob("*diagnose-identity.jsonl"))
+    fake_run.text = _diagnose_lines(uuid15="d28a8925-0000-0000-0000-000000000000", fault="33 (motor driver fault)", firmware="1.1.2")
+    other = PA.driver("one-dof-test-rack", "rack", evidence_dir=tmp_path / "evidence2")
+    assert other.run_gate("wrist_pendulum.servo.S1")["status"] == "fail" and other.run_gate("R1")["status"] == "fail"
+    assert other.run_gate("wrist_pendulum.servo.S5")["status"] == "fail"
+    fake_run.text = ""  # nobody answered: every read fails closed
+    silent = PA.driver("pendulum_can11", "rack", evidence_dir=tmp_path / "evidence3")
+    assert silent.run_gate("servo.S1")["status"] == "fail" and silent.run_gate("servo.S5")["status"] == "fail"
+    assert silent.run_gate("servo.S2")["status"] == "not_run"  # no record given to diff against
+
+
+def test_a_read_only_rack_pass_saves_a_real_partial_result(roots, monkeypatch):
+    def fake_run(command, **kwargs):
+        if "config-check" in command:
+            return SimpleNamespace(stdout="CAN 11 config: OK\n", stderr="", returncode=0)
+        return SimpleNamespace(stdout=_diagnose_lines(), stderr="", returncode=0)
+
+    monkeypatch.setattr(PA.subprocess, "run", fake_run)
+    record = roots / "record.json"
+    record.write_text("{}")
+    rack = PA.driver("pendulum_can11", "rack", record=record, evidence_dir=roots / "evidence")
+    result = run_acceptance_test(("pendulum_can11", "pendulum"), robot=rack, only=("S1", "S2", "S5", "P11"))
+    assert result.mode == "real" and result.only == ("S1", "S2", "S5", "P11")
+    assert {g.id: g.status for g in result.gates if g.id in ("servo.S1", "servo.S2", "servo.S5", "P11")} == {
+        "servo.S1": "pass", "servo.S2": "pass", "servo.S5": "pass", "P11": "partial"}
+    assert result.verdict == "amber" and (roots / "acceptance" / "pendulum_can11" / "latest.json").is_file()
+    assert result.unit["serial"] == "moteus:e68d08fb" and not result.unit["station"].endswith("(twin)")
