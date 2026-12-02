@@ -129,7 +129,7 @@ def _can11() -> Station:
     return Station(
         deployment="pendulum_can11", slot="shoulder_pendulum", can_id=module.CAN_ID, adapter=module.ADAPTER, joint=module.JOINT,
         board_uuid="e68d08fb", firmware="1.1.2", unit="moteus:e68d08fb",
-        gravity_nm=4.66, bottom_rad=0.26, inertia_kg_m2=0.14, coulomb_nm=0.8, damping_nm_s_rad=0.05,
+        gravity_nm=4.24, bottom_rad=0.26, inertia_kg_m2=0.14, coulomb_nm=0.8, damping_nm_s_rad=0.05,
         kp=800.0, kd=12.0, cap_nm=12.6,
         config={"servo.pid_position.kp": 800.0, "servo.pid_position.ki": 16000.0, "servo.pid_position.kd": 12.0,
                 "servo.max_current_A": 20.0, "motor_position.rotor_to_output_ratio": 0.1, "servo.max_voltage": 46.0},
@@ -139,7 +139,10 @@ def _can11() -> Station:
         sources={
             "board_uuid": "Deployment DB installs.jsonl (moteus:e68d08fb) and the read-only uuid read of 2026-12-02",
             "firmware": "1.1.2: every rack board's firmware of record since the 2026-10-18 flash (moteus_servo diagnostics: latest)",
-            "gravity_nm": "4.66 N.m measured: robot_skills gates.py P1 target (pendulum_can11)",
+            # WHY the CAD, not a measurement (2026-12-02, the dispatcher: P1's 4.66 had no source): P1 asks "within 5 % of the
+            # description", so the reference is the description's own mass, independent of every sweep (4.66 the 10-23 sweep, 4.42 the 11-15)
+            "gravity_nm": "4.24 N.m: CAD v1 one_dof_arm (revolute_2) 1.99 kg x 9.81 m/s^2 x COM 0.217 m (the rack record's can11 link); "
+                          "measured 4.66 (2026-10-23 sweep) and 4.42 (2026-11-15, measured_2026_11_15)",
             "bottom_rad": "the rack record's can11 measured_2026_11_15.gravity_bottom_rad",
             "inertia_kg_m2": "~0.14 kg.m^2: sysid examples/pendulum_can11 (the axis inertia of record)",
             "coulomb_nm": "the rack record's can11 measured_2026_11_15.coulomb_nm",
@@ -314,6 +317,30 @@ def judge_hanging_zero(offset_deg: float | None) -> dict:
                                high=1.0)])
 
 
+def judge_held_gravity(st: Station, runs: Iterable[Mapping[str, Any]] | None, *, source: str = "") -> dict:
+    """P1 from staircase runs: the widest one's paired holds fitted to G sin(q - b) (fit_held_gravity), against the description."""
+    runs = [r for r in (runs or ()) if r.get("kind", "staircase") == "staircase"]
+    widest = max(runs, key=lambda r: float((r.get("args") or {}).get("amplitude_rad") or 0.0), default=None)
+    fit = None if widest is None else fit_held_gravity(staircase_holds(widest))
+    out = judge_gravity(st, None if fit is None else fit["gravity_nm"],
+                        "the runner's staircase holds, both sides paired (robot_skills mass_id's principle), G sin(q - b) fitted")
+    out["evidence"].update(fit=fit, run=None if widest is None else widest.get("name"), source=source,
+                           description_source=st.sources.get("gravity_nm"))
+    if fit is not None:
+        out["evidence"]["drive_gain_error_pct"] = round(100.0 * (fit["gravity_nm"] - st.gravity_nm) / st.gravity_nm, 3)
+    return out
+
+
+def judge_staircase_homes(st: Station, runs: Iterable[Mapping[str, Any]] | None, *, source: str = "") -> dict:
+    """S4 from staircase homes: each run's fitted gravity bottom (board frame) is one home; their spread against the allocation."""
+    fits = [fit_held_gravity(staircase_holds(r)) for r in (runs or ()) if r.get("kind", "staircase") == "staircase"]
+    zeros = [f["bottom_rad"] for f in fits if f is not None]
+    out = judge_homing(st, zeros)
+    out["evidence"].update(how="each home: the bottom of G sin(q - b) fitted to one staircase's paired holds (HomePendulumBottom's "
+                               "held-effort principle), board frame", source=source, unfitted=sum(f is None for f in fits))
+    return out
+
+
 def judge_faults(runs: Iterable[Mapping[str, Any]]) -> dict:
     """S5 / S9 / P10: robot_diagnostics stock.health.fault_codes over the runs' fault channels (hard faults 32-50, watchdog)."""
     from robot_diagnostics.data import Trajectory  # noqa: PLC0415  WHY lazy: the checks layer sits above sim2real
@@ -410,6 +437,83 @@ def judge_stamped_state(state: Mapping[str, Any] | None, *, max_age_s: float = 6
                    measurement("in the fleet viewer", None, "", outcome="not_run"),
                    measurement("remote control", None, "", outcome="not_run")],
                   {**state, "not_measured": "own computer, fleet viewer (none exists yet), remote control: no check proves them"})
+
+
+# =========================================================================== held-effort gravity (P1, S4, T6): one procedure, twin and rack
+# WHY the runner's backlash staircase (bam_rack_twin experiments.py `staircase`: ramps at a slow speed, each followed by a hold, every
+# level but the ends visited once from each side) read as robot_skills mass_id's paired holds (2026-12-02, Lane D): a slow triangle's
+# fit G sin(q - b) + F sgn(qd) read CAN 11's 11-15 runs as 6.9 and 5.0 N.m against the record's 4.42 (cogging at 10:1 is ~0.3 N.m of
+# residual over a +-0.15 rad sweep), while a hold approached from both sides cancels the friction (mass_id's and the twin home's principle)
+# and a +-1 rad staircase puts most of the weight in the signal. The same staircase, smaller, is the home: its fitted bottom, five times,
+# is S4's spread (HomePendulumBottom fits the same bottom from held efforts).
+STAIRCASE_P1 = {"amplitude_rad": 1.0, "steps": 4, "speed_rad_s": 0.2, "hold_s": 1.5}
+STAIRCASE_HOME = {"amplitude_rad": 0.5, "steps": 2, "speed_rad_s": 0.2, "hold_s": 1.5}
+HOMES = 5
+
+
+def staircase_targets(q0: float, amplitude: float, steps: int, speed: float, hold_s: float) -> Callable[[float], tuple[float, float]]:
+    """The runner's staircase schedule (bam_rack_twin experiments.staircase, copied: sim2real does not import the rig): (q, qd) at t."""
+    step = amplitude / steps
+    levels = list(range(1, steps + 1)) + list(range(steps - 1, -steps - 1, -1)) + list(range(-steps + 1, 1))
+    segments, t, level = [], 0.0, 0
+    for target in levels:
+        ramp = abs(target - level) * step / speed
+        segments.append((t, ramp, q0 + level * step, q0 + target * step))
+        t += ramp + hold_s
+        level = target
+
+    def at(time_s: float) -> tuple[float, float]:
+        for start, ramp, low, high in reversed(segments):
+            if time_s >= start:
+                if time_s < start + ramp:
+                    direction = 1.0 if high > low else -1.0
+                    return low + direction * speed * (time_s - start), direction * speed
+                return high, 0.0
+        return q0, 0.0
+
+    at.duration_s = t  # type: ignore[attr-defined]
+    return at
+
+
+def staircase_holds(run: Mapping[str, Any], settle_fraction: float = 0.5) -> list[dict]:
+    """Each hold of a staircase run: where the target stood still, the settled part's mean angle and effort, and the side it came from."""
+    target, q, tau = (np.asarray(run[k], float) for k in ("q_target", "q", "tau"))
+    if not (len(target) == len(q) == len(tau)) or len(target) < 4:
+        return []
+    still = np.r_[False, np.abs(np.diff(target)) < 1e-9]
+    holds, start = [], None
+    for i in range(len(still) + 1):
+        if i < len(still) and still[i]:
+            start = i if start is None else start
+            continue
+        if start is not None and i - start >= 8:
+            before = target[max(start - 2, 0)] - target[max(start - 3, 0)] if start >= 3 else 0.0
+            side = 1.0 if before > 0 else -1.0 if before < 0 else 0.0
+            keep = slice(start + int((i - start) * settle_fraction), i)
+            qs, ts = q[keep], tau[keep]
+            ok = np.isfinite(qs) & np.isfinite(ts)
+            if side and ok.sum() >= 4:
+                holds.append({"q_rad": float(np.mean(qs[ok])), "tau_nm": float(np.mean(ts[ok])), "side": side,
+                              "target_rad": float(target[i - 1])})
+        start = None
+    return holds
+
+
+def fit_held_gravity(holds: Iterable[Mapping[str, float]]) -> dict | None:
+    """tau = G sin(q - b) + s * side over the holds (s: the static friction a hold keeps from its approach, cancelled by pairing the
+    sides): least squares in (G cos b, -G sin b, s). None without holds from both sides."""
+    holds = list(holds)
+    if len(holds) < 4 or len({h["side"] for h in holds}) < 2:
+        return None
+    q = np.array([h["q_rad"] for h in holds])
+    tau = np.array([h["tau_nm"] for h in holds])
+    side = np.array([h["side"] for h in holds])
+    a = np.column_stack([np.sin(q), np.cos(q), side])
+    x, *_ = np.linalg.lstsq(a, tau, rcond=None)
+    residual = tau - a @ x
+    return {"gravity_nm": float(np.hypot(x[0], x[1])), "bottom_rad": float(np.arctan2(-x[1], x[0])), "static_nm": float(x[2]),
+            "residual_nm": float(np.sqrt(np.mean(residual ** 2))), "holds": len(holds),
+            "span_rad": float(np.ptp(q))}
 
 
 # =========================================================================== the twin: a simulated plant and the board around it
@@ -678,6 +782,34 @@ class TwinStation:
         q, tau = np.mean(reads, axis=0)
         return float(q), float(tau)
 
+    def staircase(self, name: str, amplitude_rad: float, steps: int, speed_rad_s: float, hold_s: float) -> dict:
+        """The rack runner's `staircase` step on the twin, in the BOARD's frame (no homing: the runner commands the board's own absolute
+        angle), board gains, no feed-forward; q0 is where the link rests. Records what the runner records (q_target, q, tau, ...)."""
+        saved, self.zero = self.zero, 0.0  # joint frame == the board's raw frame while it runs
+        try:
+            q0 = self.raw()
+            target = staircase_targets(q0, amplitude_rad, steps, speed_rad_s, hold_s)
+            n = int(round((target.duration_s + 0.3) / self.period_s))  # type: ignore[attr-defined]
+            rows = {k: np.empty(n) for k in ("t", "q_target", "q", "tau", "voltage", "fault", "mode", "q_camera")}
+            for i in range(n):
+                local = i * self.period_s
+                q_c, qd_c = target(local)
+                self._write(q_c, qd_c, 0.0)
+                q_phys, qd_phys, tau_phys, _ = self._phys()
+                power = tau_phys * qd_phys
+                rows["t"][i], rows["q_target"][i] = local, target(local + self.period_s)[0]
+                rows["q"][i], rows["q_camera"][i] = self.raw(), q_phys
+                rows["tau"][i] = self.sign * tau_phys + float(self.rng.normal(0.0, self.st.torque_noise_nm))
+                rows["voltage"][i] = self.st.bus_supply_v + 0.05 * max(0.0, -power) - 0.016 * max(0.0, power)
+                rows["fault"][i], rows["mode"][i] = 0.0, 10.0
+                self._heat(abs(tau_phys) / self.st.kt_nm_a, self.period_s)
+        finally:
+            self.zero = saved
+        out = {"name": name, "kind": "staircase", "reason": "complete", "time_factor": None, **rows,
+               "args": {"amplitude_rad": amplitude_rad, "steps": steps, "speed_rad_s": speed_rad_s, "hold_s": hold_s, "q0_rad": q0}}
+        self.runs.append(out)
+        return out
+
     def frame_error_deg(self) -> float | None:
         """How far the joint frame is from the camera (the physical angle): READY's measured half."""
         joint = self.joint()
@@ -745,13 +877,10 @@ class TwinSource:
         return judge_config(st.config, self.plant(st).config, source="the twin board's config")
 
     def gravity(self, st: Station) -> dict:
-        plant = self.plant(st)
-        if not self.ensure_homed(st):
-            return judge_gravity(st, None, "not homed")
-        (q1, t1), (q2, t2) = plant.held(st.bottom_rad + 1.2), plant.held(st.bottom_rad - 1.2)
-        measured = (t1 - t2) / (math.sin(q1 - st.bottom_rad) - math.sin(q2 - st.bottom_rad))
-        return judge_gravity(st, measured, "held effort at the bottom +-1.2 rad, approached both ways (robot_skills mass_id's "
-                                           "principle), twin")
+        """P1: the rack's own procedure on the twin (STAIRCASE_P1, board frame), scored by the rack's scorer (judge_held_gravity)."""
+        if not self.plant(st).encoder_ok:
+            return judge_gravity(st, None, "the encoder does not read")
+        return judge_held_gravity(st, [self.plant(st).staircase("P1 staircase", **STAIRCASE_P1)], source=f"twin ({self.backend})")
 
     def sign(self, st: Station) -> dict:
         plant = self.plant(st)
@@ -762,15 +891,16 @@ class TwinSource:
         return judge_sign(plant.joint() - enc0, plant.camera() - cam0)
 
     def homing(self, st: Station) -> dict:
+        """S4: the rack's own procedure on the twin (HOMES x STAIRCASE_HOME, board frame), scored by the rack's scorer."""
         plant = self.plant(st)
-        zeros = []
-        for i in range(5):
-            plant.run("away", None, 0.3) if plant.zero is None else plant.run("away", None, 0.8, hold=st.bottom_rad + 0.4 * (-1) ** i)
-            bottom = plant.home()
-            if bottom is None:
-                break
-            zeros.append(bottom)
-        return judge_homing(st, zeros)
+        if not plant.encoder_ok:
+            return judge_homing(st, None)
+        runs = []
+        for i in range(HOMES):
+            if "S4" in plant.faults:  # a loose magnet creeping: the encoder zero slips twice the allocation per home
+                plant.encoder_offset += 2.0 * st.stop_allocation_mrad / 1000.0
+            runs.append(plant.staircase(f"S4 home {i + 1}", **STAIRCASE_HOME))
+        return judge_staircase_homes(st, runs, source=f"twin ({self.backend})")
 
     def hanging_zero(self, st: Station) -> dict:
         plant = self.plant(st)
@@ -1075,10 +1205,31 @@ class RackSource:
             if npz.with_suffix(".json").is_file():
                 meta = json.loads(npz.with_suffix(".json").read_text())
             started = float(np.nanmin(data["wall"])) if "wall" in data.files and np.isfinite(data["wall"]).any() else None
-            runs.append({"name": str(npz), "reason": meta.get("reason"), "time_factor": None,
+            runs.append({"name": str(npz), "reason": meta.get("reason"), "time_factor": None, "kind": meta.get("kind"),
+                         "args": meta.get("args") or {},
                          "started_utc": None if started is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)),
-                         **{k: data[k] for k in ("t", "q_target", "q", "voltage", "fault", "mode") if k in data.files}})
+                         **{k: data[k] for k in ("t", "q_target", "q", "tau", "voltage", "fault", "mode", "temp_c") if k in data.files}})
         return runs
+
+    def gravity(self, st: Station) -> dict | None:
+        """P1 from a session of the rack's own staircase (``--session P1=<out dir>``); None without one (a motion gate: not_run)."""
+        runs = self.session("P1", st)
+        if runs is None:
+            return None
+        out = judge_held_gravity(st, [r for r in runs if r.get("kind") == "staircase"], source=str(self.sessions.get("P1")))
+        out["evidence"]["session_started_utc"] = min((r["started_utc"] for r in runs if r.get("started_utc")), default=None)
+        return out
+
+    def homing(self, st: Station) -> dict | None:
+        """S4 from a session of HOMES staircase homes (``--session S4=<out dir>``): the home-sized staircases only."""
+        runs = self.session("S4", st)
+        if runs is None:
+            return None
+        homes = [r for r in runs if r.get("kind") == "staircase"
+                 and math.isclose(float(r["args"].get("amplitude_rad") or 0.0), STAIRCASE_HOME["amplitude_rad"])]
+        out = judge_staircase_homes(st, homes, source=str(self.sessions.get("S4")))
+        out["evidence"]["session_started_utc"] = min((r["started_utc"] for r in runs if r.get("started_utc")), default=None)
+        return out
 
     def tracking(self, st: Station) -> dict:
         runs = self.session("P4", st)
@@ -1154,6 +1305,20 @@ def ready_to_run(st: Station) -> dict[str, str]:
         out["P4"] = launch
         out["P5"] = launch
     return out
+
+
+def write_session(out_dir: str | Path, can_id: int, runs: Iterable[Mapping[str, Any]]) -> Path:
+    """Runs in the rack runner's session layout (runs/sNN_can<id>_<kind>.npz + .json): a twin session the rack's scorers read like a
+    real one (sim first: the procedure and its scorer are proved on the twin before the rack moves)."""
+    folder = Path(out_dir)
+    (folder / "runs").mkdir(parents=True, exist_ok=True)
+    for i, run in enumerate(runs, start=1):
+        stem = folder / "runs" / f"s{2 * i - 1:02d}_can{can_id}_{run.get('kind') or 'samples'}"
+        arrays = {k: np.asarray(v) for k, v in run.items() if isinstance(v, np.ndarray)}
+        np.savez(stem.with_suffix(".npz"), **arrays)
+        stem.with_suffix(".json").write_text(json.dumps({"kind": run.get("kind"), "can_id": can_id, "reason": run.get("reason"),
+                                                         "args": run.get("args") or {}, "twin": True}, indent=1))
+    return folder
 
 
 # =========================================================================== the driver robot_skills' DAT calls
@@ -1333,21 +1498,24 @@ class PendulumAcceptance:
     def _gate_P11(self, st):
         return self.source.stamped_state(st, self)
 
-    def _motion(self, gate: str, st: Station, measure: Callable[[], dict]) -> dict:
+    def _motion(self, gate: str, st: Station, measure: Callable[[], dict], rack: Callable[[], dict | None] | None = None) -> dict:
         if isinstance(self.source, RackSource):
+            read = rack() if rack is not None else None  # a session the rack's owners ran, scored here (never a motion sent)
+            if read is not None:
+                return read
             command = ready_to_run(st).get(gate)
             return not_run("motion: this driver never moves the rack; the rack's owners schedule it" +
                            ("" if command else " (no real command for this gate yet)"), **({"command": command} if command else {}))
         return measure()
 
     def _gate_P1(self, st):
-        return self._motion("P1", st, lambda: self.source.gravity(st))
+        return self._motion("P1", st, lambda: self.source.gravity(st), lambda: self.source.gravity(st))
 
     def _gate_S3(self, st):
         return self._motion("S3", st, lambda: self.source.sign(st))
 
     def _gate_S4(self, st):
-        return self._motion("S4", st, lambda: self.source.homing(st))
+        return self._motion("S4", st, lambda: self.source.homing(st), lambda: self.source.homing(st))
 
     def _gate_P2(self, st):
         return self._motion("P2", st, lambda: judge_ready(self.source.ready(st, cold=True, driver=self)))
@@ -1504,7 +1672,8 @@ if __name__ == "__main__":
     raise SystemExit(_main())
 
 
-__all__ = ["FAULTS", "MOTION", "PendulumAcceptance", "RackSource", "SLOTS", "Station", "TwinSource", "TwinStation", "answer",
+__all__ = ["FAULTS", "HOMES", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
+           "judge_staircase_homes", "staircase_holds", "staircase_targets", "write_session", "PendulumAcceptance", "RackSource", "SLOTS", "Station", "TwinSource", "TwinStation", "answer",
            "driver", "judge_bus", "judge_config", "judge_faults", "judge_gravity", "judge_hanging_zero", "judge_homing", "judge_identity",
            "judge_ready", "judge_servo_gates", "judge_sign", "judge_stamped_state", "judge_thermal", "judge_tracking", "measurement",
            "not_run", "peak_bus_voltage_v", "peak_tracking_error_deg", "ready_to_run", "station"]

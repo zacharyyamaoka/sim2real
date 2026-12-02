@@ -214,6 +214,41 @@ def test_the_rack_reads_p6_from_a_held_out_fidelity_record(tmp_path):
     assert PA.driver("pendulum_can15", "rack").run_gate("P6")["status"] == "not_run"
 
 
+@pytest.mark.parametrize("deployment", ["pendulum_can11", "pendulum_can15"])
+def test_p1_and_s4_score_a_session_of_the_rack_staircase_proved_on_the_twin(tmp_path, deployment):
+    """P1 (gravity) and S4 (homing spread) on the rack read the runner's staircase session (dat_holds plan: one +-1 rad staircase, then
+    HOMES +-0.5 rad ones). Sim first: the same steps played on the twin, written in the runner's layout, scored by the rack's reader;
+    a heavier link turns P1 red, a creeping encoder zero S4 (2026-12-02, Lane D)."""
+    st = PA.station(deployment)
+
+    def session(name, faults=()):
+        twin = PA.TwinStation(st, faults)
+        runs = [twin.staircase("P1", **PA.STAIRCASE_P1)]
+        for _ in range(PA.HOMES):
+            if "S4" in faults:
+                twin.encoder_offset += 2 * st.stop_allocation_mrad / 1000
+            runs.append(twin.staircase("home", **PA.STAIRCASE_HOME))
+        folder = PA.write_session(tmp_path / name, st.can_id, runs)
+        return PA.driver(deployment, "rack", sessions={"P1": folder, "S4": folder})
+
+    good = session("good")
+    p1, s4 = good.run_gate("P1"), good.run_gate("S4")
+    assert p1["status"] == "pass" and s4["status"] == "pass", (p1, s4)
+    assert abs(p1["evidence"]["fit"]["gravity_nm"] - st.gravity_nm) / st.gravity_nm < 0.01
+    assert next(m for m in s4["measurements"] if m["name"] == "homes")["value"] == PA.HOMES
+    assert session("heavy", ("P1",)).run_gate("P1")["status"] == "fail"
+    assert session("creep", ("S4",)).run_gate("S4")["status"] == "fail"
+    assert PA.driver(deployment, "rack").run_gate("P1")["status"] == "not_run"  # no session: a motion gate, never a pass
+
+
+def test_the_held_gravity_fit_needs_both_sides():
+    holds = [{"q_rad": q, "tau_nm": 2.0 * math.sin(q - 0.2), "side": 1.0} for q in (0.0, 0.3, 0.6, 0.9)]
+    assert PA.fit_held_gravity(holds) is None and PA.fit_held_gravity([]) is None
+    both = holds + [dict(h, side=-1.0) for h in holds]
+    fit = PA.fit_held_gravity(both)
+    assert fit["gravity_nm"] == pytest.approx(2.0) and fit["bottom_rad"] == pytest.approx(0.2)
+
+
 REAL_SWEEP = Path("/archive/datasets/bam_rig/rack_2026-11-30/can11_speed_sweep_v2/real/can11_speed_sweep_v2_1130")
 
 
