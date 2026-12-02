@@ -302,6 +302,13 @@ def test_s8_p2_and_r2_score_a_reboot_receipt_and_the_sessions_around_it(tmp_path
     s8_lost, p2_lost = case("lost", lose_turn=True)
     assert s8_lost["status"] == "fail" and p2_lost["status"] == "fail"  # READY not re-established: a rotor turn off
     assert PA.driver(deployment, "rack").run_gate("P2")["status"] == "not_run"  # no receipt: never a pass
+    # the receipt's own position reads (the link untouched through the reboot) decide the frame when present: a rotor turn is red
+    for shift, want in ((0.0, "pass"), (0.1, "fail")):
+        receipt = tmp_path / "good" / "receipt.json"
+        doc = json.loads(receipt.read_text())
+        doc.update(q_before=[{"q_rev": 0.0224, "mode": 0}], q_after=[{"q_rev": 0.0224 + shift, "mode": 0}])
+        receipt.write_text(json.dumps(doc))
+        assert PA.driver(deployment, "rack", sessions={"S8": receipt}).run_gate("servo.S8")["status"] == want
 
 
 def test_r2_needs_every_station_ready_after_its_reboot(tmp_path):

@@ -370,12 +370,20 @@ def ready_after_reboot(receipt: Mapping[str, Any] | None, before: list[dict] | N
     sent = _utc(receipt.get("reboot_sent_utc"))
     fresh = sent is not None and after_started_s is not None and after_started_s > sent
     frame = None if not b0 or not b1 else abs(math.degrees(math.remainder(b1[0] - float(np.median(b0)), 2 * math.pi)))
+    reference = "gravity: the first home after the reboot against the median home before it"
+    q0, q1 = ([float(r["q_rev"]) for r in receipt.get(k) or [] if r.get("q_rev") is not None] for k in ("q_before", "q_after"))
+    if q0 and q1:
+        # WHY the board's own reading of an untouched link first (2026-12-02, CAN 15's real homes spread 30 mrad: a light link's gravity
+        # home cannot resolve 1 deg): the reboot happens with the board stopped and the link at rest, so the frame of record survives
+        # exactly when the position reads the same after it (a lost rotor turn reads 36 deg off at 10:1)
+        frame = abs(float(np.mean(q1)) - float(np.mean(q0))) * 360.0
+        reference = "the board's position at rest just before and just after the reboot (query only, link untouched)"
     return {"boot": receipt.get("verdict"), "preflight": "SUCCESS" if (after_complete and fresh and b1) else
             f"FAILURE (after-session complete={after_complete}, started after the reboot={fresh}, homes fitted={len(b1)})",
             "frame_error_deg": frame, "elapsed_s": None if not fresh else round(after_started_s - sent, 1),
             "bottom_before_rad": None if not b0 else round(float(np.median(b0)), 6), "bottom_after_rad": None if not b1 else round(b1[0], 6),
             "reboot_sent_utc": receipt.get("reboot_sent_utc"), "decision": receipt.get("decision"),
-            "frame_reference": "gravity: the first home after the reboot against the median home before it"}
+            "frame_reference": reference, "mode_after": [r.get("mode") for r in receipt.get("q_after") or []][-1:] or None}
 
 
 CAMERA_WINDOW_DEG = 45.0  # the strip's angle is fitted only within this of the hanging zero (past ~90 deg its principal axis wraps)
