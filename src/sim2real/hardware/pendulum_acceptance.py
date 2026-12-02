@@ -156,29 +156,42 @@ def _can11() -> Station:
 
 
 def _can15() -> Station:
-    module = _module_of("pendulum_can15")  # Lane C's module (2026-12-02); its names when it is there, the same values otherwise
-    can_id = getattr(module, "CAN_ID", 15)
+    """CAN 15 from Lane C's deployment module (sim2real.hardware.pendulum_can15): the twin of record's terms (TWIN_VALUES), the board of
+    record (BOARD) and the controller every ladder play runs (CONTROLLER: the runner's kp/kd scales on the board's gains)."""
+    module = _module_of("pendulum_can15")
+    if module is None:
+        raise ImportError("sim2real.hardware.pendulum_can15 (Lane C's CAN 15 module) is missing: CAN 15's station has no values of record")
+    twin, board, controller, tape = module.TWIN_VALUES, module.BOARD, module.CONTROLLER, module.TAPE_1X
+    # WHY the effective gains (board x the runner's kp_scale_cmd / kd_scale_cmd): every CAN 15 ladder command carries those scales, so
+    # the loop the plant sees is board kp 150 x 2 and kd 2 x 1.5; the board's own config (S2's reference) stays the board of record
+    kp, kd = board["kp"] * controller["kp_scale"], board["kd"] * controller["kd_scale"]
+    # WHY this leg (the tape here is a raised cosine from the bottom): the same amplitude and the same peak speed as the ladder's 1.0x
+    # rung (a minimum-jerk A -> B of TAPE_1X's amplitude at omega_max); raised-cosine peak speed = |amplitude| pi / (2 leg)
+    leg_s = abs(tape["amplitude_rad"]) * math.pi / (2.0 * tape["peak_rad_s"])
     return Station(
-        deployment="pendulum_can15", slot="wrist_pendulum", can_id=can_id, adapter=getattr(module, "ADAPTER", RACK_ADAPTER),
-        joint=getattr(module, "JOINT", "can15_hinge"), board_uuid=getattr(module, "CONTROLLER_UUID", "3d5b7053"), firmware="1.1.2",
-        unit="moteus:3d5b7053",
-        gravity_nm=0.117, bottom_rad=0.15, inertia_kg_m2=2.5e-3, coulomb_nm=0.073, damping_nm_s_rad=0.005,
-        kp=150.0, kd=2.0, cap_nm=1.5,
-        config={"servo.pid_position.kp": 150.0, "servo.pid_position.ki": 0.0, "servo.pid_position.kd": 2.0,
-                "servo.max_current_A": 6.0, "motor_position.rotor_to_output_ratio": 0.1, "servo.max_voltage": 54.0},
-        tape_rad=-math.pi, tape_leg_s=0.3, kt_nm_a=0.25, winding_ohm=0.983, torque_noise_nm=0.002,
-        bus_supply_v=float(getattr(module, "BUS_V", 36.0)), max_bus_voltage_v=44.0, max_tracking_error_deg=1.5, winding_cap_c=120.0,
-        stop_allocation_mrad=_allocation(can_id),
+        deployment="pendulum_can15", slot="wrist_pendulum", can_id=module.CAN_ID, adapter=module.ADAPTER,
+        joint=module.JOINT, board_uuid=module.CONTROLLER_UUID, firmware="1.1.2", unit=f"moteus:{module.CONTROLLER_UUID}",
+        gravity_nm=twin["gravity_nm"], bottom_rad=twin["gravity_bottom_rad"], inertia_kg_m2=twin["armature_kg_m2"],
+        coulomb_nm=twin["coulomb_nm"], damping_nm_s_rad=twin["damping_nm_s_rad"],
+        kp=kp, kd=kd, cap_nm=module.CAP_NM,
+        config={"servo.pid_position.kp": board["kp"], "servo.pid_position.ki": board["ki"], "servo.pid_position.kd": board["kd"],
+                "servo.max_current_A": board["max_current_A"], "motor_position.rotor_to_output_ratio": board["rotor_to_output_ratio"],
+                "servo.max_voltage": board["max_voltage"]},
+        tape_rad=tape["amplitude_rad"], tape_leg_s=leg_s, kt_nm_a=module.KT_NM_A, winding_ohm=0.983, torque_noise_nm=0.002,
+        bus_supply_v=float(module.BUS_V), max_bus_voltage_v=44.0, max_tracking_error_deg=1.5, winding_cap_c=120.0,
+        stop_allocation_mrad=_allocation(module.CAN_ID),
         sources={
             "board_uuid": "read-only uuid read 2026-12-02 (CAN 15 answers 3d5b7053-3d4b-4ec5-82a6-5e78b8e27973) = the rack record's can15",
             "firmware": "1.1.2 (moteus_servo diagnostics 2026-12-02: latest)",
-            "gravity_nm": "0.117 N.m: sim2real.hardware.pendulum_can15 (the record's 0.114 measured 2026-11-15)",
-            "bottom_rad/coulomb_nm": "the rack record's can15 measured_2026_11_15 (branch claude/1dof-rack-sim-to-real-435fc0)",
-            "inertia_kg_m2/damping/cap_nm/kt": "agent estimates (no fit of record): m = G/(g r_com) ~ 0.18 kg at 0.065 m plus the rotor "
-                                              "through 10:1; R 0.983 ohm from pendulum_can15's motor",
-            "kp/kd/config": "the board's live config read 2026-12-02 (kp 150, kd 2, max_current_A 6): NOT yet a config of record",
-            "tape": "agent: 0 -> -180 deg -> 0 at 0.3 s per leg (16 rad/s peak, under the measured 20.9 rad/s top speed)",
-            "max_bus_voltage_v": "the rack's shared 36 V supply window (30-44 V, as CAN 11's record)",
+            "gravity/bottom/inertia/coulomb/damping": f"pendulum_can15.TWIN_VALUES: the campaign twin {module.TWIN} (bam_rack_twin.pendulum_twin, "
+                                                      "fitted on the rack's own runs; inertia = the bare hinge's whole-axis armature)",
+            "kp/kd": f"effective: board kp {board['kp']:g} / kd {board['kd']:g} x the runner's kp_scale_cmd {controller['kp_scale']:g} / "
+                     f"kd_scale_cmd {controller['kd_scale']:g} (pendulum_can15.CONTROLLER {controller['version']})",
+            "config": "pendulum_can15.BOARD: the board of record (conf get 2026-12-02T18:59Z = the record's 2026-11-17 config-record; origin/main record f2651ae82)",
+            "cap_nm/kt_nm_a": "pendulum_can15.CAP_NM (every ladder step's cap) / KT_NM_A (N x 8.27 / Kv, bam_rack_twin's kt_out)",
+            "tape": f"the ladder's 1.0x rung: amplitude {tape['amplitude_rad']:g} rad at its peak {tape['peak_rad_s']:g} rad/s (raised-cosine leg {leg_s:.4f} s)",
+            "winding_ohm": "0.983 ohm: the record's resistance_ohm (pendulum_can15's motor)",
+            "max_bus_voltage_v": "the record's CAN 15 bus window 30-44 V (origin/main f2651ae82)",
             "max_tracking_error_deg": "1.5 deg peak: the same frozen pendulum contract as CAN 11 (round 9 scorecard limits RMS 0.5 / peak 1.5 deg)",
             "stop_allocation_mrad": "sim2real.cards.servo_gates.STOP_ALLOCATION_MRAD[15]",
         })
@@ -498,8 +511,9 @@ class TwinStation:
         from .simple import AnalyticalConfig  # noqa: PLC0415
 
         pid = SimpleNamespace(kp=self.kp, kd=self.st.kd)
+        # advance_setpoint: the board advances its control position at the commanded velocity between commands (simple.py's WHY)
         return HardwareInterface.from_robot_description(None, AnalyticalConfig(pid=pid, cap_nm=self.st.cap_nm, period_s=0.005, substeps=5,
-                                                                               initial_rad=self.st.bottom_rad),
+                                                                               initial_rad=self.st.bottom_rad, advance_setpoint=True),
                                                         config=config, parameters=values)
 
     @property
@@ -558,12 +572,14 @@ class TwinStation:
         for i in range(steps):
             local = i * self.period_s
             if target is not None and self.zero is not None:
-                # WHY the target at the END of the step: the board advances its setpoint at the commanded velocity between
-                # commands (moteus position mode), and the state is read at the step's end; a held start-of-step target would be a
-                # lag of qd x period the real board does not have
-                q_t, qd_t, qdd_t = target(local + self.period_s)
-                q_t += self.st.bottom_rad  # WHY from the bottom: the rack's tapes run 0 -> A -> 0 from the gravity bottom
-                self._write(q_t, qd_t, self.model_effort(q_t, qdd_t, qd_t))
+                # WHY the command at the START of the step and the score against the target at its END (2026-12-02, Lane C): the
+                # board advances its setpoint at the commanded velocity between commands (moteus position mode; the analytical
+                # backend's advance_setpoint), and the state is read at the step's end. A held end-of-step target led the plant by up
+                # to a period (CAN 15's 20.9 rad/s rung at 5 ms: a ~3 deg P4 error the real board does not have)
+                q_c, qd_c, qdd_c = target(local)
+                q_c += self.st.bottom_rad  # WHY from the bottom: the rack's tapes run 0 -> A -> 0 from the gravity bottom
+                self._write(q_c, qd_c, self.model_effort(q_c, qdd_c, qd_c))
+                q_t = target(local + self.period_s)[0] + self.st.bottom_rad
             elif hold is not None and self.zero is not None:
                 q_t = hold
                 self._write(hold, 0.0, self.model_effort(hold))

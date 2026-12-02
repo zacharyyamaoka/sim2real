@@ -38,9 +38,27 @@ CONTROLLER_UUID = "3d5b7053"  # the board's uuid prefix in the record: check it 
 TIP_LENGTH_M = 0.1  # the pendulum score's tool radius (pendulum_score stop_tool_mm)
 OMEGA_MAX_RAD_S = 20.9  # the ladder's 1.0x rung: the measured top speed of round 9 (2026-11-18, 24 V brick)
 BUS_V = 36.0  # the rack's supply since 2026-11-28 (the arm's 36 V supply); round 9 and the twin of record ran 24 V
+CAP_NM = 1.5  # the runner's torque cap for this station (the pendulum facts' cap_nm, every ladder step's cap_nm)
+KT_NM_A = 10.0 * 8.27 / 98.9053  # output N.m per q-axis amp: N x 8.27 / Kv (bam_rack_twin.pendulum_twin's kt_out, MOTEUS_KT_TIMES_KV)
 # the twin of record (bam_rack_twin.pendulum_twin TWINS_DIR/can15/<version>.json). WHY a name, not the parameters: the campaign owns
 # its versions and their adoption; this module only says which one the deployment uses.
 TWIN = "can15-r4c"
+TWINS_DIR = "/archive/datasets/bam_rig/rack_2026-12-02/can15/twins"  # BAM_PENDULUM_TWINS for TWIN (r4c copied there from onedof_2026-11-15)
+# TWIN's terms as plain numbers (output frame, SI), for a consumer without bam_rack_twin (the acceptance driver's analytical twin).
+# armature is the WHOLE axis inertia (the campaign twin is a bare hinge: no link body; gravity is the G sin(q - bottom) term);
+# coulomb is LuGre's Coulomb level (static 0.0971 above it).
+TWIN_VALUES = {"gravity_nm": 0.117058, "gravity_bottom_rad": 0.15, "armature_kg_m2": 0.0020251, "coulomb_nm": 0.0630061,
+               "damping_nm_s_rad": 0.00781493, "torque_scale": 1.00189, "current_loop_hz": 92.3831}
+# The board of record (read-only conf get 2026-12-02T18:59Z = the record's 2026-11-17 config-record) and the controller every CAN 15
+# ladder play runs (round 8's r8-can14-b2, the runner's per-command fields: no config write). Effective position gains = board x scale.
+BOARD = {"kp": 150.0, "ki": 0.0, "kd": 2.0, "ilimit": 0.0, "max_current_A": 6.0, "rotor_to_output_ratio": 0.1, "max_voltage": 54.0,
+         "default_timeout_s": 0.5}
+CONTROLLER = {"version": "r8-can14-b2", "kp_scale": 2.0, "kd_scale": 1.5,
+              "ff": {"ff_gravity_nm": 0.114, "ff_gravity_bottom_rad": 0.15, "ff_drive_torque_nm": 5.0169, "ff_inertia_kg_m2": 0.004419,
+                     "ff_coulomb_nm": 0.0819, "ff_viscous_nm_per_rad_s": 0.00929, "send_time_setpoint": 1.0, "stop_at_rest": 1.0,
+                     "trajectory_limits": "none"}}
+# The ladder's 1.0x rung (pendulum_ladder round 10 = round 9's geometry): A = origin, B = A + amplitude, minimum-jerk legs, 1 s dwells
+TAPE_1X = {"origin_rad": 1.8497, "amplitude_rad": -3.3997, "leg_s": 0.305, "dwell_s": 1.0, "peak_rad_s": OMEGA_MAX_RAD_S}
 
 
 def _record_station(record_path: Any = None):
@@ -87,5 +105,6 @@ def twin_parameters(version: str = TWIN, *, bus_v: float = BUS_V, record_path: A
     return pendulum_twin.twin_parameters(SERVO, version, bus_v=float(bus_v), record_path=record_path)
 
 
-__all__ = ["ADAPTER", "BUS", "BUS_V", "CAN_ID", "CONTROLLER_UUID", "DEVICE", "JOINT", "NAME", "OMEGA_MAX_RAD_S", "ROBOT_CONFIG", "SERVO",
-           "TIP_LENGTH_M", "TWIN", "board_pid", "servo_values", "twin_parameters"]
+__all__ = ["ADAPTER", "BOARD", "BUS", "BUS_V", "CAN_ID", "CAP_NM", "CONTROLLER", "CONTROLLER_UUID", "DEVICE", "JOINT", "KT_NM_A", "NAME",
+           "OMEGA_MAX_RAD_S", "ROBOT_CONFIG", "SERVO", "TAPE_1X", "TIP_LENGTH_M", "TWIN", "TWINS_DIR", "TWIN_VALUES", "board_pid",
+           "servo_values", "twin_parameters"]

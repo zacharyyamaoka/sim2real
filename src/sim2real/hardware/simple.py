@@ -168,6 +168,10 @@ class AnalyticalConfig:
     initial_rad: float | None = None
     cap_nm: float = 4.0
     pid: Any = None
+    # WHY opt-in (2026-12-02, Rack Lane C): a moteus board in position mode advances its control position at the commanded velocity
+    # between commands; holding the written position for the whole period instead lags a fast tape by velocity x period / 2 (CAN 15's
+    # 20.9 rad/s rung at 5 ms: ~3 deg, the acceptance twin's whole P4 error). Default False keeps every existing result bit for bit.
+    advance_setpoint: bool = False
 
     def for_run(self, *, initial_rad: float, period_s: float) -> AnalyticalConfig:
         return dataclasses.replace(self, initial_rad=float(initial_rad), period_s=float(period_s))
@@ -200,12 +204,14 @@ class AnalyticalBackend(_Plant):
         self._command: tuple[float, float, float, float, float, float] | None = None
         self._brake = False
 
-    def _qdd(self, q: float, qd: float) -> tuple[float, float]:
+    def _qdd(self, q: float, qd: float, elapsed_s: float = 0.0) -> tuple[float, float]:
         d = self.plant
         if self._command is None:
             tau = 0.0  # stopped until the first command
         else:
             position, velocity, effort, cap, kp, kd = self._command
+            if self.config.advance_setpoint and math.isfinite(velocity):
+                position = position + velocity * elapsed_s  # the board's control position at the commanded velocity (the field's WHY)
             if self._brake:  # windings shorted: damping only
                 tau = max(-cap, min(cap, -kd * qd))
             else:
@@ -230,13 +236,14 @@ class AnalyticalBackend(_Plant):
             self._command = None  # stop: no torque
         h = self.period_s / self.config.substeps
         q, qd, tau = self._q, self._qd, 0.0
-        for _ in range(self.config.substeps):  # classic RK4 on (q, q')
-            a1, tau = self._qdd(q, qd)
-            a2, _ = self._qdd(q + 0.5 * h * qd, qd + 0.5 * h * a1)
+        for k in range(self.config.substeps):  # classic RK4 on (q, q')
+            s = k * h  # the stage's time since this command (advance_setpoint)
+            a1, tau = self._qdd(q, qd, s)
+            a2, _ = self._qdd(q + 0.5 * h * qd, qd + 0.5 * h * a1, s + 0.5 * h)
             v2 = qd + 0.5 * h * a1
-            a3, _ = self._qdd(q + 0.5 * h * v2, qd + 0.5 * h * a2)
+            a3, _ = self._qdd(q + 0.5 * h * v2, qd + 0.5 * h * a2, s + 0.5 * h)
             v3 = qd + 0.5 * h * a2
-            a4, _ = self._qdd(q + h * v3, qd + h * a3)
+            a4, _ = self._qdd(q + h * v3, qd + h * a3, s + h)
             v4 = qd + h * a3
             q, qd = q + h * (qd + 2 * v2 + 2 * v3 + v4) / 6.0, qd + h * (a1 + 2 * a2 + 2 * a3 + a4) / 6.0
         self._q, self._qd, self._tau = q, qd, tau
