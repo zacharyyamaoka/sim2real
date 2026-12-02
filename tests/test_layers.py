@@ -112,7 +112,9 @@ def test_the_checker_catches_a_planted_violation(tmp_path, layer, source, caught
 # sim2real.twin composes every layer (cards' types, metrics' gates, the oracle's fit), so it may import any of them, and none may import
 # it, or the stable end would load the whole package. sim2real/__init__.py reaches it only inside a function (a module __getattr__) (`import sim2real` loads no
 # layer, held by tests/test_one_click.py).
-FRONT = ("twin", "real")
+# sim2real.probe (2026-12-02, probe_surfaces) is a front-door FOLDER by the same rule: it is the one place that puts robot_skills' plan,
+# sim/'s kinematic probe world and fit/'s surface fits together (plan -> execute -> fit), so it may import any layer and none may import it.
+FRONT = ("twin", "real", "probe")
 
 
 def front_door_imports(root: Path) -> list[str]:
@@ -144,6 +146,7 @@ def front_door_imports(root: Path) -> list[str]:
 
 def test_no_layer_imports_the_front_door():
     assert (PACKAGE / "twin.py").is_file()
+    assert (PACKAGE / "probe" / "__init__.py").is_file()
     assert front_door_imports(PACKAGE) == []
 
 
@@ -153,6 +156,8 @@ def test_no_layer_imports_the_front_door():
         ("cards", "from sim2real import twin\n", True),
         ("metrics", "def f():\n    from sim2real.twin import load\n", True),
         ("models", "from ..twin import Twin\n", True),
+        ("fit", "from sim2real.probe.result import ProbeSurfacesResult\n", True),
+        ("sim", "def f():\n    from ..probe import run\n", True),
         ("cards", "from sim2real.metrics.gate import gate\n", False),
     ],
 )
@@ -166,3 +171,61 @@ def test_the_front_door_checker_catches_a_planted_import(tmp_path, layer, source
     (root / layer / "planted.py").write_text(source)
     found = front_door_imports(root)
     assert bool(found) == caught, found
+
+
+# --- fit/ reads records, never robot_skills (2026-12-02, probe_surfaces) ------------------------------------------------------------------
+# WHY: the fit stage (surface planes, the scene model, the parts) takes a ProbeContacts duck-typed through its for_fit() records
+# (sim2real.fit.contact_records), so the plan and the fit can change without each other and fit/ stays importable with robot_msgs alone.
+# sim/ may reach robot_skills only INSIDE a function (the kinematic probe world returns its ProbeContacts), as sim2real.twin does.
+
+
+def robot_skills_imports(root: Path, layer: str, *, lazy_ok: bool) -> list[str]:
+    """Every import of robot_skills under a layer folder, as 'file:line'. With lazy_ok, only the ones that run when the module is
+    imported: an import inside a function, or under `if TYPE_CHECKING:` (never executed), is let through."""
+
+    def imports(node: ast.AST, runs_at_import: bool):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.Import, ast.ImportFrom)):
+                yield child, runs_at_import
+            deferred = isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) or (
+                isinstance(child, ast.If) and "TYPE_CHECKING" in ast.unparse(child.test))
+            yield from imports(child, runs_at_import and not deferred)
+
+    out = []
+    for path in sorted((root / layer).rglob("*.py")):
+        if "tests" in path.relative_to(root).parts:
+            continue
+        for node, runs_at_import in imports(ast.parse(path.read_text(), filename=str(path)), True):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif not node.level and node.module:
+                names = [node.module]
+            if any(name.split(".")[0] == "robot_skills" for name in names) and (runs_at_import or not lazy_ok):
+                out.append(f"{path.relative_to(root)}:{node.lineno}")
+    return out
+
+
+def test_fit_never_imports_robot_skills_and_sim_only_inside_a_function():
+    assert robot_skills_imports(PACKAGE, "fit", lazy_ok=False) == []
+    assert robot_skills_imports(PACKAGE, "sim", lazy_ok=True) == []
+
+
+@pytest.mark.parametrize(
+    ("layer", "lazy_ok", "source", "caught"),
+    [
+        ("fit", False, "from robot_skills.skills.calibrate.probe_surfaces import ProbeContacts\n", True),
+        ("fit", False, "def f():\n    import robot_skills\n", True),  # fit: not even inside a function
+        ("sim", True, "import robot_skills.skills\n", True),
+        ("sim", True, "try:\n    import robot_skills\nexcept ImportError:\n    robot_skills = None\n", True),  # still runs at import
+        ("sim", True, "def f():\n    from robot_skills.skills.calibrate.probe_surfaces import ProbeContacts\n", False),
+        ("sim", True, "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from robot_skills.skills import calibrate\n", False),
+        ("fit", False, "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import robot_skills\n", True),  # fit: not even for typing
+        ("fit", False, "from robot_msgs.shape import Plane\n", False),
+    ],
+)
+def test_the_robot_skills_checker_catches_a_planted_import(tmp_path, layer, lazy_ok, source, caught):
+    root = tmp_path / "sim2real"
+    (root / layer).mkdir(parents=True)
+    (root / layer / "planted.py").write_text(source)
+    assert bool(robot_skills_imports(root, layer, lazy_ok=lazy_ok)) == caught
