@@ -141,7 +141,7 @@ def _can11() -> Station:
     return Station(
         deployment="pendulum_can11", slot="shoulder_pendulum", can_id=module.CAN_ID, adapter=module.ADAPTER, joint=module.JOINT,
         board_uuid="e68d08fb", firmware="1.1.2", unit="moteus:e68d08fb",
-        gravity_nm=4.24, bottom_rad=0.26, inertia_kg_m2=0.14, coulomb_nm=0.8, damping_nm_s_rad=0.05,
+        gravity_nm=4.12238, bottom_rad=0.26, inertia_kg_m2=0.14, coulomb_nm=0.8, damping_nm_s_rad=0.05,
         kp=800.0, kd=12.0, cap_nm=12.6,
         config={"servo.pid_position.kp": 800.0, "servo.pid_position.ki": 16000.0, "servo.pid_position.kd": 12.0,
                 "servo.max_current_A": 20.0, "motor_position.rotor_to_output_ratio": 0.1, "servo.max_voltage": 46.0},
@@ -151,10 +151,14 @@ def _can11() -> Station:
         sources={
             "board_uuid": "Deployment DB installs.jsonl (moteus:e68d08fb) and the read-only uuid read of 2026-12-02",
             "firmware": "1.1.2: every rack board's firmware of record since the 2026-10-18 flash (moteus_servo diagnostics: latest)",
-            # WHY the CAD, not a measurement (2026-12-02, the dispatcher: P1's 4.66 had no source): P1 asks "within 5 % of the
-            # description", so the reference is the description's own mass, independent of every sweep (4.66 the 10-23 sweep, 4.42 the 11-15)
-            "gravity_nm": "4.24 N.m: CAD v1 one_dof_arm (revolute_2) 1.99 kg x 9.81 m/s^2 x COM 0.217 m (the rack record's can11 link); "
-                          "measured 4.66 (2026-10-23 sweep) and 4.42 (2026-11-15, measured_2026_11_15)",
+            # WHY the unit's calibrated value of record, not the CAD (2026-12-02, the dispatcher): P1 catches a CHANGED link (its +10 % mass
+            # fault), not CAD error. Reconciled 2026-12-02: 4.42 (11-15 record) came from +-0.15 rad slow triangles that refit to 6.9 and
+            # 5.0 N.m (ill-conditioned, ~0.3 N.m cogging); k800a 4.122 is a joint dynamic fit on the unit's kp-800 plays; the rack's
+            # staircase holds read 3.99 (+-1 rad) and 4.14-4.28 (five +-0.5 rad), friction cancelled (paired up / down holds differ
+            # only 0.03-0.28 N.m against ~0.93 N.m Coulomb: the integrator settles a hold onto gravity). CAD v1 4.24 is 3 % above.
+            "gravity_nm": "4.122 N.m: the twin of record can11-k800a's gravity term (sim2real_agent experiments/can11_1130/twins/can11/"
+                          "can11-k800a.json, sha256 11812f20, frozen 2026-12-02T20:14:42Z at 4f96e41), fitted on this unit's own kp-800 "
+                          "plays; CAD v1 one_dof_arm 1.99 kg x 9.81 x 0.217 m = 4.24 N.m",
             "bottom_rad": "the rack record's can11 measured_2026_11_15.gravity_bottom_rad",
             "inertia_kg_m2": "~0.14 kg.m^2: sysid examples/pendulum_can11 (the axis inertia of record)",
             "coulomb_nm": "the rack record's can11 measured_2026_11_15.coulomb_nm",
@@ -340,6 +344,20 @@ def judge_held_gravity(st: Station, runs: Iterable[Mapping[str, Any]] | None, *,
                            description_source=st.sources.get("gravity_nm"))
     if fit is not None:
         out["evidence"]["drive_gain_error_pct"] = round(100.0 * (fit["gravity_nm"] - st.gravity_nm) / st.gravity_nm, 3)
+    return out
+
+
+def judge_sweep_homes(st: Station, runs: Iterable[Mapping[str, Any]] | None, *, source: str = "") -> dict:
+    """S4 from sweep homes (the runner's `gravity` runs): each run's sweep_zero bottom is one home; a refused sweep is no home."""
+    cap = SWEEP_HOME.get(st.can_id, SWEEP_HOME[11])["cap_nm"]
+    reports = [sweep_home(r, cap) for r in (runs or ()) if r.get("kind", "gravity") == "gravity"]
+    zeros = [float(r["bottom_rad"]) for r in reports if "bottom_rad" in r and "refused" not in r]
+    out = judge_homing(st, zeros)
+    out["evidence"].update(how="each home: robot_msgs.control.zero_crossing.sweep_zero over one slow position-hold sweep up and down "
+                               "(homing_agent's Pareto winner HomePendulumBottom's zero), board frame", source=source,
+                           refused=[r.get("refused") for r in reports if "refused" in r],
+                           gravity_nm=[round(float(r["gravity_nm"]), 4) for r in reports if "gravity_nm" in r],
+                           friction_nm=[round(float(r["friction_nm"]), 4) for r in reports if "friction_nm" in r])
     return out
 
 
@@ -605,6 +623,49 @@ def judge_stamped_state(state: Mapping[str, Any] | None, *, max_age_s: float = 6
 STAIRCASE_P1 = {"amplitude_rad": 1.0, "steps": 4, "speed_rad_s": 0.2, "hold_s": 1.5}
 STAIRCASE_HOME = {"amplitude_rad": 0.5, "steps": 2, "speed_rad_s": 0.2, "hold_s": 1.5}
 HOMES = 5
+
+
+# WHY the sweep for S4 (2026-12-02, the dispatcher: CAN 11's staircase homes spread 15.4 mrad against its 3.6 allocation; "use homing_agent's
+# measured best pendulum method"): homing_agent's Pareto winner is robot_skills' HomePendulumBottom, whose zero is a slow position-hold sweep
+# through the bottom and back, read by robot_msgs.control.zero_crossing.sweep_zero (the MEAN of the up and down torque crosses zero at the
+# bottom: Coulomb friction, odd in velocity, cancels; a line through the crossing, not the sine, so presliding cannot bend it). On the rack
+# it is the runner's `gravity` kind (a triangle q0 -> +A -> -A -> q0 at a constant slow speed), read by the same function. Its release
+# cross-check needs the runner's swing kind and is not flown here (S4 measures repeatability, the cross-check guards a silent wrong zero).
+# CAN 11: HomePendulumBottom's own settings (+-20 deg at 2 deg/s, 3 N.m cap). CAN 15: its friction band is asin(0.07 / 0.117) ~ 37 deg,
+# so +-50 deg at 5 deg/s under its 0.5 N.m staircase cap (homing_agent has no CAN 15 setting).
+SWEEP_HOME = {11: {"amplitude_rad": math.radians(20.0), "speed_rad_s": math.radians(2.0), "cap_nm": 3.0},
+              15: {"amplitude_rad": math.radians(50.0), "speed_rad_s": math.radians(5.0), "cap_nm": 0.5}}
+SWEEP_TRIM_RAD, SWEEP_BIN_RAD, SWEEP_WINDOW_RAD = math.radians(3.0), math.radians(0.5), math.radians(8.0)  # HomePendulumBottom's
+
+
+def triangle_targets(q0: float, amplitude: float, speed: float) -> Callable[[float], tuple[float, float]]:
+    """The runner's `gravity` schedule (bam_rack_twin experiments.schedule_for, copied): 0 -> +A -> -A -> 0 at constant speed."""
+    leg = amplitude / speed
+
+    def at(t: float) -> tuple[float, float]:
+        if t < leg:
+            return q0 + speed * t, speed
+        if t < 3 * leg:
+            return q0 + amplitude - speed * (t - leg), -speed
+        if t < 4 * leg:
+            return q0 - amplitude + speed * (t - 3 * leg), speed
+        return q0, 0.0
+
+    at.duration_s = 4 * leg  # type: ignore[attr-defined]
+    return at
+
+
+def sweep_home(run: Mapping[str, Any], cap_nm: float) -> dict:
+    """One sweep home from a `gravity` run: the up rows (the target rising) and the down rows, through robot_msgs' sweep_zero."""
+    from robot_msgs.control.zero_crossing import sweep_zero  # noqa: PLC0415
+
+    target, q, tau = (np.asarray(run[k], float) for k in ("q_target", "q", "tau"))
+    rate = np.r_[np.diff(target), 0.0]
+    ok = np.isfinite(q) & np.isfinite(tau)
+    up = [(float(a), float(b)) for a, b, r, k in zip(q, tau, rate, ok) if k and r > 1e-9]
+    down = [(float(a), float(b)) for a, b, r, k in zip(q, tau, rate, ok) if k and r < -1e-9]
+    return dict(sweep_zero(up, down, trim_rad=SWEEP_TRIM_RAD, bin_rad=SWEEP_BIN_RAD, saturated_nm=0.97 * cap_nm,
+                           window_rad=SWEEP_WINDOW_RAD))
 
 
 def staircase_targets(q0: float, amplitude: float, steps: int, speed: float, hold_s: float) -> Callable[[float], tuple[float, float]]:
@@ -1102,6 +1163,32 @@ class TwinStation:
         self.runs.append(out)
         return out
 
+    def triangle(self, name: str, amplitude_rad: float, speed_rad_s: float, cap_nm: float | None = None) -> dict:
+        """The runner's `gravity` step on the twin (board frame, board gains, no feed-forward), as staircase() does for its kind."""
+        saved, self.zero = self.zero, 0.0
+        try:
+            q0 = self.raw()
+            target = triangle_targets(q0, amplitude_rad, speed_rad_s)
+            n = int(round((target.duration_s + 0.3) / self.period_s))  # type: ignore[attr-defined]
+            rows = {k: np.empty(n) for k in ("t", "q_target", "q", "tau", "voltage", "fault", "mode", "q_camera", "temp_c")}
+            for i in range(n):
+                local = i * self.period_s
+                q_c, qd_c = target(local)
+                self._write(q_c, qd_c, 0.0)
+                q_phys, qd_phys, tau_phys, _ = self._phys()
+                rows["t"][i], rows["q_target"][i] = local, target(local + self.period_s)[0]
+                rows["q"][i], rows["q_camera"][i] = self.raw(), q_phys
+                rows["tau"][i] = self.sign * tau_phys + float(self.rng.normal(0.0, self.st.torque_noise_nm))
+                rows["voltage"][i], rows["fault"][i], rows["mode"][i] = self.st.bus_supply_v, 0.0, 10.0
+                self._heat(abs(tau_phys) / self.st.kt_nm_a, self.period_s)
+                rows["temp_c"][i] = self.thermistor_c
+        finally:
+            self.zero = saved
+        out = {"name": name, "kind": "gravity", "reason": "complete", "time_factor": None, **rows,
+               "args": {"amplitude_rad": amplitude_rad, "speed_rad_s": speed_rad_s, "cap_nm": cap_nm, "q0_rad": q0}}
+        self.runs.append(out)
+        return out
+
     def frame_error_deg(self) -> float | None:
         """How far the joint frame is from the camera (the physical angle): READY's measured half."""
         joint = self.joint()
@@ -1188,11 +1275,12 @@ class TwinSource:
         if not plant.encoder_ok:
             return judge_homing(st, None)
         runs = []
+        sweep = SWEEP_HOME.get(st.can_id, SWEEP_HOME[11])
         for i in range(HOMES):
             if "S4" in plant.faults:  # a loose magnet creeping: the encoder zero slips twice the allocation per home
                 plant.encoder_offset += 2.0 * st.stop_allocation_mrad / 1000.0
-            runs.append(plant.staircase(f"S4 home {i + 1}", **STAIRCASE_HOME))
-        return judge_staircase_homes(st, runs, source=f"twin ({self.backend})")
+            runs.append(plant.triangle(f"S4 sweep home {i + 1}", sweep["amplitude_rad"], sweep["speed_rad_s"], sweep["cap_nm"]))
+        return judge_sweep_homes(st, runs, source=f"twin ({self.backend})")
 
     def hanging_zero(self, st: Station) -> dict:
         plant = self.plant(st)
@@ -1524,6 +1612,11 @@ class RackSource:
         runs = self.session("S4", st)
         if runs is None:
             return None
+        sweeps = [r for r in runs if r.get("kind") == "gravity"]
+        if sweeps:  # the sweep homes (homing_agent's winner), when the session flew them
+            out = judge_sweep_homes(st, sweeps, source=str(self.sessions.get("S4")))
+            out["evidence"]["session_started_utc"] = min((r["started_utc"] for r in runs if r.get("started_utc")), default=None)
+            return out
         homes = [r for r in runs if r.get("kind") == "staircase"
                  and math.isclose(float(r["args"].get("amplitude_rad") or 0.0), STAIRCASE_HOME["amplitude_rad"])]
         out = judge_staircase_homes(st, homes, source=str(self.sessions.get("S4")))
@@ -2338,7 +2431,7 @@ if __name__ == "__main__":
     raise SystemExit(_main())
 
 
-__all__ = ["REASSEMBLED_UTC", "judge_thermal_run", "judge_crash_recovery", "camera_fit", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
+__all__ = ["SWEEP_HOME", "judge_sweep_homes", "sweep_home", "triangle_targets", "REASSEMBLED_UTC", "judge_thermal_run", "judge_crash_recovery", "camera_fit", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
            "judge_staircase_homes", "staircase_holds", "staircase_targets", "write_session", "PendulumAcceptance", "RackSource", "SLOTS", "Station", "TwinSource", "TwinStation", "answer",
            "driver", "judge_bus", "judge_config", "judge_faults", "judge_gravity", "judge_hanging_zero", "judge_homing", "judge_identity",
            "judge_ready", "judge_servo_gates", "judge_sign", "judge_stamped_state", "judge_thermal", "judge_tracking", "measurement",

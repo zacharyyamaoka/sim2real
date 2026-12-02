@@ -528,6 +528,34 @@ def test_p7_on_the_rack_reads_a_power_cut_receipt(tmp_path):
     assert p7(verdict="SAME_BOOT")["status"] == "fail" and p7(shift=0.1)["status"] == "fail" and p7(ready_s=200.0)["status"] == "fail"
 
 
+@pytest.mark.skipif(not Path(PA.FIDELITY_RECORDS["pendulum_can11"]["twin_file"]).is_file(), reason="the twin of record is on this machine only")
+def test_p1_reference_is_the_units_twin_of_record():
+    """P1 compares against the unit's calibrated value of record (the dispatcher, 2026-12-02), never CAD: the twin of record's gravity."""
+    twin = json.loads(Path(PA.FIDELITY_RECORDS["pendulum_can11"]["twin_file"]).read_text())
+    assert PA.station("pendulum_can11").gravity_nm == pytest.approx(float(twin["overrides"]["gravity_nm"]))
+
+
+@pytest.mark.parametrize("deployment", ["pendulum_can11", "pendulum_can15"])
+def test_s4_sweep_homes_on_the_rack_proved_on_the_twin(tmp_path, deployment):
+    """S4 with homing_agent's winner (HomePendulumBottom's sweep, robot_msgs sweep_zero) from the runner's gravity runs; a creeping zero
+    is red. The rack reader prefers a session's sweep homes over its staircase homes."""
+    st = PA.station(deployment)
+    sweep = PA.SWEEP_HOME[st.can_id]
+
+    def session(name, faults=()):
+        twin = PA.TwinStation(st, faults)
+        runs = []
+        for _ in range(PA.HOMES):
+            if "S4" in faults:
+                twin.encoder_offset += 2 * st.stop_allocation_mrad / 1000
+            runs.append(twin.triangle("sweep", sweep["amplitude_rad"], sweep["speed_rad_s"], sweep["cap_nm"]))
+        return PA.driver(deployment, "rack", sessions={"S4": PA.write_session(tmp_path / name, st.can_id, runs)}).run_gate("S4")
+
+    good = session("good")
+    assert good["status"] == "pass" and "sweep_zero" in good["evidence"]["how"], good
+    assert session("creep", ("S4",))["status"] == "fail"
+
+
 def test_the_held_gravity_fit_needs_both_sides():
     holds = [{"q_rad": q, "tau_nm": 2.0 * math.sin(q - 0.2), "side": 1.0} for q in (0.0, 0.3, 0.6, 0.9)]
     assert PA.fit_held_gravity(holds) is None and PA.fit_held_gravity([]) is None
