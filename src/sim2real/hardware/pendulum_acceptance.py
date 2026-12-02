@@ -1063,12 +1063,13 @@ class RackSource:
                        "diagnose": diag.get("evidence"), "check": "moteus_servo.diagnostics diagnose (robot_diagnostics io plugin)"})
 
     def session(self, gate: str, st: Station) -> list[dict] | None:
-        """A rack_launch --out dir's runs for this station: each runs/s*_can<id>_samples.npz with its .json (the runner's own log)."""
+        """A rack_launch --out dir's runs for this station: each runs/s*_can<id>_<kind>.npz with its .json (the runner's own log).
+        WHY any kind (2026-12-02, Lane C): CAN 15's ladder plays the runner's ``waypoints`` kind, CAN 11's sweep ``samples``."""
         folder = self.sessions.get(gate) or self.sessions.get(f"{st.slot}.{gate}")
         if folder is None:
             return None
         runs = []
-        for npz in sorted((folder / "runs").glob(f"*_can{st.can_id}_samples.npz")):
+        for npz in sorted((folder / "runs").glob(f"s*_can{st.can_id}_*.npz")):
             data = np.load(npz)
             meta = {}
             if npz.with_suffix(".json").is_file():
