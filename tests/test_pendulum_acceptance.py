@@ -399,6 +399,24 @@ def test_p9_on_the_rack_reads_a_crash_receipt_and_the_next_session(tmp_path):
     assert p9(recover_session=tmp_path / "never")["status"] == "fail"
 
 
+def test_s7_on_the_rack_reads_a_thermal_run_and_refuses_one_older_than_the_reassembly(tmp_path):
+    st = PA.station("pendulum_can15")
+
+    def s7(peak, residual, mtime):
+        run = tmp_path / f"can15_thermal_{peak}_{mtime}.json"
+        run.write_text(json.dumps({"kind": "thermal", "can_id": 15, "reason": "complete", "args": {"currents": "2.0"},
+                                   "estimates": [{"winding_c": 22.0, "board_c": 22.0}, {"winding_c": peak, "board_c": 30.0}]}))
+        run.with_name(run.stem + "_model.json").write_text(json.dumps({"kept_order": 2, "fits": {"2": {"residual_rms_c": residual}}}))
+        os.utime(run, (mtime, mtime))
+        return PA.driver("pendulum_can15", "rack", sessions={"S7": run}).run_gate("S7")
+
+    fresh = PA._utc(PA.REASSEMBLED_UTC[15]) + 86400.0
+    assert s7(70.0, 1.7, fresh)["status"] == "pass"
+    assert s7(st.winding_cap_c + 5.0, 1.7, fresh)["status"] == "fail"  # over the cap (S7's fault lowers the cap under the peak)
+    assert s7(70.0, 7.0, fresh)["status"] == "fail"  # the thermometer disagrees with its model
+    assert s7(70.0, 1.7, fresh - 2 * 86400.0)["status"] == "fail"  # measured before the rack was rebuilt: stale
+
+
 def test_the_held_gravity_fit_needs_both_sides():
     holds = [{"q_rad": q, "tau_nm": 2.0 * math.sin(q - 0.2), "side": 1.0} for q in (0.0, 0.3, 0.6, 0.9)]
     assert PA.fit_held_gravity(holds) is None and PA.fit_held_gravity([]) is None

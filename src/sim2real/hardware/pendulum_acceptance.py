@@ -452,6 +452,30 @@ def judge_crash_recovery(receipt: Mapping[str, Any] | None, crash_complete: bool
                    "not_measured": "guard trip: not injected on the rack (a deliberate guard trip is a reviewed plan of its own)"})
 
 
+# WHY a reassembly stamp per station: S7 (and every isolated gate) is invalidated by a reassembly (gates.py rerun_after); the rack was
+# rebuilt and power-cycled 2026-11-15 (bam_rack_twin bringup/frame_receipts: "every older frame and proven window of this board is void")
+REASSEMBLED_UTC = {11: "2026-11-15T16:04:47Z", 15: "2026-11-15T16:05:04Z"}
+
+
+def judge_thermal_run(st: Station, run: Mapping[str, Any] | None, model: Mapping[str, Any] | None, *, measured_utc: float | None) -> dict:
+    """S7 on the rack from bam_rack_twin's `thermal` run (d-axis heating at standstill, the winding temperature from its copper resistance;
+    no board on the rack has a motor thermistor): the winding's peak under the cap, the winding thermometer within 5 degC of the lumped
+    thermal model fitted to it (its residual), and the run newer than the station's last reassembly."""
+    run, model = dict(run or {}), dict(model or {})
+    estimates = run.get("estimates") or []
+    peak = max((float(e["winding_c"]) for e in estimates if e.get("winding_c") is not None), default=None)
+    kept = (model.get("fits") or {}).get(str(model.get("kept_order"))) or {}
+    rebuilt = _utc(REASSEMBLED_UTC.get(st.can_id))
+    return answer([measurement("thermal run complete", run.get("reason") == "complete" and run.get("can_id") == st.can_id),
+                   measurement("peak winding temperature (from R)", peak, "degC", high=st.winding_cap_c),
+                   measurement("|winding thermometer - lumped model| (fit residual)", kept.get("residual_rms_c"), "degC", high=5.0),
+                   measurement("measured after the last reassembly", None if measured_utc is None or rebuilt is None else measured_utc > rebuilt)],
+                  {"peak_board_c": max((float(e["board_c"]) for e in estimates if e.get("board_c") is not None), default=None),
+                   "currents_a": (run.get("args") or {}).get("currents"), "model_order": model.get("kept_order"),
+                   "measured_utc": _iso(measured_utc), "reassembled_utc": REASSEMBLED_UTC.get(st.can_id), "cap_c": st.winding_cap_c,
+                   "cap_source": st.sources.get("winding_ohm/winding_cap_c") or "agent default: class B 130 C less 10 C"})
+
+
 def judge_faults(runs: Iterable[Mapping[str, Any]]) -> dict:
     """S5 / S9 / P10: robot_diagnostics stock.health.fault_codes over the runs' fault channels (hard faults 32-50, watchdog)."""
     from robot_diagnostics.data import Trajectory  # noqa: PLC0415  WHY lazy: the checks layer sits above sim2real
@@ -1549,6 +1573,22 @@ class RackSource:
         out.update(receipt=str(path), before_session=receipt.get("before_session"), after_session=receipt.get("after_session"))
         return out
 
+    def thermal(self, st: Station) -> dict | None:
+        """S7 from a bam_rack_twin thermal run (``--session S7=<canN_thermal.json>``, its _model.json beside it); None without one."""
+        path = self.sessions.get("S7") or self.sessions.get(f"{st.slot}.S7")
+        if path is None:
+            return None
+        path = Path(path)
+        try:
+            run = json.loads(path.read_text())
+            model_path = path.with_name(path.stem + "_model.json")
+            model = json.loads(model_path.read_text()) if model_path.is_file() else None
+        except (OSError, ValueError):
+            return judge_thermal_run(st, None, None, measured_utc=None)
+        out = judge_thermal_run(st, run, model, measured_utc=path.stat().st_mtime)
+        out["evidence"]["run"] = str(path)
+        return out
+
     def crash(self, st: Station) -> dict | None:
         """P9 from p9_crash.py's receipt (``--session P9=<receipt.json>``) and the two sessions it names; None without one."""
         path = self.sessions.get("P9") or self.sessions.get(f"{st.slot}.P9")
@@ -1949,7 +1989,7 @@ class PendulumAcceptance:
         return self._motion("P6", st, lambda: self.source.station_fidelity(st), lambda: self.source.fidelity(st))
 
     def _gate_S7(self, st):
-        return self._motion("S7", st, lambda: self.source.thermal(st))
+        return self._motion("S7", st, lambda: self.source.thermal(st), lambda: self.source.thermal(st))
 
     def _gate_S8(self, st):
         def rack():
@@ -2088,7 +2128,7 @@ if __name__ == "__main__":
     raise SystemExit(_main())
 
 
-__all__ = ["judge_crash_recovery", "camera_fit", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
+__all__ = ["REASSEMBLED_UTC", "judge_thermal_run", "judge_crash_recovery", "camera_fit", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
            "judge_staircase_homes", "staircase_holds", "staircase_targets", "write_session", "PendulumAcceptance", "RackSource", "SLOTS", "Station", "TwinSource", "TwinStation", "answer",
            "driver", "judge_bus", "judge_config", "judge_faults", "judge_gravity", "judge_hanging_zero", "judge_homing", "judge_identity",
            "judge_ready", "judge_servo_gates", "judge_sign", "judge_stamped_state", "judge_thermal", "judge_tracking", "measurement",
