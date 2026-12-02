@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# probe-surfaces: `python -m sim2real.probe` from any shell: no venv to activate, no directory to be in.
+#
+#   tools/probe-surfaces demo --out <folder> [--taps 9]     the conveyor cell in the kinematic sim, saved to <folder>
+#   tools/probe-surfaces view <folder> --port 0             the viser viewer; prints READY http://127.0.0.1:<port>/
+#   tools/probe-surfaces python <args ...>                  the same environment's python (tests, one-off scripts)
+#
+# WHY a launcher and not `uv run --project`: sim2real's own environment has no viser (the viewer is this one
+# command's need, and the house viewer pins viser==1.1.1 exactly: client and server must match), and its
+# pyproject.toml and uv.lock are not this command's to edit. So the third-party packages come from uv's cache as
+# an overlay (`uv run --isolated --no-project --with ...`: nothing is written into any checkout or venv), and the
+# house packages are read as source from the checkouts NEXT TO this repo:
+#
+#   robot_skills  robot_msgs  robot_reach  viser-3d-viewer
+#
+# "Next to" means, first match wins: $SIM2REAL_<NAME> when set; the folder beside this repo that carries this
+# repo's own suffix (a worktree /x/sim2real_probe_wt looks for /x/robot_skills_probe_wt); the folder beside this
+# repo; the folder beside the main checkout this worktree was cut from. A missing one stops the launch, by name.
+#
+# Environment:
+#   SIM2REAL_ROBOT_SKILLS  SIM2REAL_ROBOT_MSGS  SIM2REAL_ROBOT_REACH  SIM2REAL_VISER_3D_VIEWER
+#                          a checkout to use instead of the one found (the repo folder, not its src/)
+#   PROBE_SURFACES_PYTHON  an interpreter that already has the third-party packages: used as is, uv is not called
+#   PROBE_SURFACES_WITH    more packages for the overlay, space separated
+#                          (PROBE_SURFACES_WITH=pytest tools/probe-surfaces python -m pytest tests/test_probe_viewer.py)
+set -euo pipefail
+
+say() { printf 'probe-surfaces: %s\n' "$*" >&2; }
+
+# The overlay. viser is pinned EXACTLY (viser drops the connection when client and server differ); yourdfpy is the
+# URDF loader under viser_3d_viewer.UrdfRobot; dataclass-values is robot_msgs' one dependency beside numpy.
+PYTHON_VERSION="3.12"
+PACKAGES=("viser==1.1.1" "yourdfpy>=0.0.56" "trimesh>=4" "numpy>=1.26" "dataclass-values>=0.1.0")
+
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
+repo="$(dirname "$here")"
+parent="$(dirname "$repo")"
+name="$(basename "$repo")"
+case "$name" in sim2real*) suffix="${name#sim2real}" ;; *) suffix="" ;; esac
+
+if [ ! -e "$repo/src/sim2real/probe/__main__.py" ]; then
+    say "no sim2real.probe in $repo/src (is this launcher inside a sim2real checkout's tools/ folder?)"
+    exit 2
+fi
+
+# The main checkout's parent, for a worktree that does not sit beside its siblings. Empty when git cannot say.
+main_parent=""
+if common="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+    main_parent="$(dirname "$(dirname "$common")")"
+fi
+
+missing=()
+found=""
+
+# sibling <ENV NAME> <folder name> <path inside it that proves it>: sets $found to the checkout, or to "" after
+# recording what was looked for. WHY a global and not `$(sibling ...)`: a subshell would lose the record.
+sibling() {
+    local variable="$1" folder="$2" proof="$3" candidate
+    local -a candidates
+    if [ -n "${!variable:-}" ]; then
+        candidates=("${!variable}")
+    else
+        candidates=("$parent/$folder$suffix" "$parent/$folder")
+        if [ -n "$main_parent" ]; then candidates+=("$main_parent/$folder"); fi
+    fi
+    for candidate in "${candidates[@]}"; do
+        if [ -e "$candidate/$proof" ]; then
+            found="$(cd "$candidate" && pwd -P)"
+            return 0
+        fi
+    done
+    found=""
+    missing+=("$folder: no $proof under ${candidates[*]} (set $variable to its checkout)")
+}
+
+sibling SIM2REAL_ROBOT_SKILLS robot_skills src/robot_skills/skills/calibrate/probe_surfaces/__init__.py
+robot_skills="$found"
+sibling SIM2REAL_ROBOT_MSGS robot_msgs src/robot_msgs/__init__.py
+robot_msgs="$found"
+sibling SIM2REAL_ROBOT_REACH robot_reach src/robot_reach/__init__.py
+robot_reach="$found"
+sibling SIM2REAL_VISER_3D_VIEWER viser-3d-viewer src/viser_3d_viewer/__init__.py
+viser_3d_viewer="$found"
+
+if [ "${#missing[@]}" -gt 0 ]; then
+    say "cannot start: ${#missing[@]} checkout(s) this command reads as source were not found"
+    for line in "${missing[@]}"; do say "  $line"; done
+    exit 2
+fi
+
+# The worktrees first, so `import sim2real` and `import robot_skills` are THIS checkout's and its sibling's.
+export PYTHONPATH="$repo/src:$robot_skills/src:$robot_msgs/src:$robot_reach/src:$viser_3d_viewer/src${PYTHONPATH:+:$PYTHONPATH}"
+
+if [ "${1:-}" = "python" ]; then
+    shift
+    arguments=("$@")
+else
+    arguments=(-m sim2real.probe "$@")
+fi
+
+if [ -n "${PROBE_SURFACES_PYTHON:-}" ]; then
+    if [ ! -x "$PROBE_SURFACES_PYTHON" ]; then
+        say "PROBE_SURFACES_PYTHON is not an executable: $PROBE_SURFACES_PYTHON"
+        exit 2
+    fi
+    exec "$PROBE_SURFACES_PYTHON" "${arguments[@]}"
+fi
+
+if ! command -v uv >/dev/null 2>&1; then
+    say "uv is not on PATH ($PATH). Install uv (https://docs.astral.sh/uv/), or set PROBE_SURFACES_PYTHON to an"
+    say "interpreter that has: ${PACKAGES[*]}"
+    exit 2
+fi
+
+# WHY --isolated and VIRTUAL_ENV unset: `uv run --no-project` otherwise adopts an active venv, or a .venv found in
+# the directory it was called from, as its base; this command must behave the same from every shell and folder.
+unset VIRTUAL_ENV
+overlay=(uv run --isolated --no-project --python "$PYTHON_VERSION")
+# shellcheck disable=SC2206  # PROBE_SURFACES_WITH is a space separated list by contract
+for package in "${PACKAGES[@]}" ${PROBE_SURFACES_WITH:-}; do
+    overlay+=(--with "$package")
+done
+
+# WHY offline first: once uv's cache holds the packages a start needs no network at all (and skips the index
+# round trips); only a machine's first run goes online, and says so.
+if ! "${overlay[@]}" --offline -- python -c "" >/dev/null 2>&1; then
+    say "first run here: fetching ${PACKAGES[*]} ${PROBE_SURFACES_WITH:-} into uv's cache"
+    if ! "${overlay[@]}" -- python -c "" >&2; then
+        say "uv could not build the environment (see its message above). Needs: python $PYTHON_VERSION, ${PACKAGES[*]} ${PROBE_SURFACES_WITH:-}"
+        exit 2
+    fi
+fi
+exec "${overlay[@]}" --offline -- python "${arguments[@]}"
