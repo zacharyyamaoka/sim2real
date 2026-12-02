@@ -516,6 +516,141 @@ def fit_held_gravity(holds: Iterable[Mapping[str, float]]) -> dict | None:
             "span_rad": float(np.ptp(q))}
 
 
+# =========================================================================== twin fidelity of record (S6, P6 on the rack)
+# WHY a verdict file and not a replay here (2026-12-02, the dispatcher: "score from the station's T2 verdict file: twin by sha, plays after
+# its freeze, fail closed on a missing or stale verdict"): the replay needs each station's campaign twin (bam_rack_twin / sim2real_agent),
+# which sim2real does not import; the verdict names the twin, its sha256 and every held-out play, so each claim is re-checked here: the
+# twin file on disk hashes to the verdict's sha, the twin is the station's twin of record, every play was recorded after the freeze
+# (whose time is read from its own record: Lane C's twin_frozen.json, or the sim2real_agent commit that froze it), and the verdict is
+# younger than the gate's valid_for. `--session P6=<json>` / `S6=<json>` overrides the path.
+FIDELITY_RECORDS: dict[str, dict[str, Any]] = {
+    "pendulum_can11": {
+        "verdict": "/home/bam/sim2real_agent/experiments/can11_1130/replay_can11-k800a_fresh1202.json",
+        "t2": "/home/bam/sim2real_agent/experiments/can11_1130/t2_can11-k800a_fresh1202.json",
+        "twin_file": "/home/bam/sim2real_agent/experiments/can11_1130/twins/can11/can11-k800a.json",
+        "twin_of_record": "can11-k800a",
+        "frozen_commit": ("/home/bam/sim2real_agent", "4f96e41"),
+        "encoder_blind": None,  # no camera gear-ratio / gap / stiffness finding of record for CAN 11's JMC60 10:1
+        "known_mass": True,  # the CAD v1 link mass (Station.gravity_nm's source): T6's known-mass torque
+        "under_floor_note": ("the replay sends each command at the time it was sent, host loop stalls included (one 60 ms), while the "
+                             "floor pays for them: the cells read better than the rack against itself; Lane E's real-time runner "
+                             "removes the stalls, then fresh plays re-score it (2026-12-02, the dispatcher)"),
+    },
+    "pendulum_can15": {
+        "verdict": "/archive/datasets/bam_rig/rack_2026-12-02/can15/round10/score_heldout_r10a.json",
+        "twin_of_record": "module:TWIN",  # sim2real.hardware.pendulum_can15.TWIN (Lane C's twin of record)
+        # Lane C's camera staircase (round10/twin_frozen.json "gear gap"): -1.3' [-8.9', 6.6'], half width 7.75'; ratio and stiffness
+        # not recorded as verified
+        "encoder_blind": {"gap_ci_half_arcmin": 7.75, "ratio_verified": False, "stiffness_measured": False,
+                          "source": "/archive/datasets/bam_rig/rack_2026-12-02/can15/round10/twin_frozen.json (gear gap)"},
+        "known_mass": False,  # the oval link carrying a second motor was never weighed: no known-mass torque for T6
+    },
+}
+VERDICT_VALID_S = 90 * 86400.0  # robot_skills gates.py STAGE_DEFAULTS["performance"] valid_for_s
+
+
+def _utc(text: Any) -> float | None:
+    from datetime import datetime, timezone  # noqa: PLC0415
+
+    if text is None:
+        return None
+    raw = str(text).strip()
+    for fmt in ("%Y%m%dT%H%M%SZ", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z"):
+        try:
+            stamp = datetime.strptime(raw.replace("+00:00", "+0000") if "%z" in fmt else raw, fmt)
+            return (stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)).timestamp()
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _iso(seconds: float | None) -> str | None:
+    return None if seconds is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+def _sha256(path: str | Path | None) -> str | None:
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest() if path else None
+    except OSError:
+        return None
+
+
+def _session_start(folder: str | Path) -> float | None:
+    try:
+        return float(json.loads((Path(folder) / "session.json").read_text())["start_wall"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def held_out_record(path: str | Path, entry: Mapping[str, Any] | None = None) -> dict:
+    """A station's held-out fidelity verdict, either format, as {twin, sha256, twin_file, frozen_utc, cells {label: ratio}, plays_utc,
+    floor_repeats, pooled}: Lane C's score_heldout (CAN 15: rungs, twin_frozen, runs) or sim2real_agent's replay (CAN 11: cells, plays)."""
+    entry = dict(entry or {})
+    doc = json.loads(Path(path).read_text())
+    out: dict[str, Any] = {"path": str(path), "twin_file": entry.get("twin_file"), "frozen_utc": None, "pooled": None}
+    if "rungs" in doc:
+        frozen = doc.get("twin_frozen") or {}
+        out.update(twin=doc.get("twin"), sha256=frozen.get("sha256"), twin_file=frozen.get("path") or out["twin_file"],
+                   frozen_utc=_utc(frozen.get("frozen_utc")), frozen_source=f"{path} twin_frozen.frozen_utc",
+                   cells={f"{r['fraction']:g}x": r["twin"]["ratio"] for r in doc["rungs"] if (r.get("twin") or {}).get("ratio") is not None},
+                   floor_repeats=min((int((r.get("floor") or {}).get("repeats") or 0) for r in doc["rungs"]), default=0),
+                   # each held-out play stamped by its session's start (a play cannot precede its session: conservative)
+                   plays_utc=[_session_start(r["session"]) if r.get("session") else None
+                              for r in doc.get("runs", []) if r.get("kind") == "held_out"])
+    elif "cells" in doc and "plays" in doc:
+        twin = doc.get("twin") or {}
+        out.update(twin=twin.get("name"), sha256=twin.get("sha256"),
+                   cells={c["input"]: c["ratio"] for c in doc["cells"] if c.get("ratio") is not None},
+                   floor_repeats=None, plays_utc=[_utc(p.get("recorded_utc")) for p in doc["plays"]])
+    else:
+        raise ValueError(f"{path}: neither a score_heldout (rungs) nor a replay (cells, plays) verdict")
+    if entry.get("frozen_commit"):
+        repo, commit = entry["frozen_commit"]
+        try:
+            done = subprocess.run(["git", "-C", str(repo), "show", "-s", "--format=%cI", commit], capture_output=True, text=True, timeout=30)
+            out.update(frozen_utc=_utc(done.stdout.strip()) if done.returncode == 0 else None, frozen_source=f"{repo} commit {commit}")
+        except (OSError, subprocess.TimeoutExpired):
+            out.update(frozen_utc=None, frozen_source=f"{repo} commit {commit} (unreadable)")
+    if entry.get("t2") and Path(entry["t2"]).is_file():
+        out["pooled"] = json.loads(Path(entry["t2"]).read_text()).get("pooled")
+    out["verdict_utc"] = Path(path).stat().st_mtime
+    return out
+
+
+def judge_held_out(record: Mapping[str, Any] | None, twin_of_record: str | None, *, now_s: float | None = None,
+                   under_floor_note: str = "") -> dict:
+    """P6 on the rack: the held-out record's provenance (twin by sha, the twin of record, every play after the freeze, not stale) and its
+    cells (median held-out cell ratio <= 1.5, no cell under 1/sqrt(2): a floor that is not a floor; Lane C's a24dfc1 rule)."""
+    if not record:
+        return answer([measurement("held-out fidelity record", None)], {"reason": "no held-out verdict of record (fail closed)"})
+    now_s = time.time() if now_s is None else now_s
+    ratios = sorted(float(r) for r in record.get("cells", {}).values())
+    plays = [p for p in record.get("plays_utc") or []]
+    frozen = record.get("frozen_utc")
+    on_disk = _sha256(record.get("twin_file"))
+    before = None if frozen is None or not plays or any(p is None for p in plays) else sum(1 for p in plays if p <= frozen)
+    under = [label for label, r in record.get("cells", {}).items() if float(r) < 1 / math.sqrt(2)]
+    age = now_s - float(record.get("verdict_utc") or 0.0)
+    return answer([
+        measurement("twin file hashes to the verdict's sha256", bool(on_disk) and on_disk == record.get("sha256")),
+        measurement("verdict twin is the station's twin of record", bool(twin_of_record) and record.get("twin") == twin_of_record),
+        measurement("held-out plays", len(plays), "1", low=1),
+        measurement("plays recorded at or before the freeze", before, "1", high=0),
+        measurement("verdict age", round(age / 86400.0, 3), "d", high=VERDICT_VALID_S / 86400.0),
+        measurement("joint score: median held-out cell ratio", float(np.median(ratios)) if ratios else None, "x floor", high=1.5),
+        measurement("cells under 1/sqrt(2) (floor check)", len(under) if ratios else None, "", high=0.0),
+        measurement("worst held-out cell ratio", max(ratios) if ratios else None, "x floor", outcome="pass" if ratios else "fail"),
+    ], {"record": record.get("path"), "twin": record.get("twin"), "twin_of_record": twin_of_record, "sha256": record.get("sha256"),
+        "twin_file": record.get("twin_file"), "frozen_utc": _iso(frozen), "frozen_source": record.get("frozen_source"),
+        "first_play_utc": _iso(min(plays)) if plays and None not in plays else None, "cells": record.get("cells"),
+        "cells_under_floor": under,
+        **({"note": f"{len(under)} of {len(ratios)} cells under 1/sqrt(2)" + (f": {under_floor_note}" if under_floor_note else "")}
+           if under else {})})
+
+
 # =========================================================================== the twin: a simulated plant and the board around it
 # Each gate's injected fault (robot_skills gates.py `injected_fault`) as a change to the twin; keyed by the gate's own id.
 FAULTS = {
@@ -1244,26 +1379,67 @@ class RackSource:
                                session_started_utc=min((r["started_utc"] for r in runs if r.get("started_utc")), default=None))
         return answer(out["measurements"], out["evidence"])
 
-    def fidelity(self, st: Station) -> dict | None:
-        """P6 on the rack, read from a held-out fidelity record (``--session P6=<json>``): the station's twin replayed on held-out plays
-        recorded after the twin was frozen, each cell (one speed rung) RMS(twin - real) over its run-clock repeat floor (sim2real_agent
-        ruler v2/v3's cell). Passes when the joint score (the median cell ratio, the ruler's) is <= 1.5 and no cell sits under 1/sqrt(2)
-        (a floor that is not a floor). None when no record was given (the gate stays a motion gate: not_run).
-        WHY a record and not a replay here (2026-12-02, Lane C): the replay needs bam_rack_twin's campaign twin, which sim2real does not
-        import; the record names the twin, its frozen sha256 and every play, so the number is checkable."""
-        path = self.sessions.get("P6") or self.sessions.get(f"{st.slot}.P6")
+    def held_out(self, st: Station, gate: str = "P6") -> tuple[dict | None, dict, str | None]:
+        """(the station's held-out record or None, its FIDELITY_RECORDS entry, a reason when it cannot be read)."""
+        entry = dict(FIDELITY_RECORDS.get(st.deployment) or {})
+        path = self.sessions.get(gate) or self.sessions.get(f"{st.slot}.{gate}") or self.sessions.get("P6") or entry.get("verdict")
         if path is None:
+            return None, entry, None
+        if entry.get("twin_of_record") == "module:TWIN":
+            entry["twin_of_record"] = getattr(_module_of(st.deployment), "TWIN", None)
+        try:
+            return held_out_record(path, entry), entry, None
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return None, entry, f"{path}: {type(error).__name__}: {error}"
+
+    def fidelity(self, st: Station) -> dict | None:
+        """P6 on the rack from the station's held-out verdict of record (FIDELITY_RECORDS; ``--session P6=<json>`` overrides): judge_held_out.
+        None when the station has none (a motion gate: not_run); a named verdict that cannot be read fails closed."""
+        record, entry, error = self.held_out(st, "P6")
+        if record is None and error is None:
             return None
-        record = json.loads(Path(path).read_text())
-        cells = {f"{r['fraction']:g}": r["twin"]["ratio"] for r in record.get("rungs", []) if (r.get("twin") or {}).get("ratio") is not None}
-        ratios = sorted(cells.values())
-        median = float(np.median(ratios)) if ratios else None
-        frozen = record.get("twin_frozen") or {}
-        return answer([measurement("joint score: median held-out cell ratio", median, "x floor", high=1.5),
-                       measurement("worst held-out cell ratio", max(ratios) if ratios else None, "x floor"),
-                       measurement("cells under 1/sqrt(2) (floor check)", sum(1 for r in ratios if r < 1 / math.sqrt(2)) if ratios else None,
-                                   "", high=0.0)],
-                      {"record": str(path), "twin": record.get("twin"), "twin_frozen": frozen, "cells": cells})
+        if error:
+            return answer([measurement("held-out fidelity record", None)], {"reason": f"unreadable verdict (fail closed): {error}"})
+        return judge_held_out(record, entry.get("twin_of_record"), under_floor_note=entry.get("under_floor_note", ""))
+
+    def unit_twin(self, st: Station, drive_gain_error_pct: float | None = None) -> dict | None:
+        """S6 on the rack: sim2real.metrics.servo_gates.evaluate (T1 T2 T5 T6) on facts from the record: T1 the floor's repeats, T2 the
+        pooled split (or the pooled ratio), T5 the camera finding of record, T6 the P1 session's gain against a KNOWN mass only; the
+        verdict's provenance (sha, twin of record, plays after the freeze, age) must hold too."""
+        record, entry, error = self.held_out(st, "S6")
+        if record is None and error is None:
+            return None
+        if error:
+            return answer([measurement("held-out fidelity record", None)], {"reason": f"unreadable verdict (fail closed): {error}"})
+        provenance = judge_held_out(record, entry.get("twin_of_record"))["measurements"][:5]
+        pooled = record.get("pooled") or {}
+        doc = json.loads(Path(record["path"]).read_text())
+        if "rungs" in doc:
+            floors = [r["floor"]["deg"] for r in doc["rungs"] if (r.get("floor") or {}).get("deg")]
+            twins = [r["twin"]["cell_rms_deg"] for r in doc["rungs"] if (r.get("twin") or {}).get("cell_rms_deg")]
+            floor_deg = float(np.sqrt(np.mean(np.square(floors)))) if floors else None
+            twin_deg = float(np.sqrt(np.mean(np.square(twins)))) if twins else None
+            split, repeats = None, record.get("floor_repeats")
+        else:
+            whole = doc.get("pooled") or {}
+            floor_deg, twin_deg, split = whole.get("floor_deg"), whole.get("rms_deg"), (whole.get("t2") or {})
+            split = {k: split[k] for k in ("moves_over_floor", "hold_offset_over_floor") if k in split} or None
+            repeats = ((pooled.get("T1") or {}).get("judged") or [{}])[0].get("value")
+        facts: dict[str, Any] = {"floor": None if floor_deg is None else {"kind": "repeats", "repeats": int(repeats or 0),
+                                                                        "mrad": math.radians(floor_deg) * 1e3},
+                                 "twin_mrad": None if twin_deg is None else math.radians(twin_deg) * 1e3}
+        if split:
+            facts["t2_split"] = split
+        if entry.get("encoder_blind"):
+            facts["encoder_blind"] = {k: v for k, v in entry["encoder_blind"].items() if k != "source"}
+        if entry.get("known_mass") and drive_gain_error_pct is not None:
+            facts["drive_gain_error_pct"] = drive_gain_error_pct
+        gates = judge_servo_gates(facts, ("T1", "T2", "T5", "T6"), st.stop_allocation_mrad)
+        return answer(provenance + gates["measurements"],
+                      {**gates["evidence"], "record": record["path"], "twin": record.get("twin"), "facts": facts,
+                       "encoder_blind_source": (entry.get("encoder_blind") or {}).get("source"),
+                       "T6_input": ("the P1 session's gain against the CAD mass" if entry.get("known_mass") else
+                                    "no known mass of record for this link (never weighed): T6 cannot be measured")})
 
     def speed_ladder(self, st: Station, *, shared: bool = False) -> dict:
         gate = "R3" if shared else "P5"
@@ -1533,14 +1709,14 @@ class PendulumAcceptance:
         return self.source.speed_ladder(st, shared=True)
 
     def _gate_S6(self, st):
-        return self._motion("S6", st, lambda: self.source.unit_twin(st))
+        def rack():
+            p1 = self.source.gravity(st)  # T6's input: the P1 staircase session's gain against a known mass, when one was given
+            gain = None if p1 is None else p1["evidence"].get("drive_gain_error_pct")
+            return self.source.unit_twin(st, gain)
+        return self._motion("S6", st, lambda: self.source.unit_twin(st), rack)
 
     def _gate_P6(self, st):
-        if isinstance(self.source, RackSource):
-            read = self.source.fidelity(st)  # a held-out fidelity record when one was given (RackSource.fidelity's WHY)
-            if read is not None:
-                return read
-        return self._motion("P6", st, lambda: self.source.station_fidelity(st))
+        return self._motion("P6", st, lambda: self.source.station_fidelity(st), lambda: self.source.fidelity(st))
 
     def _gate_S7(self, st):
         return self._motion("S7", st, lambda: self.source.thermal(st))
@@ -1672,7 +1848,7 @@ if __name__ == "__main__":
     raise SystemExit(_main())
 
 
-__all__ = ["FAULTS", "HOMES", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
+__all__ = ["FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
            "judge_staircase_homes", "staircase_holds", "staircase_targets", "write_session", "PendulumAcceptance", "RackSource", "SLOTS", "Station", "TwinSource", "TwinStation", "answer",
            "driver", "judge_bus", "judge_config", "judge_faults", "judge_gravity", "judge_hanging_zero", "judge_homing", "judge_identity",
            "judge_ready", "judge_servo_gates", "judge_sign", "judge_stamped_state", "judge_thermal", "judge_tracking", "measurement",

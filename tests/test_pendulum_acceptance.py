@@ -140,7 +140,8 @@ def test_the_rack_driver_never_moves_and_says_how_each_motion_gate_would_be_meas
     assert rack.home() is False and rack.calibrate() is False
     assert rack.execute_joint_trajectory("warmup_pick_place", 1.0)["ok"] is False
     assert rack.board_boot_verdict() == "UNKNOWN"  # fails safe: PreflightCheck would re-home
-    for gate in ("P1", "servo.S3", "servo.S4", "P2", "P3", "servo.S6", "servo.S7", "servo.S8", "P7", "P8", "P9", "P10"):
+    # (servo.S6 / P6 read the station's verdict of record instead: test_the_stations_verdicts_of_record_score_p6_and_s6)
+    for gate in ("P1", "servo.S3", "servo.S4", "P2", "P3", "servo.S7", "servo.S8", "P7", "P8", "P9", "P10"):
         out = rack.run_gate(gate)
         assert out["status"] == "not_run", gate
         assert "never moves" in out["evidence"]["reason"] or "not scheduled" in out["evidence"]["reason"], gate
@@ -196,22 +197,54 @@ def test_a_waypoints_session_scores_like_a_samples_one(tmp_path):
     assert next(m for m in p5["measurements"] if m["name"] == "peak_bus_voltage_v")["value"] == 37.0
 
 
-def _fidelity(path: Path, ratios: list[float]) -> Path:
-    path.write_text(json.dumps({"twin": "can15-r10a", "twin_frozen": {"sha256": "x"},
-                                "rungs": [{"fraction": 0.2 * (i + 1), "twin": {"ratio": r}} for i, r in enumerate(ratios)]}))
+def _fidelity(path: Path, ratios: list[float], *, twin: str = "can15-r10a", played_s: float = 3600.0, sha: str | None = None) -> Path:
+    """A Lane C held-out record with its provenance: the twin file and its sha256, the freeze, a held-out session played `played_s` after."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    twin_file = path.with_suffix(".twin.json")
+    twin_file.write_text(json.dumps({"version": twin}))
+    frozen = 1_764_700_000.0
+    session = path.with_suffix(".heldout")
+    session.mkdir(exist_ok=True)
+    (session / "session.json").write_text(json.dumps({"start_wall": frozen + played_s}))
+    path.write_text(json.dumps({"twin": twin, "twin_frozen": {"sha256": sha or PA._sha256(twin_file), "path": str(twin_file),
+                                                              "frozen_utc": PA._iso(frozen)},
+                                "rungs": [{"fraction": 0.2 * (i + 1), "twin": {"ratio": r}} for i, r in enumerate(ratios)],
+                                "runs": [{"kind": "held_out", "session": str(session)} for _ in ratios]}))
     return path
 
 
-def test_the_rack_reads_p6_from_a_held_out_fidelity_record(tmp_path):
-    """P6 on the rack: the held-out cells' median ratio <= 1.5 and no cell under 1/sqrt(2) (2026-12-02, Lane C); none given: not_run."""
-    def p6(ratios):
-        return PA.driver("pendulum_can15", "rack", sessions={"P6": _fidelity(tmp_path / f"f{len(ratios)}{ratios[0]}.json", ratios)}).run_gate("P6")
+def test_the_rack_reads_p6_from_a_held_out_fidelity_record(tmp_path, monkeypatch):
+    """P6 on the rack: the held-out cells' median ratio <= 1.5 and no cell under 1/sqrt(2) (2026-12-02, Lane C), and the record's
+    provenance (Lane D, the dispatcher: "twin by sha, plays after its freeze, fail closed on a missing or stale verdict")."""
+    def p6(ratios, name="f", **kw):
+        return PA.driver("pendulum_can15", "rack", sessions={"P6": _fidelity(tmp_path / name / "r.json", ratios, **kw)}).run_gate("P6")
     good = p6([1.2, 0.9, 1.4, 1.1, 2.4])
-    assert good["status"] == "pass"
+    assert good["status"] == "pass", good
     assert next(m for m in good["measurements"] if m["name"].startswith("joint score"))["value"] == pytest.approx(1.2)
-    assert p6([2.0, 1.8, 1.6])["status"] == "fail"
-    assert p6([0.5, 1.0, 1.1])["status"] == "fail"  # a cell under the floor check
-    assert PA.driver("pendulum_can15", "rack").run_gate("P6")["status"] == "not_run"
+    assert p6([2.0, 1.8, 1.6], "slow")["status"] == "fail"
+    assert p6([0.5, 1.0, 1.1], "under")["status"] == "fail"  # a cell under the floor check
+    assert p6([1.2, 0.9, 1.4], "early", played_s=-60.0)["status"] == "fail"  # played before the twin was frozen
+    assert p6([1.2, 0.9, 1.4], "sha", sha="0" * 64)["status"] == "fail"  # the twin file is not the one the verdict names
+    assert p6([1.2, 0.9, 1.4], "other", twin="can15-r4c")["status"] == "fail"  # not the station's twin of record
+    missing = PA.driver("pendulum_can15", "rack", sessions={"P6": tmp_path / "nowhere.json"}).run_gate("P6")
+    assert missing["status"] == "fail" and "fail closed" in missing["evidence"]["reason"]
+    monkeypatch.setattr(PA, "FIDELITY_RECORDS", {})
+    assert PA.driver("pendulum_can15", "rack").run_gate("P6")["status"] == "not_run"  # no verdict of record: a motion gate
+
+
+@pytest.mark.skipif(not Path(PA.FIDELITY_RECORDS["pendulum_can11"]["verdict"]).is_file()
+                    or not Path(PA.FIDELITY_RECORDS["pendulum_can15"]["verdict"]).is_file(), reason="the 12-02 verdicts are on this machine only")
+def test_the_stations_verdicts_of_record_score_p6_and_s6():
+    """CAN 15's r10a held-out record passes P6; CAN 11's k800a fails it honestly (6 of 35 cells under 1/sqrt(2), host stalls: the
+    dispatcher, 2026-12-02). S6 is red on both until T5 (camera ratio, gap, stiffness) and T6 (a known mass) are measured."""
+    can11, can15 = PA.driver("pendulum_can11", "rack"), PA.driver("pendulum_can15", "rack")
+    p6_11 = can11.run_gate("P6")
+    assert p6_11["status"] == "fail" and len(p6_11["evidence"]["cells_under_floor"]) == 6 and "stalls" in p6_11["evidence"]["note"]
+    assert can15.run_gate("P6")["status"] == "pass"
+    for rack in (can11, can15):
+        s6 = rack.run_gate("S6")
+        outcome = {m["name"].split(" ")[0]: m["outcome"] for m in s6["measurements"]}
+        assert s6["status"] == "fail" and outcome["T1"] == "pass" and outcome["T2"] == "pass" and outcome["T5"] == "fail"
 
 
 @pytest.mark.parametrize("deployment", ["pendulum_can11", "pendulum_can15"])
