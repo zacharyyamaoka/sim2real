@@ -22,7 +22,8 @@ saturates, or a gearbox whose efficiency changes with load, bends the line).
 
 What is left after the pairing (Duclusaud et al. 2024, BAM's M3; Hamon, Gautier & Garrec 2011): on a geared drive whose Coulomb level
 grows with the torque it carries, Fc = Fc0 + Kl |tau|, the up / down half-sum reads (G + Kl Fc0 sgn G) / (1 - Kl^2), so the loaded minus
-bare difference reads dG / (1 - Kl^2): the Fc0 term cancels and the scale reads high by Kl^2 (0.6 % at Kl = 0.08).
+bare difference reads dG / (1 - Kl^2): the Fc0 term cancels, the rise reads high by Kl^2 and so the scale (model / reported) reads low
+by Kl^2 (0.6 % at Kl = 0.08; robot_skills' sealed five-bar twin, 2026-12-02: rows 0.4-1.2 % low).
 """
 
 from __future__ import annotations
