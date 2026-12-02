@@ -55,6 +55,12 @@ RACK_ADAPTER = "272813EF"
 RACK_BUS_LOCK = Path(os.environ.get("RACK_BUS_LOCK", "/home/bam/.cache/rack-commissioning/bus.272813EF.lock"))
 MOTEUS_SERVO = Path(os.environ.get("MOTEUS_SERVO_DIR", "/home/bam/bam_ws/src/core/mdp/agent/actuators/moteus_servo"))
 RACK_TWIN = Path(os.environ.get("BAM_RACK_TWIN_DIR", "/home/bam/bam_ws/src/dev/bam_rack_twin"))
+# moteus_servo.boot_stamp (bam_ws origin/main; the main checkout here predates it): pinned beside the rack's acceptance evidence, run with a
+# rack runner tree's python (moteus 1.1)
+BOOT_STAMP_PIN = Path(os.environ.get("RACK_BOOT_STAMP_PIN", "/archive/datasets/bam_rig/rack_2026-12-02/acceptance_laned/"
+                                     "pinned_moteus_servo_*/src/core/mdp/agent/actuators/moteus_servo"))
+BOOT_STAMP_PYTHON = Path(os.environ.get("RACK_BOOT_STAMP_PYTHON", "/archive/datasets/bam_rig/rack_2026-12-02/can15/tree_99c6d3c84/src/dev/"
+                                        "bam_rack_twin/.venv/bin/python"))
 EVIDENCE = Path(os.environ.get("RACK_ACCEPTANCE_EVIDENCE", "/archive/datasets/bam_rig/rack_acceptance"))
 # WHY separate roots for the twin: a twin run is not the robot, so it never becomes the deployment's latest.json (which Deployment DB
 # reads as the robot's) nor touches the robot's stamped robot_bt state
@@ -1368,6 +1374,7 @@ class RackSource:
         self.queries = queries
         self.evidence = Path(evidence_dir) if evidence_dir else EVIDENCE / time.strftime("%Y-%m-%d", time.gmtime())
         self._diag: dict[str, dict] = {}
+        self._ready: dict[str, dict] = {}
 
     def clock_s(self) -> float:
         return time.time()
@@ -1643,6 +1650,68 @@ class RackSource:
                                    outcome=None if receipt.get("rollback_session") else "not_run")],
                       {**receipt, "receipt": str(path)})
 
+    def boot_stamp_now(self, st: Station) -> dict | None:
+        """One live boot stamp (moteus_servo.boot_stamp from bam_ws origin/main, pinned beside the rack's evidence: query only, the rack
+        lock shared and non-blocking); None when the bus stays busy or the board is silent."""
+        servo = next(iter(sorted(BOOT_STAMP_PIN.parent.glob(BOOT_STAMP_PIN.name))), None) if "*" in BOOT_STAMP_PIN.name else BOOT_STAMP_PIN
+        if servo is None or not Path(servo).is_dir():
+            return None
+        servo = Path(servo)
+        env = {**{k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}, "PYTHONPATH": f"{servo}/src:{servo}/utils"}
+        for _ in range(5):
+            try:
+                done = subprocess.run([str(BOOT_STAMP_PYTHON), "-m", "moteus_servo.boot_stamp", "--port",
+                                       f"/dev/serial/by-id/usb-mjbots_fdcanusb_{st.adapter}-if00", "--can-id", str(st.can_id),
+                                       "--bus-lock", str(RACK_BUS_LOCK)], cwd=servo, env=env, capture_output=True, text=True, timeout=60)
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+            rows = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
+            if done.returncode == 0 and rows:
+                return rows[-1]
+            time.sleep(3)
+        return None
+
+    def ready_evidence(self, st: Station) -> dict:
+        """Is the station READY now without moving it? Only from a real bring-up after its last reboot (the S8 receipt and the session
+        after it: frame kept, bring-up complete) AND a live boot stamp that classifies SAME_BOOT against the receipt's stamp after the reboot
+        (robot_diagnostics classify_boot: the boards kept power since). Anything else is not READY (PreflightCheck would have to move)."""
+        if st.deployment in self._ready:
+            return self._ready[st.deployment]
+        facts = self.reboot(st)
+        out: dict[str, Any] = {"ready": False}
+        if facts is None:
+            out["why"] = "no READY evidence: no reboot receipt and bring-up session after it (--session S8=<receipt>)"
+        elif facts.get("preflight") != "SUCCESS" or facts.get("frame_error_deg") is None or facts["frame_error_deg"] > 1.0:
+            out["why"] = f"the bring-up after the last reboot is not READY: {facts.get('preflight')}, frame {facts.get('frame_error_deg')} deg"
+        else:
+            receipt = json.loads(Path(self.sessions.get("S8") or self.sessions.get(f"{st.slot}.S8")).read_text())
+            after = (receipt.get("after") or [None])[-1]
+            now = self.boot_stamp_now(st)
+            verdict = None
+            if after and now:
+                from robot_diagnostics.stock.boot import BootStamp, classify_boot  # noqa: PLC0415  WHY lazy: the checks layer
+                verdict = classify_boot(BootStamp.from_dict(after), BootStamp.from_dict(now)).verdict.value
+            out.update(boot_now=now, boot_since_ready=verdict, after_session=facts.get("after_session"),
+                       ready=verdict == "SAME_BOOT", why=None if verdict == "SAME_BOOT" else
+                       f"the boards' boot since the READY evidence: {verdict or 'unread (bus busy or silent)'}")
+        self._ready[st.deployment] = out
+        return out
+
+    def warm_up_evidence(self, st: Station, time_factor: float) -> dict:
+        """The electrical ramp from a real ladder session (``--session P5=<out dir>``) run after the station's last reboot; refused
+        otherwise (a power cycle undoes the electrical check: PreflightCheck's own rule)."""
+        ready = self.ready_evidence(st)
+        runs = self.session("P5", st) or []
+        reboot = _utc((json.loads(Path(self.sessions.get("S8") or self.sessions.get(f"{st.slot}.S8")).read_text()) or {})
+                      .get("reboot_sent_utc")) if (self.sessions.get("S8") or self.sessions.get(f"{st.slot}.S8")) else None
+        after = [r for r in runs if r.get("started_utc") and reboot is not None and (_utc(r["started_utc"]) or 0) > reboot]
+        if not ready.get("ready") or not after:
+            return {"ok": False, "reason": ready.get("why") or "no ladder session (P5) after the last reboot: the electrical ramp is not proved"}
+        worst = max(after, key=lambda r: peak_tracking_error_deg(r) or 0.0)
+        return {"ok": True, "peak_tracking_error_deg": peak_tracking_error_deg(worst), "max_tracking_error_deg": st.max_tracking_error_deg,
+                "peak_bus_voltage_v": peak_bus_voltage_v(after), "max_bus_voltage_v": st.max_bus_voltage_v,
+                "evidence": f"P5 session runs after the reboot ({len(after)}), time factor {time_factor:g} asked"}
+
     def crash(self, st: Station) -> dict | None:
         """P9 from p9_crash.py's receipt (``--session P9=<receipt.json>``) and the two sessions it names; None without one."""
         path = self.sessions.get("P9") or self.sessions.get(f"{st.slot}.P9")
@@ -1865,20 +1934,31 @@ class PendulumAcceptance:
     # ---- robot_bt's driver protocol (PreflightCheck)
     def home(self) -> bool:
         if isinstance(self.source, RackSource):
-            # WHY: this driver never moves the rack; homing is the motion lane's (homing_agent run_real.py)
-            return self._refuse("this driver never moves the rack (Home is the motion lane's: homing_agent run_real.py)")
+            # WHY: this driver never moves the rack; it answers Home only from a real bring-up after the last reboot with the boards kept
+            # powered since (RackSource.ready_evidence), else refuses (not_run, never a fail of the robot)
+            missing = [e for e in (self.source.ready_evidence(st) for st in self.stations.values()) if not e.get("ready")]
+            if not missing:
+                return True
+            return self._refuse(f"this driver never moves the rack; not READY from evidence: {missing[0].get('why')}")
         # WHY always home here: the tree (EnsureHomed, HandlePowerCycle) decides WHEN; a stale zero after a power cut is the fault
         return all(self.source.plant(st).home() is not None for st in self.stations.values())
 
     def calibrate(self) -> bool:
-        if isinstance(self.source, RackSource):
-            return self._refuse("this driver never moves the rack (calibrate)")
+        if isinstance(self.source, RackSource):  # the rack's calibration is its frame of record, kept through the last reboot
+            missing = [e for e in (self.source.ready_evidence(st) for st in self.stations.values()) if not e.get("ready")]
+            return True if not missing else self._refuse(f"this driver never moves the rack (calibrate): {missing[0].get('why')}")
         return True
 
     def execute_joint_trajectory(self, name: str, time_factor: float) -> dict:
         if isinstance(self.source, RackSource):
-            self._refuse("this driver never moves the rack (warm-up trajectory)")
-            return {"ok": False, "reason": "this driver never moves the rack"}
+            answers = [self.source.warm_up_evidence(st, float(time_factor)) for st in self.stations.values()]
+            if not all(a.get("ok") for a in answers):
+                self._refuse(f"this driver never moves the rack (warm-up): {next(a['reason'] for a in answers if not a.get('ok'))}")
+                return {"ok": False, "reason": "this driver never moves the rack"}
+            return {"ok": True, "peak_tracking_error_deg": max(a["peak_tracking_error_deg"] for a in answers),
+                    "max_tracking_error_deg": min(a["max_tracking_error_deg"] for a in answers),
+                    "peak_bus_voltage_v": max(a["peak_bus_voltage_v"] for a in answers),
+                    "max_bus_voltage_v": min(a["max_bus_voltage_v"] for a in answers)}
         answers = [self.source.warm_up(st, float(time_factor)) for st in self.stations.values()]
         if not all(a.get("ok") for a in answers):
             return {"ok": False}
@@ -1912,7 +1992,9 @@ class PendulumAcceptance:
     def board_boot_verdict(self) -> str:
         """robot_diagnostics stock.boot.classify_boot on the boards' (uuid, uptime) reads: the leaf BoardsKeptPowerSinceHoming asks it."""
         if isinstance(self.source, RackSource):
-            return "UNKNOWN"  # WHY: the diagnose read carries no uptime counter yet; UNKNOWN fails safe (re-home)
+            # a live boot stamp against the READY evidence's (classify_boot); UNKNOWN when there is none: fails safe (re-home)
+            verdicts = [self.source.ready_evidence(st).get("boot_since_ready") for st in self.stations.values()]
+            return "REBOOTED" if "REBOOTED" in verdicts else "SAME_BOOT" if verdicts and all(v == "SAME_BOOT" for v in verdicts) else "UNKNOWN"
         from robot_diagnostics.stock.boot import BootStamp, classify_boot  # noqa: PLC0415
 
         verdicts = []
@@ -1932,7 +2014,7 @@ class PendulumAcceptance:
 
     def detect_power_cycle(self) -> bool:
         if isinstance(self.source, RackSource):
-            return False
+            return self.board_boot_verdict() == "REBOOTED"
         return any(self._boot_seen.get(st.deployment, self.source.plant(st).boot) != self.source.plant(st).boot
                    and not ({"S8", "P7"} & self.source.plant(st).faults) for st in self.stations.values())
 

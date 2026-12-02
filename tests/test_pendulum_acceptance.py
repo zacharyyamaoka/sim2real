@@ -457,6 +457,42 @@ def test_p8_on_the_rack_needs_the_update_and_the_rollback(tmp_path):
     assert p8(rollback_session=str(tmp_path / "missing"))["status"] == "fail"
 
 
+def test_the_rack_preflight_is_ready_only_from_a_bring_up_after_the_last_reboot_and_the_same_boot(tmp_path, monkeypatch):
+    """Evidence mode (2026-12-02): the rack driver never moves, so its PreflightCheck answers Home / Calibrate / the warm-up only from a
+    real bring-up after the last reboot (the S8 receipt and its after-session), a ladder session after that reboot (P5), and a live boot
+    stamp that classifies SAME_BOOT against the receipt's (the boards kept power). A reboot since, or no ladder after it: refused."""
+    st = PA.station("pendulum_can15")
+    twin = PA.TwinStation(st)
+    before = PA.write_session(tmp_path / "before", 15, [twin.staircase("h", **PA.STAIRCASE_HOME)], start_wall=1000.0)
+    after = PA.write_session(tmp_path / "after", 15, [twin.staircase("h", **PA.STAIRCASE_HOME)], start_wall=2000.0)
+    ladder = _session(tmp_path / "ladder", 15, [0.4, 0.6], [36.5, 37.0], kind="waypoints")
+    for npz in (ladder / "runs").glob("*.npz"):
+        data = dict(np.load(npz))
+        data["wall"] = np.full_like(data["t"], 2500.0)
+        np.savez(npz, **data)
+    stamp = {"board_id": "3d5b7053", "uptime_ms": 2_147_200_000, "host_wall_s": 1600.0, "host_boottime_s": 1600.0, "host_boot_id": "h"}
+    receipt = tmp_path / "receipt.json"
+    receipt.write_text(json.dumps({"can_id": 15, "verdict": "REBOOTED", "reboot_sent_utc": PA._iso(1500.0), "before_session": str(before),
+                                   "after_session": str(after), "after": [stamp],
+                                   "q_before": [{"q_rev": 0.0224}], "q_after": [{"q_rev": 0.0224, "mode": 0}]}))
+
+    def rack(now_uptime_ms):
+        now = dict(stamp, uptime_ms=now_uptime_ms, host_wall_s=4600.0, host_boottime_s=4600.0)
+        monkeypatch.setattr(PA.RackSource, "boot_stamp_now", lambda self, s: now)
+        return PA.driver("pendulum_can15", "rack", sessions={"S8": receipt, "P5": ladder})
+
+    same = rack(stamp["uptime_ms"] + 3_000_000)
+    assert same.board_boot_verdict() == "SAME_BOOT" and same.home() is True and same.calibrate() is True
+    assert same.execute_joint_trajectory("warmup", 1.0)["ok"] is True
+    assert same.preflight({}) == "SUCCESS"
+    rebooted = rack(2_147_190_000)  # the counter dropped: rebooted since the READY evidence
+    assert rebooted.board_boot_verdict() == "REBOOTED" and rebooted.home() is False and "REBOOTED" in rebooted.motion_refused
+    no_ladder = PA.driver("pendulum_can15", "rack", sessions={"S8": receipt})
+    monkeypatch.setattr(PA.RackSource, "boot_stamp_now", lambda self, s: dict(stamp, uptime_ms=stamp["uptime_ms"] + 3_000_000,
+                                                                              host_wall_s=4600.0, host_boottime_s=4600.0))
+    assert no_ladder.execute_joint_trajectory("warmup", 0.1)["ok"] is False
+
+
 def test_the_held_gravity_fit_needs_both_sides():
     holds = [{"q_rad": q, "tau_nm": 2.0 * math.sin(q - 0.2), "side": 1.0} for q in (0.0, 0.3, 0.6, 0.9)]
     assert PA.fit_held_gravity(holds) is None and PA.fit_held_gravity([]) is None
