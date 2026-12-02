@@ -65,8 +65,12 @@ def test_the_twin_has_a_fault_for_every_gate_with_a_check():
 
 
 # ---- the twin: one gate at a time, nominal green and its fault red ----------------------------------------------------
-CASES = [("pendulum_can11", g) for g in ("S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "P1", "P2", "P3", "P4", "P5", "P6",
-                                         "P7", "P8", "P9", "P10", "P11")] + [("one-dof-test-rack", g) for g in ("R1", "R2", "R3")]
+# WHY both stations: CAN 15's 0.13 N.m "link-weight" snag lagged its 48 N.m/rad loop by 0.15 deg and P4 stayed green
+# (2026-12-02); a mutation case per station keeps each station's faults sized to that station.
+_PENDULUM_GATES = ("S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9",
+                   "P10", "P11")
+CASES = ([(station, g) for station in ("pendulum_can11", "pendulum_can15") for g in _PENDULUM_GATES]
+         + [("one-dof-test-rack", g) for g in ("R1", "R2", "R3")])
 
 
 def test_each_injected_fault_turns_its_gate_red_mutation_score_100():

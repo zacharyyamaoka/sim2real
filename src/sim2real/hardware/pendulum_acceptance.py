@@ -427,7 +427,7 @@ FAULTS = {
     "P1": "a 10 % heavier link",
     "P2": "the encoder unplugged (Home fails)",
     "P3": "the stored hanging zero offset by 2 deg",
-    "P4": "a snagged cable: a drag as strong as the link's weight (1.1 x m g r of Coulomb friction)",
+    "P4": "a snagged cable that holds the link: Coulomb drag equal to the station's torque cap (the joint cannot follow)",
     "P5": "max_bus_voltage_v below the regen spike",
     "P6": "the twin replayed with a 30 % heavier link",
     "P7": "power cut with the power-cycle flag cleared (no re-home)",
@@ -476,8 +476,10 @@ class TwinStation:
         self.sign = -1 if "S3" in self.faults else 1
         self.gravity_scale = gravity_scale * (1.10 if "P1" in self.faults else 1.0)
         self.kp = st.kp
-        # P4: a snagged cable dragging as hard as the link's own weight (robot_skills gates.py P4 injected_fault)
-        self.drag_nm = 1.1 * st.gravity_nm if "P4" in self.faults else 0.0
+        # P4: a snagged cable that holds the link (robot_skills gates.py P4 injected_fault: "a joint that is caught ... lags its
+        # command"). WHY the station's torque cap, not the link's weight: on CAN 15 (0.12 N.m link, 48 N.m/rad loop) a link-weight
+        # drag lagged 0.15 deg and P4 stayed green; a drag the motor cannot overcome is a caught joint on every station.
+        self.drag_nm = st.cap_nm if "P4" in self.faults else 0.0
         self.config = dict(st.config)
         if "S2" in self.faults:
             self.config["servo.pid_position.kp"] = self.config["servo.pid_position.kp"] * 1.5
