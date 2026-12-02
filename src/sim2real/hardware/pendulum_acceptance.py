@@ -1533,16 +1533,18 @@ class RackSource:
                                session_started_utc=min((r["started_utc"] for r in runs if r.get("started_utc")), default=None))
         return answer(out["measurements"], out["evidence"])
 
-    def _session_status(self, folder: Path | None) -> tuple[bool | None, float | None]:
-        """(every planned step complete, the session's start wall time) from its session.json; (None, None) without one."""
+    def _session_status(self, folder: Path | None, first_steps: int | None = None) -> tuple[bool | None, float | None]:
+        """(every planned step complete, the session's start wall time) from its session.json; (None, None) without one. `first_steps`:
+        only the plan's first N steps count (a bring-up followed by a deliberately crashed step, P9's, in the same session)."""
         if folder is None:
             return None, None
         try:
             doc = json.loads((Path(folder) / "session.json").read_text())
         except (OSError, ValueError):
             return None, None
-        complete = doc.get("status") == "complete" and all(step.get("status") == "complete" for step in doc.get("steps", [])
-                                                         if step.get("kind") != "pause")
+        steps = [step for step in doc.get("steps", [])[:first_steps] if step.get("kind") != "pause"]
+        complete = (doc.get("status") == "complete" or first_steps is not None) and bool(steps) and all(
+            step.get("status") == "complete" for step in steps)
         return complete, (float(doc["start_wall"]) if doc.get("start_wall") is not None else None)
 
     def camera_track(self, gate: str, st: Station) -> dict | None:
@@ -1576,7 +1578,8 @@ class RackSource:
         if receipt.get("after_session"):
             self.sessions[f"_after{st.can_id}"] = Path(receipt["after_session"])
             after = self.session(f"_after{st.can_id}", st)
-        complete, started = self._session_status(Path(receipt["after_session"]) if receipt.get("after_session") else None)
+        complete, started = self._session_status(Path(receipt["after_session"]) if receipt.get("after_session") else None,
+                                                 receipt.get("after_bringup_steps"))
         out = ready_after_reboot(receipt, before, after, complete, started)
         out.update(receipt=str(path), before_session=receipt.get("before_session"), after_session=receipt.get("after_session"))
         return out

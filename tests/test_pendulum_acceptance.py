@@ -493,6 +493,17 @@ def test_the_rack_preflight_is_ready_only_from_a_bring_up_after_the_last_reboot_
     assert no_ladder.execute_joint_trajectory("warmup", 0.1)["ok"] is False
 
 
+def test_a_bring_up_can_be_the_first_steps_of_a_session_whose_last_step_was_crashed(tmp_path):
+    folder = tmp_path / "s"
+    folder.mkdir()
+    (folder / "session.json").write_text(json.dumps({"status": "interrupted", "start_wall": 5.0, "steps": [
+        {"kind": "staircase", "status": "complete"}, {"kind": "pause"}, {"kind": "staircase", "status": "complete"},
+        {"kind": "pause"}, {"kind": "staircase", "status": "interrupted"}]}))
+    rack = PA.RackSource([PA.station("pendulum_can15")])
+    assert rack._session_status(folder) == (False, 5.0)
+    assert rack._session_status(folder, 3) == (True, 5.0) and rack._session_status(folder, 5) == (False, 5.0)
+
+
 def test_the_held_gravity_fit_needs_both_sides():
     holds = [{"q_rad": q, "tau_nm": 2.0 * math.sin(q - 0.2), "side": 1.0} for q in (0.0, 0.3, 0.6, 0.9)]
     assert PA.fit_held_gravity(holds) is None and PA.fit_held_gravity([]) is None
