@@ -378,6 +378,52 @@ def ready_after_reboot(receipt: Mapping[str, Any] | None, before: list[dict] | N
             "frame_reference": "gravity: the first home after the reboot against the median home before it"}
 
 
+CAMERA_WINDOW_DEG = 45.0  # the strip's angle is fitted only within this of the hanging zero (past ~90 deg its principal axis wraps)
+CAMERA_STILL_RAD_S = 0.05  # frames taken while the joint stood still (the camera lags the encoder ~32 ms: no hysteresis at rest)
+
+
+def camera_fit(st: Station, track: Mapping[str, Any] | None) -> dict | None:
+    """strip_deg = gain * q_deg + offset over a camera track's still frames near the hanging zero (camera_track.py's rows); None when
+    fewer than 10 frames qualify. `plumb_q_deg`: the encoder angle at which the strip hangs along the plate's vertical."""
+    rows = list((track or {}).get("rows") or [])
+    q = np.degrees([r["q_rad"] for r in rows]) if rows else np.array([])
+    strip = np.array([r["strip_deg"] for r in rows]) if rows else np.array([])
+    still = (np.array([abs(r.get("qd_rad_s", 0.0)) for r in rows]) < CAMERA_STILL_RAD_S) if rows else np.array([], bool)
+    keep = still & (np.abs(q - math.degrees(st.bottom_rad)) < CAMERA_WINDOW_DEG) if rows else still
+    if keep.sum() < 10 or np.ptp(q[keep]) < 5.0:
+        return None
+    gain, offset = np.polyfit(q[keep], strip[keep], 1)
+    residual = strip[keep] - (gain * q[keep] + offset)
+    return {"gain": float(gain), "offset_deg": float(offset), "plumb_q_deg": float(-offset / gain) if gain else None,
+            "residual_deg": float(np.std(residual)), "frames": int(keep.sum()), "q_span_deg": float(np.ptp(q[keep]))}
+
+
+def judge_camera_sign(st: Station, track: Mapping[str, Any] | None, description_sign: int | None = None) -> dict:
+    """S3 on the rack: the encoder reads and moves the way the camera sees the link move (the strip's angle tracks q: |gain| ~ 1 within
+    projection, residual small). Against the description's sign only when a camera-to-description sign of record exists
+    (`description_sign`); without one that measurement is not_run, so S3 is partial, never a pass."""
+    fit = camera_fit(st, track)
+    sign = None if fit is None else (1 if fit["gain"] > 0 else -1)
+    return answer([measurement("camera frames fitted", None if fit is None else fit["frames"], "1", low=10),
+                   measurement("encoder tracks the camera: |gain|", None if fit is None else abs(fit["gain"]), "", low=0.8, high=1.05),
+                   measurement("fit residual", None if fit is None else fit["residual_deg"], "deg", high=0.5),
+                   measurement("sign == description", None if description_sign is None or sign is None else sign == description_sign,
+                               outcome=None if description_sign is not None and sign is not None else "not_run")],
+                  {"fit": fit, "camera_sign": sign, "track": (track or {}).get("session"),
+                   **({"not_measured": "no camera-to-description sign of record (which way +q turns in this D405's image)"}
+                      if description_sign is None else {})})
+
+
+def judge_camera_zero(st: Station, track: Mapping[str, Any] | None) -> dict:
+    """P3 on the rack: where the strip hangs plumb (the plate's vertical) in the encoder's frame, against the stored hanging zero."""
+    fit = camera_fit(st, track)
+    offset = None if fit is None or fit["plumb_q_deg"] is None else fit["plumb_q_deg"] - math.degrees(st.bottom_rad)
+    out = judge_hanging_zero(offset)
+    out["evidence"].update(fit=fit, stored_hanging_zero_deg=round(math.degrees(st.bottom_rad), 4), track=(track or {}).get("session"),
+                           reference="the plate tags 25 -> 26's perpendicular in the image (its plumbness is not surveyed)")
+    return out
+
+
 def judge_faults(runs: Iterable[Mapping[str, Any]]) -> dict:
     """S5 / S9 / P10: robot_diagnostics stock.health.fault_codes over the runs' fault channels (hard faults 32-50, watchdog)."""
     from robot_diagnostics.data import Trajectory  # noqa: PLC0415  WHY lazy: the checks layer sits above sim2real
@@ -1439,6 +1485,17 @@ class RackSource:
                                                          if step.get("kind") != "pause")
         return complete, (float(doc["start_wall"]) if doc.get("start_wall") is not None else None)
 
+    def camera_track(self, gate: str, st: Station) -> dict | None:
+        """A camera_track.py track (``--session S3=<track.json>`` / ``P3=``) for this station, or None."""
+        path = self.sessions.get(gate) or self.sessions.get(f"{st.slot}.{gate}")
+        if path is None:
+            return None
+        try:
+            track = json.loads(Path(path).read_text())
+        except (OSError, ValueError):
+            return {"rows": [], "session": f"unreadable: {path}"}
+        return track if int(track.get("can_id") or -1) == st.can_id else {"rows": [], "session": f"{path}: another CAN id"}
+
     def reboot(self, st: Station) -> dict | None:
         """The facts after a real reboot (``--session S8=<reboot receipt>``, reboot_check.py: boot stamps before / after, classify_boot,
         and the sessions before and after it), or None without a receipt."""
@@ -1803,7 +1860,10 @@ class PendulumAcceptance:
         return self._motion("P1", st, lambda: self.source.gravity(st), lambda: self.source.gravity(st))
 
     def _gate_S3(self, st):
-        return self._motion("S3", st, lambda: self.source.sign(st))
+        def rack():
+            track = self.source.camera_track("S3", st)
+            return None if track is None else judge_camera_sign(st, track)
+        return self._motion("S3", st, lambda: self.source.sign(st), rack)
 
     def _gate_S4(self, st):
         return self._motion("S4", st, lambda: self.source.homing(st), lambda: self.source.homing(st))
@@ -1819,7 +1879,10 @@ class PendulumAcceptance:
         return self._motion("P2", st, lambda: judge_ready(self.source.ready(st, cold=True, driver=self)), rack)
 
     def _gate_P3(self, st):
-        return self._motion("P3", st, lambda: self.source.hanging_zero(st))
+        def rack():
+            track = self.source.camera_track("P3", st)
+            return None if track is None else judge_camera_zero(st, track)
+        return self._motion("P3", st, lambda: self.source.hanging_zero(st), rack)
 
     def _gate_P4(self, st):
         return self.source.tracking(st)
@@ -1980,7 +2043,7 @@ if __name__ == "__main__":
     raise SystemExit(_main())
 
 
-__all__ = ["ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
+__all__ = ["camera_fit", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
            "judge_staircase_homes", "staircase_holds", "staircase_targets", "write_session", "PendulumAcceptance", "RackSource", "SLOTS", "Station", "TwinSource", "TwinStation", "answer",
            "driver", "judge_bus", "judge_config", "judge_faults", "judge_gravity", "judge_hanging_zero", "judge_homing", "judge_identity",
            "judge_ready", "judge_servo_gates", "judge_sign", "judge_stamped_state", "judge_thermal", "judge_tracking", "measurement",

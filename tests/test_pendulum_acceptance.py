@@ -346,6 +346,29 @@ def test_p11_on_the_rack_reads_robot_activity_and_never_claims_remote_control(tm
     assert p11(600.0)["status"] == "fail"  # the heartbeat stopped
 
 
+def _track(can_id, plumb_deg, gain=0.97, noise=0.05, seed=0):
+    rng = np.random.default_rng(seed)
+    q = np.radians(np.linspace(-20.0, 50.0, 60))
+    return {"can_id": can_id, "session": "synthetic", "rows": [
+        {"wall": float(i), "q_rad": float(x), "qd_rad_s": 0.0, "strip_deg": float(gain * (np.degrees(x) - plumb_deg) + rng.normal(0, noise))}
+        for i, x in enumerate(q)]}
+
+
+def test_s3_and_p3_on_the_rack_read_a_camera_track(tmp_path):
+    """camera_track.py's rows (CAN 11's tag strip vs the encoder): S3 = the encoder tracks the camera (partial: no camera-to-description
+    sign of record); P3 = where the strip hangs plumb vs the stored hanging zero, within 1 deg; the 2 deg stored-zero fault is red."""
+    st = PA.station("pendulum_can11")
+    good, off = tmp_path / "good.json", tmp_path / "off.json"
+    good.write_text(json.dumps(_track(11, math.degrees(st.bottom_rad) + 0.3)))
+    off.write_text(json.dumps(_track(11, math.degrees(st.bottom_rad) + 2.0)))
+    rack = PA.driver("pendulum_can11", "rack", sessions={"S3": good, "P3": good})
+    assert rack.run_gate("servo.S3")["status"] == "partial" and rack.run_gate("P3")["status"] == "pass"
+    assert PA.driver("pendulum_can11", "rack", sessions={"P3": off}).run_gate("P3")["status"] == "fail"
+    assert PA.judge_camera_sign(st, _track(11, 14.9), description_sign=-1)["status"] == "fail"  # the flipped-motor fault
+    assert PA.judge_camera_sign(st, _track(11, 14.9), description_sign=1)["status"] == "pass"
+    assert PA.judge_camera_zero(st, {"rows": []})["status"] == "fail"  # no frames: fail closed
+
+
 def test_the_held_gravity_fit_needs_both_sides():
     holds = [{"q_rad": q, "tau_nm": 2.0 * math.sin(q - 0.2), "side": 1.0} for q in (0.0, 0.3, 0.6, 0.9)]
     assert PA.fit_held_gravity(holds) is None and PA.fit_held_gravity([]) is None
