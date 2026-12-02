@@ -1715,6 +1715,26 @@ class RackSource:
                 "peak_bus_voltage_v": peak_bus_voltage_v(after), "max_bus_voltage_v": st.max_bus_voltage_v,
                 "evidence": f"P5 session runs after the reboot ({len(after)}), time factor {time_factor:g} asked"}
 
+    def power_cut(self, st: Station) -> dict | None:
+        """P7's facts from p7_power_cut.py's receipt (``--session P7=<receipt>``: a person unplugs and replugs the rack's power; query
+        only): REBOOTED, stopped and fault-free after, the position unchanged through the cut (the frame kept), and the time from the
+        power coming back to that read. None without a receipt."""
+        path = self.sessions.get("P7") or self.sessions.get(f"{st.slot}.P7")
+        if path is None:
+            return None
+        try:
+            board = (json.loads(Path(path).read_text()).get("boards") or {}).get(str(st.can_id)) or {}
+            receipt = json.loads(Path(path).read_text())
+        except (OSError, ValueError):
+            board, receipt = {}, {}
+        q0 = [float(r["q_rev"]) for r in board.get("q_before") or []]
+        q1 = [float(r["q_rev"]) for r in board.get("q_after") or []]
+        last = (board.get("q_after") or [{}])[-1]
+        ok = bool(last) and last.get("mode") == 0 and last.get("fault") == 0
+        return {"boot": board.get("verdict"), "preflight": "SUCCESS" if ok else f"FAILURE (after the cut: {last or 'no answer'})",
+                "frame_error_deg": None if not q0 or not q1 else abs(float(np.mean(q1)) - float(np.mean(q0))) * 360.0,
+                "elapsed_s": receipt.get("ready_read_s"), "receipt": str(path), "back_utc": receipt.get("back_utc")}
+
     def crash(self, st: Station) -> dict | None:
         """P9 from p9_crash.py's receipt (``--session P9=<receipt.json>``) and the two sessions it names; None without one."""
         path = self.sessions.get("P9") or self.sessions.get(f"{st.slot}.P9")
@@ -1851,15 +1871,37 @@ class RackSource:
 MOTION = {"S3", "S4", "S6", "S7", "S8", "S9", "P1", "P2", "P3", "P6", "P7", "P8", "P9", "P10", "R2"}
 
 
+LANE_D = "/archive/datasets/bam_rig/rack_2026-12-02/acceptance_laned"
+LAUNCHER_TREES = {11: "/archive/datasets/bam_rig/rack_2026-12-02/lane_e_rt/tree_can11_963291413",
+                  15: "/archive/datasets/bam_rig/rack_2026-12-02/lane_e_rt/tree_can15_b92731d29"}
+
+
 def ready_to_run(st: Station) -> dict[str, str]:
-    """The exact command for each motion gate that has one on the rack today; a motion gate missing here has no real command yet."""
-    twin = "env -u VIRTUAL_ENV /home/bam/.local/bin/uv run --directory /archive/datasets/bam_rig/rack_2026-11-29/can11_speed_sweep/tree_ba21eede/src/dev/bam_rack_twin --frozen --extra hardware --extra record python -m bam_rack_twin.hardware.rack_launch"
-    out = {}
+    """The exact command that measures each motion gate on the rack today (THESE MOVE THE RACK, except S8 and P7's reads): Lane E's
+    launcher (the arm-sharing protocol, real-time loop; in its own unit) on Lane D's plans, or Lane D's no-motion scripts. A gate missing
+    here has no real command yet."""
+    tree = LAUNCHER_TREES.get(st.can_id)
+    if tree is None:
+        return {}
+    unit = "systemd-run --user --slice=rig.slice --collect"
+    launch = (f"{unit} env -u VIRTUAL_ENV {tree}/src/dev/bam_rack_twin/.venv/bin/python -m bam_rack_twin.hardware.rack_session "
+              f"--station can{st.can_id} --owner 'Rack Lane D (CAN {st.can_id})' --speed-fraction 0.1")
+    holds = f"{LANE_D}/plans/dat_holds_can{st.can_id}.json" if st.can_id == 11 else f"{LANE_D}/plans/dat_holds_can15_b.json"
+    out = {"P1": f"{launch} --plan {holds} --out {LANE_D}/real/<new out dir>",
+           "S4": f"{launch} --plan {holds} --out {LANE_D}/real/<new out dir>",
+           "S8": f"python3 {LANE_D}/reboot_check.py {st.can_id} {LANE_D}/receipts/<receipt>.json --before <a holds session> --after <the "
+                 "next holds session's out dir> (no motion), then the holds session above with that out dir",
+           "P7": f"python3 {LANE_D}/p7_power_cut.py {LANE_D}/receipts/<receipt>.json (query only; a person unplugs and replugs the rack)"}
     if st.can_id == 11:
+        out["S3"] = out["P3"] = (f"{launch} --plan {LANE_D}/plans/dat_holds_can11.json --out <dir> (records the D405), then "
+                                 f"/home/bam/bam_ws/src/core/sim2real/.venv/bin/python {LANE_D}/camera_track.py <dir>/real-or-dir <track.json>")
         sweep = "/archive/datasets/bam_rig/rack_2026-11-30/can11_speed_sweep_v2"
-        launch = f"{twin} --plan {sweep}/plans/can11_speed_sweep_v2_real.json --out {sweep}/real/<new out dir> --log {sweep}/real/<new out dir>.log"
-        out["P4"] = launch
-        out["P5"] = launch
+        out["P4"] = out["P5"] = f"{launch.replace('--speed-fraction 0.1', '')} --plan {sweep}/plans/can11_speed_sweep_v2_real.json --out <dir>"
+    else:
+        out["P9"] = (f"{unit} python3 {LANE_D}/p9_crash.py 15 <B dir> {LANE_D}/receipts/<receipt>.json --recover-session <C dir>; "
+                     f"{launch} --plan {LANE_D}/plans/dat_b_can15.json --out <B dir>; later {launch} --plan {LANE_D}/plans/dat_c_can15.json --out <C dir>")
+        out["S9"] = f"{launch} --max-session-s 2400 --plan {LANE_D}/plans/dat_s9_can15_f0.1.json --out <dir>"
+        out["P10"] = f"{launch.replace('--speed-fraction 0.1', '')} --max-session-s 7800 --plan {LANE_D}/plans/dat_p10_can15_f1.0.json --out <dir> (daytime)"
     return out
 
 
@@ -2137,7 +2179,10 @@ class PendulumAcceptance:
         return self._motion("S8", st, lambda: judge_ready(self.source.ready(st, power_cut=True, driver=self)), rack)
 
     def _gate_P7(self, st):
-        return self._motion("P7", st, lambda: judge_ready(self.source.ready(st, power_cut=True, driver=self), within_s=120.0))
+        def rack():
+            facts = self.source.power_cut(st)
+            return None if facts is None else judge_ready(facts, within_s=120.0)
+        return self._motion("P7", st, lambda: judge_ready(self.source.ready(st, power_cut=True, driver=self), within_s=120.0), rack)
 
     def _gate_P8(self, st):
         def measure():

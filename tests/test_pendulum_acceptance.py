@@ -146,7 +146,7 @@ def test_the_rack_driver_never_moves_and_says_how_each_motion_gate_would_be_meas
         assert out["status"] == "not_run", gate
         assert "never moves" in out["evidence"]["reason"] or "not scheduled" in out["evidence"]["reason"], gate
     p4 = rack.run_gate("P4")
-    assert p4["status"] == "not_run" and "rack_launch" in p4["evidence"]["command"]
+    assert p4["status"] == "not_run" and "rack_session" in p4["evidence"]["command"]  # Lane E's launcher, the one every lane uses
     with pytest.raises(ValueError, match="twin only"):
         PA.driver("pendulum_can11", "rack", faults=["P4"])
 
@@ -502,6 +502,19 @@ def test_a_bring_up_can_be_the_first_steps_of_a_session_whose_last_step_was_cras
     rack = PA.RackSource([PA.station("pendulum_can15")])
     assert rack._session_status(folder) == (False, 5.0)
     assert rack._session_status(folder, 3) == (True, 5.0) and rack._session_status(folder, 5) == (False, 5.0)
+
+
+def test_p7_on_the_rack_reads_a_power_cut_receipt(tmp_path):
+    """p7_power_cut.py (a person unplugs and replugs the rack; the agent only reads): REBOOTED, stopped and fault-free, the same position
+    (frame kept), READY within 120 s. A boot check that missed the cut (P7's fault: SAME_BOOT) or a slow read is red."""
+    def p7(verdict="REBOOTED", shift=0.0, ready_s=12.0):
+        receipt = tmp_path / f"p7_{verdict}_{shift}_{ready_s}.json"
+        receipt.write_text(json.dumps({"ready_read_s": ready_s, "boards": {"15": {
+            "verdict": verdict, "q_before": [{"q_rev": 0.0224}], "q_after": [{"q_rev": 0.0224 + shift, "mode": 0, "fault": 0}]}}}))
+        return PA.driver("pendulum_can15", "rack", sessions={"P7": receipt}).run_gate("P7")
+
+    assert p7()["status"] == "pass"
+    assert p7(verdict="SAME_BOOT")["status"] == "fail" and p7(shift=0.1)["status"] == "fail" and p7(ready_s=200.0)["status"] == "fail"
 
 
 def test_the_held_gravity_fit_needs_both_sides():
