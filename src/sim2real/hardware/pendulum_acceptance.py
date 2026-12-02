@@ -1725,7 +1725,7 @@ class RackSource:
         """The electrical ramp from a real ladder session (``--session P5=<out dir>``) run after the station's last reboot; refused
         otherwise (a power cycle undoes the electrical check: PreflightCheck's own rule)."""
         ready = self.ready_evidence(st)
-        runs = self.session("P5", st) or []
+        runs = (self.session("P5", st) or []) + (self.session("P4", st) or [])  # any ladder play of either session, after the reboot
         reboot = _utc((json.loads(Path(self.sessions.get("S8") or self.sessions.get(f"{st.slot}.S8")).read_text()) or {})
                       .get("reboot_sent_utc")) if (self.sessions.get("S8") or self.sessions.get(f"{st.slot}.S8")) else None
         after = [r for r in runs if r.get("started_utc") and reboot is not None and (_utc(r["started_utc"]) or 0) > reboot]
