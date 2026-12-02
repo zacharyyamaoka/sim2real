@@ -150,7 +150,7 @@ def test_the_rack_driver_never_moves_and_says_how_each_motion_gate_would_be_meas
         PA.driver("pendulum_can11", "rack", faults=["P4"])
 
 
-def _session(folder: Path, can_id: int, peaks_deg: list[float], volts: list[float], reason: str = "complete") -> Path:
+def _session(folder: Path, can_id: int, peaks_deg: list[float], volts: list[float], reason: str = "complete", kind: str = "samples") -> Path:
     runs = folder / "runs"
     runs.mkdir(parents=True)
     for i, (peak, volt) in enumerate(zip(peaks_deg, volts)):
@@ -160,9 +160,9 @@ def _session(folder: Path, can_id: int, peaks_deg: list[float], volts: list[floa
         measured[50] -= math.radians(peak)
         voltage = np.full_like(t, 36.0)
         voltage[60] = volt
-        np.savez(runs / f"s{i:02d}_can{can_id}_samples.npz", t=t, q_target=target, q=measured, voltage=voltage, fault=np.zeros_like(t),
+        np.savez(runs / f"s{i:02d}_can{can_id}_{kind}.npz", t=t, q_target=target, q=measured, voltage=voltage, fault=np.zeros_like(t),
                  mode=np.full_like(t, 10.0))
-        (runs / f"s{i:02d}_can{can_id}_samples.json").write_text(json.dumps({"reason": reason}))
+        (runs / f"s{i:02d}_can{can_id}_{kind}.json").write_text(json.dumps({"reason": reason}))
     return folder
 
 
@@ -179,6 +179,21 @@ def test_the_rack_scores_a_recorded_session_from_the_runners_own_samples(tmp_pat
     empty = tmp_path / "empty"
     (empty / "runs").mkdir(parents=True)
     assert PA.driver("pendulum_can11", "rack", sessions={"P4": empty}).run_gate("P4")["status"] == "not_run"
+
+
+def test_a_waypoints_session_scores_like_a_samples_one(tmp_path):
+    """CAN 15's ladder plays the runner's waypoints kind (s01_can15_waypoints.npz): its session scores, and a camera clip or another
+    board's run beside it is not read (2026-12-02, Lane C)."""
+    good = _session(tmp_path / "wp", 15, [0.5, 1.2], [36.5, 37.0], kind="waypoints")
+    (good / "runs" / "s00_can15_waypoints.cam_218622276036.mp4").write_bytes(b"")
+    _session(tmp_path / "other", 11, [9.0], [43.9])
+    for npz in (tmp_path / "other" / "runs").glob("*.npz"):
+        npz.rename(good / "runs" / npz.name.replace("s00", "s09"))
+    rack = PA.driver("pendulum_can15", "rack", sessions={"P4": good, "P5": good})
+    p4, p5 = rack.run_gate("P4"), rack.run_gate("P5")
+    assert p4["status"] == "pass" and p5["status"] == "pass"
+    assert next(m for m in p4["measurements"] if m["name"] == "peak_tracking_error_deg")["value"] == pytest.approx(1.2, abs=1e-6)
+    assert next(m for m in p5["measurements"] if m["name"] == "peak_bus_voltage_v")["value"] == 37.0
 
 
 REAL_SWEEP = Path("/archive/datasets/bam_rig/rack_2026-11-30/can11_speed_sweep_v2/real/can11_speed_sweep_v2_1130")
