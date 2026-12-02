@@ -1551,7 +1551,18 @@ class RackSource:
         try:
             doc = json.loads((Path(folder) / "session.json").read_text())
         except (OSError, ValueError):
-            return None, None
+            # WHY (2026-12-02, P9's SIGKILL): a killed session never writes its session.json, but each finished run wrote its own
+            # runs/*.json; such a session did not complete, and its runs (in order) say which steps did
+            runs = sorted(Path(folder).glob("runs/s*_can*_*.json")) if Path(folder).is_dir() else []
+            runs = [r for r in runs if ".cam_" not in r.name]
+            if not runs:
+                return None, None
+            reasons = [json.loads(r.read_text()).get("reason") for r in runs]
+            walls = [float(np.nanmin(np.load(r.with_suffix(".npz"))["wall"])) for r in runs[:1] if r.with_suffix(".npz").is_file()
+                     and "wall" in np.load(r.with_suffix(".npz")).files]
+            done = first_steps is not None and len(reasons) >= (first_steps + 1) // 2 and all(
+                x == "complete" for x in reasons[:(first_steps + 1) // 2])
+            return (True if done else False), (walls[0] if walls else None)
         steps = [step for step in doc.get("steps", [])[:first_steps] if step.get("kind") != "pause"]
         complete = (doc.get("status") == "complete" or first_steps is not None) and bool(steps) and all(
             step.get("status") == "complete" for step in steps)

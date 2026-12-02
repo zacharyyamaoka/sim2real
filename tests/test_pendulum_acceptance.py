@@ -504,6 +504,15 @@ def test_a_bring_up_can_be_the_first_steps_of_a_session_whose_last_step_was_cras
     rack = PA.RackSource([PA.station("pendulum_can15")])
     assert rack._session_status(folder) == (False, 5.0)
     assert rack._session_status(folder, 3) == (True, 5.0) and rack._session_status(folder, 5) == (False, 5.0)
+    # a SIGKILLed session (P9's crash) never writes session.json: its finished runs' own records say which steps completed
+    twin = PA.TwinStation(PA.station("pendulum_can15"))
+    killed = PA.write_session(tmp_path / "killed", 15, [twin.staircase("h", **PA.STAIRCASE_HOME) for _ in range(3)])
+    for npz in (killed / "runs").glob("*.npz"):
+        data = dict(np.load(npz))
+        data["wall"] = np.full_like(data["t"], 7.0)
+        np.savez(npz, **data)
+    assert rack._session_status(killed) == (False, 7.0)
+    assert rack._session_status(killed, 5) == (True, 7.0) and rack._session_status(killed, 7) == (False, 7.0)
 
 
 def test_p7_on_the_rack_reads_a_power_cut_receipt(tmp_path):
