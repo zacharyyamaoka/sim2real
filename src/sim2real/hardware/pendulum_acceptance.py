@@ -431,6 +431,9 @@ def judge_camera_sign(st: Station, track: Mapping[str, Any] | None, description_
 
 def judge_camera_zero(st: Station, track: Mapping[str, Any] | None) -> dict:
     """P3 on the rack: where the strip hangs plumb (the plate's vertical) in the encoder's frame, against the stored hanging zero."""
+    if str((track or {}).get("reference", "")).startswith("none"):
+        return not_run("the camera track has no vertical reference (a single tag on the link): it proves tracking, not the hanging zero",
+                       track=(track or {}).get("session"))
     fit = camera_fit(st, track)
     offset = None if fit is None or fit["plumb_q_deg"] is None else fit["plumb_q_deg"] - math.degrees(st.bottom_rad)
     out = judge_hanging_zero(offset)

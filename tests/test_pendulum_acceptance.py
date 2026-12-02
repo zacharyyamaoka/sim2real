@@ -374,6 +374,8 @@ def test_s3_and_p3_on_the_rack_read_a_camera_track(tmp_path):
     assert PA.judge_camera_sign(st, _track(11, 14.9), description_sign=-1)["status"] == "fail"  # the flipped-motor fault
     assert PA.judge_camera_sign(st, _track(11, 14.9), description_sign=1)["status"] == "pass"
     assert PA.judge_camera_zero(st, {"rows": []})["status"] == "fail"  # no frames: fail closed
+    single = dict(_track(11, 14.9), reference="none (a single tag: no plumb)")
+    assert PA.judge_camera_zero(st, single)["status"] == "not_run"  # no vertical reference: never a P3 pass or fail
 
 
 def test_p9_on_the_rack_reads_a_crash_receipt_and_the_next_session(tmp_path):
