@@ -274,6 +274,78 @@ def test_p1_and_s4_score_a_session_of_the_rack_staircase_proved_on_the_twin(tmp_
     assert PA.driver(deployment, "rack").run_gate("P1")["status"] == "not_run"  # no session: a motion gate, never a pass
 
 
+@pytest.mark.parametrize("deployment", ["pendulum_can11", "pendulum_can15"])
+def test_s8_p2_and_r2_score_a_reboot_receipt_and_the_sessions_around_it(tmp_path, deployment):
+    """S8 / P2 on the rack (reboot_check.py's receipt: classify_boot of the boot stamps around a d reset, the home session before and the
+    bring-up session after): REBOOTED, the after-session complete and started after the reboot, and its first home within 1 deg of the
+    homes before. Sim first on the twin; red when the boot check says SAME_BOOT (S8's fault) or the frame came back a rotor turn off."""
+    st = PA.station(deployment)
+
+    def case(name, verdict="REBOOTED", lose_turn=False):
+        twin = PA.TwinStation(st)
+        before = PA.write_session(tmp_path / name / "before", st.can_id,
+                                  [twin.staircase("home", **PA.STAIRCASE_HOME) for _ in range(3)], start_wall=1000.0)
+        twin.power_cycle()
+        if not lose_turn:  # booted hanging at its bottom: the absolute rotor encoder lands on the same rotor turn
+            twin.encoder_offset -= PA.ROTOR_TURN_RAD
+        after = PA.write_session(tmp_path / name / "after", st.can_id,
+                                 [twin.staircase("home", **PA.STAIRCASE_HOME) for _ in range(2)], start_wall=2000.0)
+        receipt = tmp_path / name / "receipt.json"
+        receipt.write_text(json.dumps({"can_id": st.can_id, "verdict": verdict, "reboot_sent_utc": PA._iso(1500.0),
+                                       "before_session": str(before), "after_session": str(after)}))
+        rack = PA.driver(deployment, "rack", sessions={"S8": receipt})
+        return rack.run_gate("servo.S8"), rack.run_gate("P2")
+
+    s8, p2 = case("good")
+    assert s8["status"] == "pass" and p2["status"] == "pass", (s8, p2)
+    assert case("same", verdict="SAME_BOOT")[0]["status"] == "fail"  # the boot check lies: S8 red
+    s8_lost, p2_lost = case("lost", lose_turn=True)
+    assert s8_lost["status"] == "fail" and p2_lost["status"] == "fail"  # READY not re-established: a rotor turn off
+    assert PA.driver(deployment, "rack").run_gate("P2")["status"] == "not_run"  # no receipt: never a pass
+
+
+def test_r2_needs_every_station_ready_after_its_reboot(tmp_path):
+    receipts = {}
+    for deployment, slot in (("pendulum_can11", "shoulder_pendulum"), ("pendulum_can15", "wrist_pendulum")):
+        st = PA.station(deployment)
+        twin = PA.TwinStation(st)
+        before = PA.write_session(tmp_path / slot / "b", st.can_id, [twin.staircase("h", **PA.STAIRCASE_HOME)], start_wall=1000.0)
+        twin.power_cycle()
+        twin.encoder_offset -= PA.ROTOR_TURN_RAD
+        after = PA.write_session(tmp_path / slot / "a", st.can_id, [twin.staircase("h", **PA.STAIRCASE_HOME)], start_wall=2000.0)
+        receipts[f"{slot}.S8"] = tmp_path / slot / "r.json"
+        receipts[f"{slot}.S8"].write_text(json.dumps({"can_id": st.can_id, "verdict": "REBOOTED", "reboot_sent_utc": PA._iso(1500.0),
+                                                      "before_session": str(before), "after_session": str(after)}))
+    assert PA.driver("one-dof-test-rack", "rack", sessions=receipts).run_gate("R2")["status"] == "pass"
+    one = {k: v for k, v in receipts.items() if k.startswith("wrist")}
+    assert PA.driver("one-dof-test-rack", "rack", sessions=one).run_gate("R2")["status"] == "fail"  # one station left unhomed
+
+
+def test_p11_on_the_rack_reads_robot_activity_and_never_claims_remote_control(tmp_path, monkeypatch):
+    """P11's own computer and fleet presence come from Robot Activity (its sampler heartbeat; the deployed registry's brain), no new
+    viewer; remote control has no mechanism for a pendulum station, so P11 is partial at best. A stopped heartbeat (P11's fault) is red."""
+    import os
+    import time as clock
+
+    registry = tmp_path / "robots.py"
+    registry.write_text('def _pendulum(name, can, joint, station):\n    return Robot(name=name, brain="%s workstation")\n'
+                        'RACK_WRIST_PENDULUM = _pendulum("rack_wrist_pendulum", 15, "wrist", "can15")\n' % os.uname().nodename)
+    monkeypatch.setattr(PA, "ACTIVITY_REGISTRY", registry)
+    monkeypatch.setattr(PA, "ACTIVITY", tmp_path / "activity")
+    beat = tmp_path / "activity" / "rack_wrist_pendulum" / "latest.json"
+    beat.parent.mkdir(parents=True)
+
+    def p11(age_s):
+        beat.write_text(json.dumps({"robot": "rack_wrist_pendulum", "t": clock.time() - age_s}))
+        return PA.driver("pendulum_can15", "rack").run_gate("P11")
+
+    fresh = p11(5.0)
+    outcome = {m["name"].split(":")[0]: m["outcome"] for m in fresh["measurements"]}
+    assert fresh["status"] == "partial" and outcome["own computer"] == "pass" and outcome["in the fleet view"] == "pass"
+    assert outcome["remote control"] == "not_run"
+    assert p11(600.0)["status"] == "fail"  # the heartbeat stopped
+
+
 def test_the_held_gravity_fit_needs_both_sides():
     holds = [{"q_rad": q, "tau_nm": 2.0 * math.sin(q - 0.2), "side": 1.0} for q in (0.0, 0.3, 0.6, 0.9)]
     assert PA.fit_held_gravity(holds) is None and PA.fit_held_gravity([]) is None

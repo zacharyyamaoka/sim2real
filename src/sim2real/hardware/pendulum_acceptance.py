@@ -58,6 +58,11 @@ RACK_TWIN = Path(os.environ.get("BAM_RACK_TWIN_DIR", "/home/bam/bam_ws/src/dev/b
 EVIDENCE = Path(os.environ.get("RACK_ACCEPTANCE_EVIDENCE", "/archive/datasets/bam_rig/rack_acceptance"))
 # WHY separate roots for the twin: a twin run is not the robot, so it never becomes the deployment's latest.json (which Deployment DB
 # reads as the robot's) nor touches the robot's stamped robot_bt state
+# Robot Activity (the fleet's activity monitor; P11's own computer and fleet presence): its sampler's per-robot heartbeat and the deployed
+# router's robot registry (bam_robot_activity robots.py: rack_shoulder_pendulum / rack_wrist_pendulum, brain "bam-GPU workstation")
+ACTIVITY = Path(os.environ.get("ROBOT_ACTIVITY_DIR", "/archive/datasets/bam_rig/activity"))
+ACTIVITY_REGISTRY = Path(os.environ.get("ROBOT_ACTIVITY_REGISTRY", "/home/bam/.local/opt/robot-activity-router/current/src/dev/"
+                                                                   "bam_robot_activity/bam_robot_activity/robots.py"))
 TWIN_RESULTS = Path(os.environ.get("ROBOT_ACCEPTANCE_TWIN", "~/.local/share/robot_acceptance_twin")).expanduser()
 TWIN_STATE = Path(os.environ.get("ROBOT_BT_STATE_TWIN", "~/.local/share/robot_bt/twin")).expanduser()
 
@@ -341,6 +346,38 @@ def judge_staircase_homes(st: Station, runs: Iterable[Mapping[str, Any]] | None,
     return out
 
 
+def session_bottoms(runs: Iterable[Mapping[str, Any]]) -> list[float]:
+    """The fitted gravity bottom of every home-sized staircase in a session, in order (board frame)."""
+    out = []
+    for run in runs:
+        if run.get("kind", "staircase") != "staircase":
+            continue
+        if not math.isclose(float((run.get("args") or {}).get("amplitude_rad") or 0.0), STAIRCASE_HOME["amplitude_rad"]):
+            continue
+        fit = fit_held_gravity(staircase_holds(run))
+        if fit is not None:
+            out.append(fit["bottom_rad"])
+    return out
+
+
+def ready_after_reboot(receipt: Mapping[str, Any] | None, before: list[dict] | None, after: list[dict] | None,
+                       after_complete: bool | None, after_started_s: float | None) -> dict:
+    """The facts S8 / P2 / R2 judge after a real reboot: the boot verdict (robot_diagnostics classify_boot, in the receipt), the bring-up
+    session after it (the runner's preflight, then the home staircases) and READY measured: the bottom found after the reboot against
+    the bottom found before it (the joint frame agrees with gravity; |difference| in deg)."""
+    receipt = dict(receipt or {})
+    b0, b1 = session_bottoms(before or []), session_bottoms(after or [])
+    sent = _utc(receipt.get("reboot_sent_utc"))
+    fresh = sent is not None and after_started_s is not None and after_started_s > sent
+    frame = None if not b0 or not b1 else abs(math.degrees(math.remainder(b1[0] - float(np.median(b0)), 2 * math.pi)))
+    return {"boot": receipt.get("verdict"), "preflight": "SUCCESS" if (after_complete and fresh and b1) else
+            f"FAILURE (after-session complete={after_complete}, started after the reboot={fresh}, homes fitted={len(b1)})",
+            "frame_error_deg": frame, "elapsed_s": None if not fresh else round(after_started_s - sent, 1),
+            "bottom_before_rad": None if not b0 else round(float(np.median(b0)), 6), "bottom_after_rad": None if not b1 else round(b1[0], 6),
+            "reboot_sent_utc": receipt.get("reboot_sent_utc"), "decision": receipt.get("decision"),
+            "frame_reference": "gravity: the first home after the reboot against the median home before it"}
+
+
 def judge_faults(runs: Iterable[Mapping[str, Any]]) -> dict:
     """S5 / S9 / P10: robot_diagnostics stock.health.fault_codes over the runs' fault channels (hard faults 32-50, watchdog)."""
     from robot_diagnostics.data import Trajectory  # noqa: PLC0415  WHY lazy: the checks layer sits above sim2real
@@ -427,16 +464,27 @@ def judge_ready(ready: Mapping[str, Any] | None, *, within_s: float | None = Non
     return answer(out, {k: v for k, v in ready.items() if k not in ("frame_error_deg",)})
 
 
-def judge_stamped_state(state: Mapping[str, Any] | None, *, max_age_s: float = 600.0) -> dict:
-    """P11: the stamped state part is measured; own computer, fleet viewer and remote control have no check yet (partial)."""
-    state = dict(state or {})
+FLEET_HEARTBEAT_MAX_S = 60.0  # Robot Activity's sampler writes every 10 s (robot-activity-sampler.service)
+
+
+def judge_stamped_state(state: Mapping[str, Any] | None, *, max_age_s: float = 600.0, fleet: Mapping[str, Any] | None = None) -> dict:
+    """P11: the stamped state, and (when `fleet` is given: the rack) own computer and fleet presence from Robot Activity; remote control
+    has no mechanism for the pendulum stations (Robot Activity's runner serves the arm only), so it stays not_run: P11 is partial."""
+    state, fleet = dict(state or {}), dict(fleet or {})
     age = state.get("age_s")
+    own = measurement("own computer", None, "", outcome="not_run")
+    seen = measurement("in the fleet viewer", None, "", outcome="not_run")
+    if fleet:
+        own = measurement("own computer: the fleet registry's brain is this host", bool(fleet.get("brain")) and bool(fleet.get("host"))
+                          and str(fleet["brain"]).split()[0] == fleet["host"])
+        seen = measurement("in the fleet view: Robot Activity heartbeat age", fleet.get("heartbeat_age_s"), "s", high=FLEET_HEARTBEAT_MAX_S)
     return answer([measurement("stamped state saved and loads", bool(state.get("loads"))),
-                   measurement("state age", age, "s", high=max_age_s),
-                   measurement("own computer", None, "", outcome="not_run"),
-                   measurement("in the fleet viewer", None, "", outcome="not_run"),
+                   measurement("state age", age, "s", high=max_age_s), own, seen,
                    measurement("remote control", None, "", outcome="not_run")],
-                  {**state, "not_measured": "own computer, fleet viewer (none exists yet), remote control: no check proves them"})
+                  {**state, **({"fleet": fleet} if fleet else {}),
+                   "not_measured": "remote control: nothing commands a pendulum station remotely (Robot Activity's runner and rackq serve "
+                                   "the arm; a station runs as a hand-launched rack-session unit)" + ("" if fleet else
+                                   "; own computer and fleet view are read on the rack only (Robot Activity)")})
 
 
 # =========================================================================== held-effort gravity (P1, S4, T6): one procedure, twin and rack
@@ -1379,6 +1427,43 @@ class RackSource:
                                session_started_utc=min((r["started_utc"] for r in runs if r.get("started_utc")), default=None))
         return answer(out["measurements"], out["evidence"])
 
+    def _session_status(self, folder: Path | None) -> tuple[bool | None, float | None]:
+        """(every planned step complete, the session's start wall time) from its session.json; (None, None) without one."""
+        if folder is None:
+            return None, None
+        try:
+            doc = json.loads((Path(folder) / "session.json").read_text())
+        except (OSError, ValueError):
+            return None, None
+        complete = doc.get("status") == "complete" and all(step.get("status") == "complete" for step in doc.get("steps", [])
+                                                         if step.get("kind") != "pause")
+        return complete, (float(doc["start_wall"]) if doc.get("start_wall") is not None else None)
+
+    def reboot(self, st: Station) -> dict | None:
+        """The facts after a real reboot (``--session S8=<reboot receipt>``, reboot_check.py: boot stamps before / after, classify_boot,
+        and the sessions before and after it), or None without a receipt."""
+        path = self.sessions.get("S8") or self.sessions.get(f"{st.slot}.S8") or self.sessions.get(f"{st.slot}.P2")
+        if path is None:
+            return None
+        try:
+            receipt = json.loads(Path(path).read_text())
+        except (OSError, ValueError) as error:
+            return {"boot": None, "preflight": f"FAILURE (unreadable receipt: {error})", "frame_error_deg": None}
+        if int(receipt.get("can_id") or -1) != st.can_id:
+            return {"boot": None, "preflight": f"FAILURE (the receipt is CAN {receipt.get('can_id')}'s, not {st.can_id}'s)",
+                    "frame_error_deg": None}
+        before = after = None
+        if receipt.get("before_session"):
+            self.sessions[f"_before{st.can_id}"] = Path(receipt["before_session"])
+            before = self.session(f"_before{st.can_id}", st)
+        if receipt.get("after_session"):
+            self.sessions[f"_after{st.can_id}"] = Path(receipt["after_session"])
+            after = self.session(f"_after{st.can_id}", st)
+        complete, started = self._session_status(Path(receipt["after_session"]) if receipt.get("after_session") else None)
+        out = ready_after_reboot(receipt, before, after, complete, started)
+        out.update(receipt=str(path), before_session=receipt.get("before_session"), after_session=receipt.get("after_session"))
+        return out
+
     def held_out(self, st: Station, gate: str = "P6") -> tuple[dict | None, dict, str | None]:
         """(the station's held-out record or None, its FIDELITY_RECORDS entry, a reason when it cannot be read)."""
         entry = dict(FIDELITY_RECORDS.get(st.deployment) or {})
@@ -1454,18 +1539,45 @@ class RackSource:
                                session_started_utc=min((r["started_utc"] for r in runs if r.get("started_utc")), default=None))
         return out
 
+    def fleet(self, st: Station) -> dict:
+        """Robot Activity's view of the station (no new viewer: its sampler heartbeat and its fleet registry, which the router and the
+        W&B robot-activity-fleet push read): the heartbeat's age, and the registry's brain against this host."""
+        robot = f"rack_{st.slot}"
+        out: dict[str, Any] = {"robot": robot, "host": os.uname().nodename, "heartbeat": str(ACTIVITY / robot / "latest.json")}
+        try:
+            beat = json.loads((ACTIVITY / robot / "latest.json").read_text())
+            out.update(heartbeat_age_s=round(time.time() - float(beat["t"]), 1), heartbeat_robot=beat.get("robot"),
+                       heartbeat_state=beat.get("state"))
+            if beat.get("robot") != robot:
+                out["heartbeat_age_s"] = None
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            out.update(heartbeat_age_s=None, heartbeat_error=f"{type(error).__name__}: {error}")
+        try:  # the deployed router's registry (robots.py FLEET), read as text: sim2real never imports the rig's packages
+            text = ACTIVITY_REGISTRY.read_text()
+            if f'"{robot}"' not in text:
+                raise ValueError(f"{robot} is not in the registry")
+            # the rack stations are built by one factory (_pendulum(name, can, ...)); its brain is theirs, else the robot's own block
+            factory = f'_pendulum("{robot}"' in text and "def _pendulum" in text
+            block = text[text.index("def _pendulum") if factory else text.index(f'"{robot}"'):]
+            out["brain"] = block.split('brain="', 1)[1].split('"', 1)[0]
+            out["registry"] = str(ACTIVITY_REGISTRY)
+        except (OSError, ValueError, IndexError) as error:
+            out.update(brain=None, registry_error=f"{type(error).__name__}: {error}")
+        return out
+
     def stamped_state(self, st: Station, driver: Any) -> dict:
         from robot_bt import session  # noqa: PLC0415
 
         name = driver.state_name(st)
         driver.save_state(st)
+        fleet = self.fleet(st)
         try:
             session.load_state(name)
         except Exception as error:  # noqa: BLE001
-            return judge_stamped_state({"loads": False, "error": f"{type(error).__name__}: {error}", "name": name})
+            return judge_stamped_state({"loads": False, "error": f"{type(error).__name__}: {error}", "name": name}, fleet=fleet)
         saved = driver.saved_at.get(name)
         return judge_stamped_state({"loads": saved is not None, "age_s": None if saved is None else round(time.time() - saved, 3),
-                                    "name": name, "path": str(session.state_dir(name) / "latest.json")})
+                                    "name": name, "path": str(session.state_dir(name) / "latest.json")}, fleet=fleet)
 
 
 MOTION = {"S3", "S4", "S6", "S7", "S8", "S9", "P1", "P2", "P3", "P6", "P7", "P8", "P9", "P10", "R2"}
@@ -1483,7 +1595,7 @@ def ready_to_run(st: Station) -> dict[str, str]:
     return out
 
 
-def write_session(out_dir: str | Path, can_id: int, runs: Iterable[Mapping[str, Any]]) -> Path:
+def write_session(out_dir: str | Path, can_id: int, runs: Iterable[Mapping[str, Any]], *, start_wall: float | None = None) -> Path:
     """Runs in the rack runner's session layout (runs/sNN_can<id>_<kind>.npz + .json): a twin session the rack's scorers read like a
     real one (sim first: the procedure and its scorer are proved on the twin before the rack moves)."""
     folder = Path(out_dir)
@@ -1494,6 +1606,9 @@ def write_session(out_dir: str | Path, can_id: int, runs: Iterable[Mapping[str, 
         np.savez(stem.with_suffix(".npz"), **arrays)
         stem.with_suffix(".json").write_text(json.dumps({"kind": run.get("kind"), "can_id": can_id, "reason": run.get("reason"),
                                                          "args": run.get("args") or {}, "twin": True}, indent=1))
+    if start_wall is not None:  # the session's own record (session.json): its start and every step's status
+        (folder / "session.json").write_text(json.dumps({"status": "complete", "start_wall": start_wall, "twin": True,
+                                                         "steps": [{"kind": "staircase", "status": "complete"} for _ in (folder / "runs").glob("*.npz")]}))
     return folder
 
 
@@ -1694,7 +1809,14 @@ class PendulumAcceptance:
         return self._motion("S4", st, lambda: self.source.homing(st), lambda: self.source.homing(st))
 
     def _gate_P2(self, st):
-        return self._motion("P2", st, lambda: judge_ready(self.source.ready(st, cold=True, driver=self)))
+        def rack():  # "from cold" on the rack: a board reboot (d reset), never a supply cut (the rack shares the arm's 36 V; P7)
+            facts = self.source.reboot(st)
+            if facts is None:
+                return None
+            out = judge_ready({k: v for k, v in facts.items() if k != "boot"})
+            out["measurements"].insert(0, measurement("from cold: the board rebooted before the bring-up", facts.get("boot") == "REBOOTED"))
+            return answer(out["measurements"], {**out["evidence"], "cold": "a board reboot (d reset); the supply stays on (P7 is the cut)"})
+        return self._motion("P2", st, lambda: judge_ready(self.source.ready(st, cold=True, driver=self)), rack)
 
     def _gate_P3(self, st):
         return self._motion("P3", st, lambda: self.source.hanging_zero(st))
@@ -1722,7 +1844,10 @@ class PendulumAcceptance:
         return self._motion("S7", st, lambda: self.source.thermal(st))
 
     def _gate_S8(self, st):
-        return self._motion("S8", st, lambda: judge_ready(self.source.ready(st, power_cut=True, driver=self)))
+        def rack():
+            facts = self.source.reboot(st)
+            return None if facts is None else judge_ready(facts)
+        return self._motion("S8", st, lambda: judge_ready(self.source.ready(st, power_cut=True, driver=self)), rack)
 
     def _gate_P7(self, st):
         return self._motion("P7", st, lambda: judge_ready(self.source.ready(st, power_cut=True, driver=self), within_s=120.0))
@@ -1768,7 +1893,14 @@ class PendulumAcceptance:
                 rows.append((each, judge_ready(self.source.ready(each, cold=True, driver=self))))
             return answer([dict(m, name=f"{s.slot}: {m['name']}") for s, a in rows for m in a["measurements"]],
                           {s.slot: a["evidence"] for s, a in rows})
-        return self._motion("R2", st, measure)
+        def rack():
+            rows = [(each, self._gate_P2(each)) for each in self.stations.values()]
+            if all(a["status"] == "not_run" for _, a in rows):
+                return None
+            return answer([dict(m, name=f"{s.slot}: {m['name']}") for s, a in rows for m in a["measurements"]]
+                          + [measurement(f"{s.slot}: measured", a["status"] != "not_run") for s, a in rows],
+                          {s.slot: a["evidence"] for s, a in rows})
+        return self._motion("R2", st, measure, rack)
 
 
 def driver(deployment: str, backend: str = "twin", *, faults: Iterable[str] = (), sim: str = "analytical", seed: int = 0,
@@ -1848,7 +1980,7 @@ if __name__ == "__main__":
     raise SystemExit(_main())
 
 
-__all__ = ["FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
+__all__ = ["ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
            "judge_staircase_homes", "staircase_holds", "staircase_targets", "write_session", "PendulumAcceptance", "RackSource", "SLOTS", "Station", "TwinSource", "TwinStation", "answer",
            "driver", "judge_bus", "judge_config", "judge_faults", "judge_gravity", "judge_hanging_zero", "judge_homing", "judge_identity",
            "judge_ready", "judge_servo_gates", "judge_sign", "judge_stamped_state", "judge_thermal", "judge_tracking", "measurement",
