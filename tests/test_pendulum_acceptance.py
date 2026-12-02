@@ -266,6 +266,24 @@ def test_the_rack_reads_identity_health_and_the_slots_from_the_stock_diagnostics
     assert silent.run_gate("servo.S2")["status"] == "not_run"  # no record given to diff against
 
 
+def test_a_rack_ladder_records_unmeasured_bringup_gates_as_not_run_never_fail(roots, monkeypatch):
+    """`run --ladder` on the rack (2026-12-02, the dispatcher's bug): the tree's PreflightCheck cannot home a rack this driver never
+    moves, and S3 read FAIL with nothing measured. Not measured is not_run: the servo is amber, never red."""
+    def fake_run(command, **kwargs):
+        if "config-check" in command:
+            return SimpleNamespace(stdout="CAN 11 config: OK\n", stderr="", returncode=0)
+        return SimpleNamespace(stdout=_diagnose_lines(), stderr="", returncode=0)
+
+    monkeypatch.setattr(PA.subprocess, "run", fake_run)
+    record = roots / "record.json"
+    record.write_text("{}")
+    servo, pendulum = run_ladder(("pendulum_can11", "pendulum"), robot=PA.driver("pendulum_can11", "rack", record=record,
+                                                                              evidence_dir=roots / "evidence"))
+    assert servo.gate("S3").status == "not_run" and "never moves" in servo.gate("S3").evidence["reason"]
+    assert servo.verdict == "amber" and pendulum.verdict == "amber"
+    assert not [g.id for r in (servo, pendulum) for g in r.gates if g.status == "fail"]
+
+
 def test_a_read_only_rack_pass_saves_a_real_partial_result(roots, monkeypatch):
     def fake_run(command, **kwargs):
         if "config-check" in command:

@@ -1171,6 +1171,13 @@ class PendulumAcceptance:
         self.saved_at: dict[str, float] = {}
         self._boot_seen: dict[str, int] = {}
         self.acceptance_mode = source.mode
+        # WHY (2026-12-02, a rack `--ladder` run recorded S3 FAIL with nothing measured): when this driver refuses a motion the tree
+        # asked for (PreflightCheck's Home on the rack), it says why here, and robot_skills' RunGate records not_run, not fail
+        self.motion_refused = ""
+
+    def _refuse(self, why: str) -> bool:
+        self.motion_refused = why
+        return False
 
     # ---- robot_skills' DAT
     def run_gate(self, gate_id: str) -> dict:
@@ -1206,15 +1213,19 @@ class PendulumAcceptance:
     # ---- robot_bt's driver protocol (PreflightCheck)
     def home(self) -> bool:
         if isinstance(self.source, RackSource):
-            return False  # WHY: this driver never moves the rack; homing is the motion lane's (homing_agent run_real.py)
+            # WHY: this driver never moves the rack; homing is the motion lane's (homing_agent run_real.py)
+            return self._refuse("this driver never moves the rack (Home is the motion lane's: homing_agent run_real.py)")
         # WHY always home here: the tree (EnsureHomed, HandlePowerCycle) decides WHEN; a stale zero after a power cut is the fault
         return all(self.source.plant(st).home() is not None for st in self.stations.values())
 
     def calibrate(self) -> bool:
-        return not isinstance(self.source, RackSource)
+        if isinstance(self.source, RackSource):
+            return self._refuse("this driver never moves the rack (calibrate)")
+        return True
 
     def execute_joint_trajectory(self, name: str, time_factor: float) -> dict:
         if isinstance(self.source, RackSource):
+            self._refuse("this driver never moves the rack (warm-up trajectory)")
             return {"ok": False, "reason": "this driver never moves the rack"}
         answers = [self.source.warm_up(st, float(time_factor)) for st in self.stations.values()]
         if not all(a.get("ok") for a in answers):
