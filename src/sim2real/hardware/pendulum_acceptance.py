@@ -1071,7 +1071,7 @@ class TwinStation:
             q0 = self.raw()
             target = staircase_targets(q0, amplitude_rad, steps, speed_rad_s, hold_s)
             n = int(round((target.duration_s + 0.3) / self.period_s))  # type: ignore[attr-defined]
-            rows = {k: np.empty(n) for k in ("t", "q_target", "q", "tau", "voltage", "fault", "mode", "q_camera")}
+            rows = {k: np.empty(n) for k in ("t", "q_target", "q", "tau", "voltage", "fault", "mode", "q_camera", "temp_c")}
             for i in range(n):
                 local = i * self.period_s
                 q_c, qd_c = target(local)
@@ -1084,6 +1084,7 @@ class TwinStation:
                 rows["voltage"][i] = self.st.bus_supply_v + 0.05 * max(0.0, -power) - 0.016 * max(0.0, power)
                 rows["fault"][i], rows["mode"][i] = 0.0, 10.0
                 self._heat(abs(tau_phys) / self.st.kt_nm_a, self.period_s)
+                rows["temp_c"][i] = self.thermistor_c
         finally:
             self.zero = saved
         out = {"name": name, "kind": "staircase", "reason": "complete", "time_factor": None, **rows,
@@ -1589,6 +1590,38 @@ class RackSource:
         out["evidence"]["run"] = str(path)
         return out
 
+    def duty(self, st: Station, gate: str, minutes: float) -> dict | None:
+        """S9 / P10 from a duty-cycle session (``--session S9=<out dir>``): every run's fault channel (stock fault_codes), the board
+        temperature under the winding cap (no motor thermistor on the rack: the board's is the bound), the span of the session against
+        `minutes`, and S9's homing drift (first vs last home staircase) or P10's tracking drift (first vs last tape's peak error)."""
+        runs = self.session(gate, st)
+        if runs is None:
+            return None
+        faults = judge_faults(runs)
+        walls = [float(np.nanmin(r["t"])) for r in runs if r.get("t") is not None and len(r["t"])]
+        complete, started = self._session_status(self.sessions.get(gate) or self.sessions.get(f"{st.slot}.{gate}"))
+        doc = {}
+        try:
+            doc = json.loads((Path(self.sessions.get(gate) or self.sessions.get(f"{st.slot}.{gate}")) / "session.json").read_text())
+        except (OSError, ValueError, TypeError):
+            pass
+        span_min = None if doc.get("start_wall") is None or doc.get("end_wall") is None else (float(doc["end_wall"]) - float(doc["start_wall"])) / 60.0
+        temps = [float(np.nanmax(r["temp_c"])) for r in runs if r.get("temp_c") is not None and np.isfinite(r["temp_c"]).any()]
+        out = faults["measurements"] + [measurement("every planned step complete", bool(complete)),
+                                        measurement("duty span", span_min, "min", low=minutes),
+                                        measurement("peak board temperature", max(temps) if temps else None, "degC", high=st.winding_cap_c)]
+        if gate == "S9":
+            bottoms = session_bottoms(runs)
+            drift = None if len(bottoms) < 2 else 1000.0 * abs(bottoms[-1] - bottoms[0])
+            out.append(measurement("homing drift (first vs last home)", drift, "mrad", high=st.stop_allocation_mrad))
+        else:
+            tapes = [r for r in runs if r.get("kind") in ("waypoints", "samples") and r.get("q_target") is not None]
+            peaks = [peak_tracking_error_deg(r) for r in tapes]
+            drift = None if len(peaks) < 2 or not peaks[0] else 100.0 * abs(peaks[-1] - peaks[0]) / peaks[0]
+            out.append(measurement("tracking drift (first vs last tape)", drift, "%", high=20.0))
+        return answer(out, {**faults["evidence"], "session": str(self.sessions.get(gate) or self.sessions.get(f"{st.slot}.{gate}")),
+                            "runs": len(runs)})
+
     def crash(self, st: Station) -> dict | None:
         """P9 from p9_crash.py's receipt (``--session P9=<receipt.json>``) and the two sessions it names; None without one."""
         path = self.sessions.get("P9") or self.sessions.get(f"{st.slot}.P9")
@@ -2026,10 +2059,10 @@ class PendulumAcceptance:
         return self._motion("P9", st, measure, lambda: self.source.crash(st))
 
     def _gate_S9(self, st):
-        return self._motion("S9", st, lambda: self.source.duty(st, 30.0, 5.0, "S9"))
+        return self._motion("S9", st, lambda: self.source.duty(st, 30.0, 5.0, "S9"), lambda: self.source.duty(st, "S9", 30.0))
 
     def _gate_P10(self, st):
-        return self._motion("P10", st, lambda: self.source.duty(st, 120.0, 15.0, "P10"))
+        return self._motion("P10", st, lambda: self.source.duty(st, 120.0, 15.0, "P10"), lambda: self.source.duty(st, "P10", 120.0))
 
     def _gate_R2(self, st):
         def measure():

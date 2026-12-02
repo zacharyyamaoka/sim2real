@@ -417,6 +417,29 @@ def test_s7_on_the_rack_reads_a_thermal_run_and_refuses_one_older_than_the_reass
     assert s7(70.0, 1.7, fresh - 2 * 86400.0)["status"] == "fail"  # measured before the rack was rebuilt: stale
 
 
+def test_s9_on_the_rack_reads_a_duty_session_and_needs_its_span(tmp_path):
+    """S9 from a duty-cycle session: clean faults, every step complete, a span >= 30 min, homing drift (first vs last home) within the
+    allocation; a fault code mid-sweep (S9's fault) or a short session is red."""
+    st = PA.station("pendulum_can11")
+    twin = PA.TwinStation(st)
+    runs = [twin.staircase("home start", **PA.STAIRCASE_HOME), twin.staircase("home end", **PA.STAIRCASE_HOME)]
+
+    def s9(span_s, fault=False):
+        folder = PA.write_session(tmp_path / f"s9_{span_s}_{fault}", 11, runs, start_wall=1000.0)
+        doc = json.loads((folder / "session.json").read_text())
+        doc["end_wall"] = 1000.0 + span_s
+        (folder / "session.json").write_text(json.dumps(doc))
+        if fault:
+            npz = sorted((folder / "runs").glob("*.npz"))[0]
+            data = dict(np.load(npz))
+            data["fault"][len(data["fault"]) // 2] = 33.0
+            np.savez(npz, **data)
+        return PA.driver("pendulum_can11", "rack", sessions={"S9": folder}).run_gate("servo.S9")
+
+    assert s9(1900.0)["status"] == "pass"
+    assert s9(600.0)["status"] == "fail" and s9(1900.0, fault=True)["status"] == "fail"
+
+
 def test_the_held_gravity_fit_needs_both_sides():
     holds = [{"q_rad": q, "tau_nm": 2.0 * math.sin(q - 0.2), "side": 1.0} for q in (0.0, 0.3, 0.6, 0.9)]
     assert PA.fit_held_gravity(holds) is None and PA.fit_held_gravity([]) is None
