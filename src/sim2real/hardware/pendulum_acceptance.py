@@ -1093,6 +1093,27 @@ class RackSource:
                                session_started_utc=min((r["started_utc"] for r in runs if r.get("started_utc")), default=None))
         return answer(out["measurements"], out["evidence"])
 
+    def fidelity(self, st: Station) -> dict | None:
+        """P6 on the rack, read from a held-out fidelity record (``--session P6=<json>``): the station's twin replayed on held-out plays
+        recorded after the twin was frozen, each cell (one speed rung) RMS(twin - real) over its run-clock repeat floor (sim2real_agent
+        ruler v2/v3's cell). Passes when the joint score (the median cell ratio, the ruler's) is <= 1.5 and no cell sits under 1/sqrt(2)
+        (a floor that is not a floor). None when no record was given (the gate stays a motion gate: not_run).
+        WHY a record and not a replay here (2026-12-02, Lane C): the replay needs bam_rack_twin's campaign twin, which sim2real does not
+        import; the record names the twin, its frozen sha256 and every play, so the number is checkable."""
+        path = self.sessions.get("P6") or self.sessions.get(f"{st.slot}.P6")
+        if path is None:
+            return None
+        record = json.loads(Path(path).read_text())
+        cells = {f"{r['fraction']:g}": r["twin"]["ratio"] for r in record.get("rungs", []) if (r.get("twin") or {}).get("ratio") is not None}
+        ratios = sorted(cells.values())
+        median = float(np.median(ratios)) if ratios else None
+        frozen = record.get("twin_frozen") or {}
+        return answer([measurement("joint score: median held-out cell ratio", median, "x floor", high=1.5),
+                       measurement("worst held-out cell ratio", max(ratios) if ratios else None, "x floor"),
+                       measurement("cells under 1/sqrt(2) (floor check)", sum(1 for r in ratios if r < 1 / math.sqrt(2)) if ratios else None,
+                                   "", high=0.0)],
+                      {"record": str(path), "twin": record.get("twin"), "twin_frozen": frozen, "cells": cells})
+
     def speed_ladder(self, st: Station, *, shared: bool = False) -> dict:
         gate = "R3" if shared else "P5"
         stations = self.stations if shared else [st]
@@ -1336,6 +1357,10 @@ class PendulumAcceptance:
         return self._motion("S6", st, lambda: self.source.unit_twin(st))
 
     def _gate_P6(self, st):
+        if isinstance(self.source, RackSource):
+            read = self.source.fidelity(st)  # a held-out fidelity record when one was given (RackSource.fidelity's WHY)
+            if read is not None:
+                return read
         return self._motion("P6", st, lambda: self.source.station_fidelity(st))
 
     def _gate_S7(self, st):

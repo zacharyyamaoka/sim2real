@@ -196,6 +196,24 @@ def test_a_waypoints_session_scores_like_a_samples_one(tmp_path):
     assert next(m for m in p5["measurements"] if m["name"] == "peak_bus_voltage_v")["value"] == 37.0
 
 
+def _fidelity(path: Path, ratios: list[float]) -> Path:
+    path.write_text(json.dumps({"twin": "can15-r10a", "twin_frozen": {"sha256": "x"},
+                                "rungs": [{"fraction": 0.2 * (i + 1), "twin": {"ratio": r}} for i, r in enumerate(ratios)]}))
+    return path
+
+
+def test_the_rack_reads_p6_from_a_held_out_fidelity_record(tmp_path):
+    """P6 on the rack: the held-out cells' median ratio <= 1.5 and no cell under 1/sqrt(2) (2026-12-02, Lane C); none given: not_run."""
+    def p6(ratios):
+        return PA.driver("pendulum_can15", "rack", sessions={"P6": _fidelity(tmp_path / f"f{len(ratios)}{ratios[0]}.json", ratios)}).run_gate("P6")
+    good = p6([1.2, 0.9, 1.4, 1.1, 2.4])
+    assert good["status"] == "pass"
+    assert next(m for m in good["measurements"] if m["name"].startswith("joint score"))["value"] == pytest.approx(1.2)
+    assert p6([2.0, 1.8, 1.6])["status"] == "fail"
+    assert p6([0.5, 1.0, 1.1])["status"] == "fail"  # a cell under the floor check
+    assert PA.driver("pendulum_can15", "rack").run_gate("P6")["status"] == "not_run"
+
+
 REAL_SWEEP = Path("/archive/datasets/bam_rig/rack_2026-11-30/can11_speed_sweep_v2/real/can11_speed_sweep_v2_1130")
 
 
