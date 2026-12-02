@@ -376,6 +376,29 @@ def test_s3_and_p3_on_the_rack_read_a_camera_track(tmp_path):
     assert PA.judge_camera_zero(st, {"rows": []})["status"] == "fail"  # no frames: fail closed
 
 
+def test_p9_on_the_rack_reads_a_crash_receipt_and_the_next_session(tmp_path):
+    """p9_crash.py: our own session SIGKILLed mid-hold, clear_faults, then the next session (the next preflight). Partial (the guard trip
+    is not injected on the rack); red when the recovery failed (P9's fault: recover_to_ready returns False) or the next session did not run."""
+    st = PA.station("pendulum_can15")
+    twin = PA.TwinStation(st)
+    crash = PA.write_session(tmp_path / "crash", 15, [twin.staircase("h", **PA.STAIRCASE_HOME)], start_wall=1000.0)
+    doc = json.loads((crash / "session.json").read_text())
+    doc["status"] = "interrupted"
+    (crash / "session.json").write_text(json.dumps(doc))
+    recover = PA.write_session(tmp_path / "recover", 15, [twin.staircase("h", **PA.STAIRCASE_HOME)], start_wall=3000.0)
+
+    def p9(returncode=0, mode=0, recover_session=recover):
+        receipt = tmp_path / f"r{returncode}{mode}.json"
+        receipt.write_text(json.dumps({"can_id": 15, "crash_session": str(crash), "recover_session": str(recover_session),
+                                       "crash_utc": PA._iso(1100.0), "recovered_utc": PA._iso(1200.0),
+                                       "recovery_act": {"returncode": returncode}, "after_recovery_q": [{"mode": mode, "fault": 0}]}))
+        return PA.driver("pendulum_can15", "rack", sessions={"P9": receipt}).run_gate("P9")
+
+    assert p9()["status"] == "partial"
+    assert p9(returncode=1)["status"] == "fail" and p9(mode=11)["status"] == "fail"
+    assert p9(recover_session=tmp_path / "never")["status"] == "fail"
+
+
 def test_the_held_gravity_fit_needs_both_sides():
     holds = [{"q_rad": q, "tau_nm": 2.0 * math.sin(q - 0.2), "side": 1.0} for q in (0.0, 0.3, 0.6, 0.9)]
     assert PA.fit_held_gravity(holds) is None and PA.fit_held_gravity([]) is None

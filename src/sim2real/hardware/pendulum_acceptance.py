@@ -432,6 +432,26 @@ def judge_camera_zero(st: Station, track: Mapping[str, Any] | None) -> dict:
     return out
 
 
+def judge_crash_recovery(receipt: Mapping[str, Any] | None, crash_complete: bool | None, recover_complete: bool | None,
+                         recover_started_s: float | None) -> dict:
+    """P9 on the rack (p9_crash.py's receipt): the script crashed mid-motion (its session did not complete), the stock recovery ran
+    (clear_faults), the board read stopped and fault-free after it, and the next session (the next preflight, which refuses a board that
+    is not) completed. The guard-trip half is not injected on the rack: not_run, so P9 is partial at best."""
+    receipt = dict(receipt or {})
+    last = (receipt.get("after_recovery_q") or [{}])[-1]
+    crashed = _utc(receipt.get("crash_utc"))
+    recovered = _utc(receipt.get("recovered_utc"))
+    after = recover_started_s is not None and recovered is not None and recover_started_s > recovered
+    return answer([measurement("script crash: SIGKILL mid-motion, the session did not complete", crashed is not None and crash_complete is False),
+                   measurement("recovery (clear_faults) completed", (receipt.get("recovery_act") or {}).get("returncode") == 0),
+                   measurement("board stopped and fault-free after the recovery", bool(last) and last.get("mode") == 0 and last.get("fault") == 0),
+                   measurement("next preflight: the next session completed, started after the recovery", bool(recover_complete) and after),
+                   measurement("guard trip injected and recovered", None, outcome="not_run")],
+                  {"crash_unit": receipt.get("crash_unit"), "crash_utc": receipt.get("crash_utc"), "after_crash": receipt.get("after_crash_q"),
+                   "recovered_utc": receipt.get("recovered_utc"), "recover_session": receipt.get("recover_session"),
+                   "not_measured": "guard trip: not injected on the rack (a deliberate guard trip is a reviewed plan of its own)"})
+
+
 def judge_faults(runs: Iterable[Mapping[str, Any]]) -> dict:
     """S5 / S9 / P10: robot_diagnostics stock.health.fault_codes over the runs' fault channels (hard faults 32-50, watchdog)."""
     from robot_diagnostics.data import Trajectory  # noqa: PLC0415  WHY lazy: the checks layer sits above sim2real
@@ -1529,6 +1549,23 @@ class RackSource:
         out.update(receipt=str(path), before_session=receipt.get("before_session"), after_session=receipt.get("after_session"))
         return out
 
+    def crash(self, st: Station) -> dict | None:
+        """P9 from p9_crash.py's receipt (``--session P9=<receipt.json>``) and the two sessions it names; None without one."""
+        path = self.sessions.get("P9") or self.sessions.get(f"{st.slot}.P9")
+        if path is None:
+            return None
+        try:
+            receipt = json.loads(Path(path).read_text())
+        except (OSError, ValueError):
+            return judge_crash_recovery(None, None, None, None)
+        if int(receipt.get("can_id") or -1) != st.can_id:
+            return judge_crash_recovery(None, None, None, None)
+        crashed, _ = self._session_status(Path(receipt["crash_session"]) if receipt.get("crash_session") else None)
+        recovered, started = self._session_status(Path(receipt["recover_session"]) if receipt.get("recover_session") else None)
+        out = judge_crash_recovery(receipt, crashed, recovered, started)
+        out["evidence"]["receipt"] = str(path)
+        return out
+
     def held_out(self, st: Station, gate: str = "P6") -> tuple[dict | None, dict, str | None]:
         """(the station's held-out record or None, its FIDELITY_RECORDS entry, a reason when it cannot be read)."""
         entry = dict(FIDELITY_RECORDS.get(st.deployment) or {})
@@ -1946,7 +1983,7 @@ class PendulumAcceptance:
                           [dict(m, name=f"guard trip: {m['name']}") for m in b["measurements"]],
                           {"script crash": a["evidence"], "guard trip": b["evidence"],
                            "check": "robot_skills.skills.recover.recovery.recover_to_ready via PreflightCheck's RecoverToReady"})
-        return self._motion("P9", st, measure)
+        return self._motion("P9", st, measure, lambda: self.source.crash(st))
 
     def _gate_S9(self, st):
         return self._motion("S9", st, lambda: self.source.duty(st, 30.0, 5.0, "S9"))
@@ -2051,7 +2088,7 @@ if __name__ == "__main__":
     raise SystemExit(_main())
 
 
-__all__ = ["camera_fit", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
+__all__ = ["judge_crash_recovery", "camera_fit", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
            "judge_staircase_homes", "staircase_holds", "staircase_targets", "write_session", "PendulumAcceptance", "RackSource", "SLOTS", "Station", "TwinSource", "TwinStation", "answer",
            "driver", "judge_bus", "judge_config", "judge_faults", "judge_gravity", "judge_hanging_zero", "judge_homing", "judge_identity",
            "judge_ready", "judge_servo_gates", "judge_sign", "judge_stamped_state", "judge_thermal", "judge_tracking", "measurement",
