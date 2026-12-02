@@ -42,13 +42,18 @@ CAP_NM = 1.5  # the runner's torque cap for this station (the pendulum facts' ca
 KT_NM_A = 10.0 * 8.27 / 98.9053  # output N.m per q-axis amp: N x 8.27 / Kv (bam_rack_twin.pendulum_twin's kt_out, MOTEUS_KT_TIMES_KV)
 # the twin of record (bam_rack_twin.pendulum_twin TWINS_DIR/can15/<version>.json). WHY a name, not the parameters: the campaign owns
 # its versions and their adoption; this module only says which one the deployment uses.
-TWIN = "can15-r4c"
+TWIN = "can15-r10a"  # frozen 2026-12-02T20:50:10Z, sha256 2134e20ad7b3e5f2... (round10/twin_frozen.json), before any held-out play
 TWINS_DIR = "/archive/datasets/bam_rig/rack_2026-12-02/can15/twins"  # BAM_PENDULUM_TWINS for TWIN (r4c copied there from onedof_2026-11-15)
 # TWIN's terms as plain numbers (output frame, SI), for a consumer without bam_rack_twin (the acceptance driver's analytical twin).
 # armature is the WHOLE axis inertia (the campaign twin is a bare hinge: no link body; gravity is the G sin(q - bottom) term);
 # coulomb is LuGre's Coulomb level (static 0.0971 above it).
-TWIN_VALUES = {"gravity_nm": 0.117058, "gravity_bottom_rad": 0.15, "armature_kg_m2": 0.0020251, "coulomb_nm": 0.0630061,
-               "damping_nm_s_rad": 0.00781493, "torque_scale": 1.00189, "current_loop_hz": 92.3831}
+# can15-r10a = can15-r4c refit at 36 V (bam_rack_twin.pendulum_twin.reid, unchanged) on the 2026-12-02 dev ladder only (one repeat per
+# rung 0.2-1.0, weights 1 / run-clock floor): armature 0.00203 -> 0.00138, damping 0.0078 -> 0.0168, LuGre static 0.097 -> 0.117 /
+# Coulomb 0.063 -> 0.064, torque per amp x1.002 -> x1.096, current loop 92 -> 107 Hz; training error 0.054 -> 0.033 deg. No gear gap:
+# 0.5-2 mrad moved the training error < 0.3 % (not identifiable from the motor encoder; the camera staircase reads zero within error).
+TWIN_VALUES = {"gravity_nm": 0.117058, "gravity_bottom_rad": 0.15, "armature_kg_m2": 0.0013849637, "coulomb_nm": 0.0644383,
+               "static_nm": 0.1168083, "damping_nm_s_rad": 0.0167521, "torque_scale": 1.0963772, "current_loop_hz": 107.0913,
+               "backlash_rad": 0.0}
 # The board of record (read-only conf get 2026-12-02T18:59Z = the record's 2026-11-17 config-record) and the controller every CAN 15
 # ladder play runs (round 8's r8-can14-b2, the runner's per-command fields: no config write). Effective position gains = board x scale.
 BOARD = {"kp": 150.0, "ki": 0.0, "kd": 2.0, "ilimit": 0.0, "max_current_A": 6.0, "rotor_to_output_ratio": 0.1, "max_voltage": 54.0,
