@@ -53,11 +53,23 @@ DEG = math.pi / 180.0
 RACK = "one-dof-test-rack"
 RACK_ADAPTER = "272813EF"
 RACK_BUS_LOCK = Path(os.environ.get("RACK_BUS_LOCK", "/home/bam/.cache/rack-commissioning/bus.272813EF.lock"))
+BUS_BUSY_CODES = ("PortBusy", "BusLocked", "LockHeld", "ActionBlocked")  # moteus_servo.diagnostics' refusals: another process holds it
 MOTEUS_SERVO = Path(os.environ.get("MOTEUS_SERVO_DIR", "/home/bam/bam_ws/src/core/mdp/agent/actuators/moteus_servo"))
 RACK_TWIN = Path(os.environ.get("BAM_RACK_TWIN_DIR", "/home/bam/bam_ws/src/dev/bam_rack_twin"))
+# moteus_servo.boot_stamp (bam_ws origin/main; the main checkout here predates it): pinned beside the rack's acceptance evidence, run with a
+# rack runner tree's python (moteus 1.1)
+BOOT_STAMP_PIN = Path(os.environ.get("RACK_BOOT_STAMP_PIN", "/archive/datasets/bam_rig/rack_2026-12-02/acceptance_laned/"
+                                     "pinned_moteus_servo_*/src/core/mdp/agent/actuators/moteus_servo"))
+BOOT_STAMP_PYTHON = Path(os.environ.get("RACK_BOOT_STAMP_PYTHON", "/archive/datasets/bam_rig/rack_2026-12-02/can15/tree_99c6d3c84/src/dev/"
+                                        "bam_rack_twin/.venv/bin/python"))
 EVIDENCE = Path(os.environ.get("RACK_ACCEPTANCE_EVIDENCE", "/archive/datasets/bam_rig/rack_acceptance"))
 # WHY separate roots for the twin: a twin run is not the robot, so it never becomes the deployment's latest.json (which Deployment DB
 # reads as the robot's) nor touches the robot's stamped robot_bt state
+# Robot Activity (the fleet's activity monitor; P11's own computer and fleet presence): its sampler's per-robot heartbeat and the deployed
+# router's robot registry (bam_robot_activity robots.py: rack_shoulder_pendulum / rack_wrist_pendulum, brain "bam-GPU workstation")
+ACTIVITY = Path(os.environ.get("ROBOT_ACTIVITY_DIR", "/archive/datasets/bam_rig/activity"))
+ACTIVITY_REGISTRY = Path(os.environ.get("ROBOT_ACTIVITY_REGISTRY", "/home/bam/.local/opt/robot-activity-router/current/src/dev/"
+                                                                   "bam_robot_activity/bam_robot_activity/robots.py"))
 TWIN_RESULTS = Path(os.environ.get("ROBOT_ACCEPTANCE_TWIN", "~/.local/share/robot_acceptance_twin")).expanduser()
 TWIN_STATE = Path(os.environ.get("ROBOT_BT_STATE_TWIN", "~/.local/share/robot_bt/twin")).expanduser()
 
@@ -129,7 +141,7 @@ def _can11() -> Station:
     return Station(
         deployment="pendulum_can11", slot="shoulder_pendulum", can_id=module.CAN_ID, adapter=module.ADAPTER, joint=module.JOINT,
         board_uuid="e68d08fb", firmware="1.1.2", unit="moteus:e68d08fb",
-        gravity_nm=4.66, bottom_rad=0.26, inertia_kg_m2=0.14, coulomb_nm=0.8, damping_nm_s_rad=0.05,
+        gravity_nm=4.24, bottom_rad=0.26, inertia_kg_m2=0.14, coulomb_nm=0.8, damping_nm_s_rad=0.05,
         kp=800.0, kd=12.0, cap_nm=12.6,
         config={"servo.pid_position.kp": 800.0, "servo.pid_position.ki": 16000.0, "servo.pid_position.kd": 12.0,
                 "servo.max_current_A": 20.0, "motor_position.rotor_to_output_ratio": 0.1, "servo.max_voltage": 46.0},
@@ -139,7 +151,10 @@ def _can11() -> Station:
         sources={
             "board_uuid": "Deployment DB installs.jsonl (moteus:e68d08fb) and the read-only uuid read of 2026-12-02",
             "firmware": "1.1.2: every rack board's firmware of record since the 2026-10-18 flash (moteus_servo diagnostics: latest)",
-            "gravity_nm": "4.66 N.m measured: robot_skills gates.py P1 target (pendulum_can11)",
+            # WHY the CAD, not a measurement (2026-12-02, the dispatcher: P1's 4.66 had no source): P1 asks "within 5 % of the
+            # description", so the reference is the description's own mass, independent of every sweep (4.66 the 10-23 sweep, 4.42 the 11-15)
+            "gravity_nm": "4.24 N.m: CAD v1 one_dof_arm (revolute_2) 1.99 kg x 9.81 m/s^2 x COM 0.217 m (the rack record's can11 link); "
+                          "measured 4.66 (2026-10-23 sweep) and 4.42 (2026-11-15, measured_2026_11_15)",
             "bottom_rad": "the rack record's can11 measured_2026_11_15.gravity_bottom_rad",
             "inertia_kg_m2": "~0.14 kg.m^2: sysid examples/pendulum_can11 (the axis inertia of record)",
             "coulomb_nm": "the rack record's can11 measured_2026_11_15.coulomb_nm",
@@ -314,6 +329,163 @@ def judge_hanging_zero(offset_deg: float | None) -> dict:
                                high=1.0)])
 
 
+def judge_held_gravity(st: Station, runs: Iterable[Mapping[str, Any]] | None, *, source: str = "") -> dict:
+    """P1 from staircase runs: the widest one's paired holds fitted to G sin(q - b) (fit_held_gravity), against the description."""
+    runs = [r for r in (runs or ()) if r.get("kind", "staircase") == "staircase"]
+    widest = max(runs, key=lambda r: float((r.get("args") or {}).get("amplitude_rad") or 0.0), default=None)
+    fit = None if widest is None else fit_held_gravity(staircase_holds(widest))
+    out = judge_gravity(st, None if fit is None else fit["gravity_nm"],
+                        "the runner's staircase holds, both sides paired (robot_skills mass_id's principle), G sin(q - b) fitted")
+    out["evidence"].update(fit=fit, run=None if widest is None else widest.get("name"), source=source,
+                           description_source=st.sources.get("gravity_nm"))
+    if fit is not None:
+        out["evidence"]["drive_gain_error_pct"] = round(100.0 * (fit["gravity_nm"] - st.gravity_nm) / st.gravity_nm, 3)
+    return out
+
+
+def judge_staircase_homes(st: Station, runs: Iterable[Mapping[str, Any]] | None, *, source: str = "") -> dict:
+    """S4 from staircase homes: each run's fitted gravity bottom (board frame) is one home; their spread against the allocation."""
+    fits = [fit_held_gravity(staircase_holds(r)) for r in (runs or ()) if r.get("kind", "staircase") == "staircase"]
+    zeros = [f["bottom_rad"] for f in fits if f is not None]
+    out = judge_homing(st, zeros)
+    out["evidence"].update(how="each home: the bottom of G sin(q - b) fitted to one staircase's paired holds (HomePendulumBottom's "
+                               "held-effort principle), board frame", source=source, unfitted=sum(f is None for f in fits))
+    return out
+
+
+def session_bottoms(runs: Iterable[Mapping[str, Any]]) -> list[float]:
+    """The fitted gravity bottom of every home-sized staircase in a session, in order (board frame)."""
+    out = []
+    for run in runs:
+        if run.get("kind", "staircase") != "staircase":
+            continue
+        if not math.isclose(float((run.get("args") or {}).get("amplitude_rad") or 0.0), STAIRCASE_HOME["amplitude_rad"]):
+            continue
+        fit = fit_held_gravity(staircase_holds(run))
+        if fit is not None:
+            out.append(fit["bottom_rad"])
+    return out
+
+
+def ready_after_reboot(receipt: Mapping[str, Any] | None, before: list[dict] | None, after: list[dict] | None,
+                       after_complete: bool | None, after_started_s: float | None) -> dict:
+    """The facts S8 / P2 / R2 judge after a real reboot: the boot verdict (robot_diagnostics classify_boot, in the receipt), the bring-up
+    session after it (the runner's preflight, then the home staircases) and READY measured: the bottom found after the reboot against
+    the bottom found before it (the joint frame agrees with gravity; |difference| in deg)."""
+    receipt = dict(receipt or {})
+    b0, b1 = session_bottoms(before or []), session_bottoms(after or [])
+    sent = _utc(receipt.get("reboot_sent_utc"))
+    fresh = sent is not None and after_started_s is not None and after_started_s > sent
+    frame = None if not b0 or not b1 else abs(math.degrees(math.remainder(b1[0] - float(np.median(b0)), 2 * math.pi)))
+    reference = "gravity: the first home after the reboot against the median home before it"
+    q0, q1 = ([float(r["q_rev"]) for r in receipt.get(k) or [] if r.get("q_rev") is not None] for k in ("q_before", "q_after"))
+    if q0 and q1:
+        # WHY the board's own reading of an untouched link first (2026-12-02, CAN 15's real homes spread 30 mrad: a light link's gravity
+        # home cannot resolve 1 deg): the reboot happens with the board stopped and the link at rest, so the frame of record survives
+        # exactly when the position reads the same after it (a lost rotor turn reads 36 deg off at 10:1)
+        frame = abs(float(np.mean(q1)) - float(np.mean(q0))) * 360.0
+        reference = "the board's position at rest just before and just after the reboot (query only, link untouched)"
+    return {"boot": receipt.get("verdict"), "preflight": "SUCCESS" if (after_complete and fresh and b1) else
+            f"FAILURE (after-session complete={after_complete}, started after the reboot={fresh}, homes fitted={len(b1)})",
+            "frame_error_deg": frame, "elapsed_s": None if not fresh else round(after_started_s - sent, 1),
+            "bottom_before_rad": None if not b0 else round(float(np.median(b0)), 6), "bottom_after_rad": None if not b1 else round(b1[0], 6),
+            "reboot_sent_utc": receipt.get("reboot_sent_utc"), "decision": receipt.get("decision"),
+            "frame_reference": reference, "mode_after": [r.get("mode") for r in receipt.get("q_after") or []][-1:] or None}
+
+
+CAMERA_WINDOW_DEG = 45.0  # the strip's angle is fitted only within this of the hanging zero (past ~90 deg its principal axis wraps)
+CAMERA_STILL_RAD_S = 0.05  # frames taken while the joint stood still (the camera lags the encoder ~32 ms: no hysteresis at rest)
+
+
+def camera_fit(st: Station, track: Mapping[str, Any] | None) -> dict | None:
+    """strip_deg = gain * q_deg + offset over a camera track's still frames near the hanging zero (camera_track.py's rows); None when
+    fewer than 10 frames qualify. `plumb_q_deg`: the encoder angle at which the strip hangs along the plate's vertical."""
+    rows = list((track or {}).get("rows") or [])
+    q = np.degrees([r["q_rad"] for r in rows]) if rows else np.array([])
+    strip = np.array([r["strip_deg"] for r in rows]) if rows else np.array([])
+    still = (np.array([abs(r.get("qd_rad_s", 0.0)) for r in rows]) < CAMERA_STILL_RAD_S) if rows else np.array([], bool)
+    keep = still & (np.abs(q - math.degrees(st.bottom_rad)) < CAMERA_WINDOW_DEG) if rows else still
+    if keep.sum() < 10 or np.ptp(q[keep]) < 5.0:
+        return None
+    gain, offset = np.polyfit(q[keep], strip[keep], 1)
+    residual = strip[keep] - (gain * q[keep] + offset)
+    return {"gain": float(gain), "offset_deg": float(offset), "plumb_q_deg": float(-offset / gain) if gain else None,
+            "residual_deg": float(np.std(residual)), "frames": int(keep.sum()), "q_span_deg": float(np.ptp(q[keep]))}
+
+
+def judge_camera_sign(st: Station, track: Mapping[str, Any] | None, description_sign: int | None = None) -> dict:
+    """S3 on the rack: the encoder reads and moves the way the camera sees the link move (the strip's angle tracks q: |gain| ~ 1 within
+    projection, residual small). Against the description's sign only when a camera-to-description sign of record exists
+    (`description_sign`); without one that measurement is not_run, so S3 is partial, never a pass."""
+    fit = camera_fit(st, track)
+    sign = None if fit is None else (1 if fit["gain"] > 0 else -1)
+    return answer([measurement("camera frames fitted", None if fit is None else fit["frames"], "1", low=10),
+                   measurement("encoder tracks the camera: |gain|", None if fit is None else abs(fit["gain"]), "", low=0.8, high=1.05),
+                   measurement("fit residual", None if fit is None else fit["residual_deg"], "deg", high=0.5),
+                   measurement("sign == description", None if description_sign is None or sign is None else sign == description_sign,
+                               outcome=None if description_sign is not None and sign is not None else "not_run")],
+                  {"fit": fit, "camera_sign": sign, "track": (track or {}).get("session"),
+                   **({"not_measured": "no camera-to-description sign of record (which way +q turns in this D405's image)"}
+                      if description_sign is None else {})})
+
+
+def judge_camera_zero(st: Station, track: Mapping[str, Any] | None) -> dict:
+    """P3 on the rack: where the strip hangs plumb (the plate's vertical) in the encoder's frame, against the stored hanging zero."""
+    if str((track or {}).get("reference", "")).startswith("none"):
+        return not_run("the camera track has no vertical reference (a single tag on the link): it proves tracking, not the hanging zero",
+                       track=(track or {}).get("session"))
+    fit = camera_fit(st, track)
+    offset = None if fit is None or fit["plumb_q_deg"] is None else fit["plumb_q_deg"] - math.degrees(st.bottom_rad)
+    out = judge_hanging_zero(offset)
+    out["evidence"].update(fit=fit, stored_hanging_zero_deg=round(math.degrees(st.bottom_rad), 4), track=(track or {}).get("session"),
+                           reference="the plate tags 25 -> 26's perpendicular in the image (its plumbness is not surveyed)")
+    return out
+
+
+def judge_crash_recovery(receipt: Mapping[str, Any] | None, crash_complete: bool | None, recover_complete: bool | None,
+                         recover_started_s: float | None) -> dict:
+    """P9 on the rack (p9_crash.py's receipt): the script crashed mid-motion (its session did not complete), the stock recovery ran
+    (clear_faults), the board read stopped and fault-free after it, and the next session (the next preflight, which refuses a board that
+    is not) completed. The guard-trip half is not injected on the rack: not_run, so P9 is partial at best."""
+    receipt = dict(receipt or {})
+    last = (receipt.get("after_recovery_q") or [{}])[-1]
+    crashed = _utc(receipt.get("crash_utc"))
+    recovered = _utc(receipt.get("recovered_utc"))
+    after = recover_started_s is not None and recovered is not None and recover_started_s > recovered
+    return answer([measurement("script crash: SIGKILL mid-motion, the session did not complete", crashed is not None and crash_complete is False),
+                   measurement("recovery (clear_faults) completed", (receipt.get("recovery_act") or {}).get("returncode") == 0),
+                   measurement("board stopped and fault-free after the recovery", bool(last) and last.get("mode") == 0 and last.get("fault") == 0),
+                   measurement("next preflight: the next session completed, started after the recovery", bool(recover_complete) and after),
+                   measurement("guard trip injected and recovered", None, outcome="not_run")],
+                  {"crash_unit": receipt.get("crash_unit"), "crash_utc": receipt.get("crash_utc"), "after_crash": receipt.get("after_crash_q"),
+                   "recovered_utc": receipt.get("recovered_utc"), "recover_session": receipt.get("recover_session"),
+                   "not_measured": "guard trip: not injected on the rack (a deliberate guard trip is a reviewed plan of its own)"})
+
+
+# WHY a reassembly stamp per station: S7 (and every isolated gate) is invalidated by a reassembly (gates.py rerun_after); the rack was
+# rebuilt and power-cycled 2026-11-15 (bam_rack_twin bringup/frame_receipts: "every older frame and proven window of this board is void")
+REASSEMBLED_UTC = {11: "2026-11-15T16:04:47Z", 15: "2026-11-15T16:05:04Z"}
+
+
+def judge_thermal_run(st: Station, run: Mapping[str, Any] | None, model: Mapping[str, Any] | None, *, measured_utc: float | None) -> dict:
+    """S7 on the rack from bam_rack_twin's `thermal` run (d-axis heating at standstill, the winding temperature from its copper resistance;
+    no board on the rack has a motor thermistor): the winding's peak under the cap, the winding thermometer within 5 degC of the lumped
+    thermal model fitted to it (its residual), and the run newer than the station's last reassembly."""
+    run, model = dict(run or {}), dict(model or {})
+    estimates = run.get("estimates") or []
+    peak = max((float(e["winding_c"]) for e in estimates if e.get("winding_c") is not None), default=None)
+    kept = (model.get("fits") or {}).get(str(model.get("kept_order"))) or {}
+    rebuilt = _utc(REASSEMBLED_UTC.get(st.can_id))
+    return answer([measurement("thermal run complete", run.get("reason") == "complete" and run.get("can_id") == st.can_id),
+                   measurement("peak winding temperature (from R)", peak, "degC", high=st.winding_cap_c),
+                   measurement("|winding thermometer - lumped model| (fit residual)", kept.get("residual_rms_c"), "degC", high=5.0),
+                   measurement("measured after the last reassembly", None if measured_utc is None or rebuilt is None else measured_utc > rebuilt)],
+                  {"peak_board_c": max((float(e["board_c"]) for e in estimates if e.get("board_c") is not None), default=None),
+                   "currents_a": (run.get("args") or {}).get("currents"), "model_order": model.get("kept_order"),
+                   "measured_utc": _iso(measured_utc), "reassembled_utc": REASSEMBLED_UTC.get(st.can_id), "cap_c": st.winding_cap_c,
+                   "cap_source": st.sources.get("winding_ohm/winding_cap_c") or "agent default: class B 130 C less 10 C"})
+
+
 def judge_faults(runs: Iterable[Mapping[str, Any]]) -> dict:
     """S5 / S9 / P10: robot_diagnostics stock.health.fault_codes over the runs' fault channels (hard faults 32-50, watchdog)."""
     from robot_diagnostics.data import Trajectory  # noqa: PLC0415  WHY lazy: the checks layer sits above sim2real
@@ -400,16 +572,239 @@ def judge_ready(ready: Mapping[str, Any] | None, *, within_s: float | None = Non
     return answer(out, {k: v for k, v in ready.items() if k not in ("frame_error_deg",)})
 
 
-def judge_stamped_state(state: Mapping[str, Any] | None, *, max_age_s: float = 600.0) -> dict:
-    """P11: the stamped state part is measured; own computer, fleet viewer and remote control have no check yet (partial)."""
-    state = dict(state or {})
+FLEET_HEARTBEAT_MAX_S = 60.0  # Robot Activity's sampler writes every 10 s (robot-activity-sampler.service)
+
+
+def judge_stamped_state(state: Mapping[str, Any] | None, *, max_age_s: float = 600.0, fleet: Mapping[str, Any] | None = None) -> dict:
+    """P11: the stamped state, and (when `fleet` is given: the rack) own computer and fleet presence from Robot Activity; remote control
+    has no mechanism for the pendulum stations (Robot Activity's runner serves the arm only), so it stays not_run: P11 is partial."""
+    state, fleet = dict(state or {}), dict(fleet or {})
     age = state.get("age_s")
+    own = measurement("own computer", None, "", outcome="not_run")
+    seen = measurement("in the fleet viewer", None, "", outcome="not_run")
+    if fleet:
+        own = measurement("own computer: the fleet registry's brain is this host", bool(fleet.get("brain")) and bool(fleet.get("host"))
+                          and str(fleet["brain"]).split()[0] == fleet["host"])
+        seen = measurement("in the fleet view: Robot Activity heartbeat age", fleet.get("heartbeat_age_s"), "s", high=FLEET_HEARTBEAT_MAX_S)
     return answer([measurement("stamped state saved and loads", bool(state.get("loads"))),
-                   measurement("state age", age, "s", high=max_age_s),
-                   measurement("own computer", None, "", outcome="not_run"),
-                   measurement("in the fleet viewer", None, "", outcome="not_run"),
+                   measurement("state age", age, "s", high=max_age_s), own, seen,
                    measurement("remote control", None, "", outcome="not_run")],
-                  {**state, "not_measured": "own computer, fleet viewer (none exists yet), remote control: no check proves them"})
+                  {**state, **({"fleet": fleet} if fleet else {}),
+                   "not_measured": "remote control: nothing commands a pendulum station remotely (Robot Activity's runner and rackq serve "
+                                   "the arm; a station runs as a hand-launched rack-session unit)" + ("" if fleet else
+                                   "; own computer and fleet view are read on the rack only (Robot Activity)")})
+
+
+# =========================================================================== held-effort gravity (P1, S4, T6): one procedure, twin and rack
+# WHY the runner's backlash staircase (bam_rack_twin experiments.py `staircase`: ramps at a slow speed, each followed by a hold, every
+# level but the ends visited once from each side) read as robot_skills mass_id's paired holds (2026-12-02, Lane D): a slow triangle's
+# fit G sin(q - b) + F sgn(qd) read CAN 11's 11-15 runs as 6.9 and 5.0 N.m against the record's 4.42 (cogging at 10:1 is ~0.3 N.m of
+# residual over a +-0.15 rad sweep), while a hold approached from both sides cancels the friction (mass_id's and the twin home's principle)
+# and a +-1 rad staircase puts most of the weight in the signal. The same staircase, smaller, is the home: its fitted bottom, five times,
+# is S4's spread (HomePendulumBottom fits the same bottom from held efforts).
+STAIRCASE_P1 = {"amplitude_rad": 1.0, "steps": 4, "speed_rad_s": 0.2, "hold_s": 1.5}
+STAIRCASE_HOME = {"amplitude_rad": 0.5, "steps": 2, "speed_rad_s": 0.2, "hold_s": 1.5}
+HOMES = 5
+
+
+def staircase_targets(q0: float, amplitude: float, steps: int, speed: float, hold_s: float) -> Callable[[float], tuple[float, float]]:
+    """The runner's staircase schedule (bam_rack_twin experiments.staircase, copied: sim2real does not import the rig): (q, qd) at t."""
+    step = amplitude / steps
+    levels = list(range(1, steps + 1)) + list(range(steps - 1, -steps - 1, -1)) + list(range(-steps + 1, 1))
+    segments, t, level = [], 0.0, 0
+    for target in levels:
+        ramp = abs(target - level) * step / speed
+        segments.append((t, ramp, q0 + level * step, q0 + target * step))
+        t += ramp + hold_s
+        level = target
+
+    def at(time_s: float) -> tuple[float, float]:
+        for start, ramp, low, high in reversed(segments):
+            if time_s >= start:
+                if time_s < start + ramp:
+                    direction = 1.0 if high > low else -1.0
+                    return low + direction * speed * (time_s - start), direction * speed
+                return high, 0.0
+        return q0, 0.0
+
+    at.duration_s = t  # type: ignore[attr-defined]
+    return at
+
+
+def staircase_holds(run: Mapping[str, Any], settle_fraction: float = 0.5) -> list[dict]:
+    """Each hold of a staircase run: where the target stood still, the settled part's mean angle and effort, and the side it came from."""
+    target, q, tau = (np.asarray(run[k], float) for k in ("q_target", "q", "tau"))
+    if not (len(target) == len(q) == len(tau)) or len(target) < 4:
+        return []
+    still = np.r_[False, np.abs(np.diff(target)) < 1e-9]
+    holds, start = [], None
+    for i in range(len(still) + 1):
+        if i < len(still) and still[i]:
+            start = i if start is None else start
+            continue
+        if start is not None and i - start >= 8:
+            before = target[max(start - 2, 0)] - target[max(start - 3, 0)] if start >= 3 else 0.0
+            side = 1.0 if before > 0 else -1.0 if before < 0 else 0.0
+            keep = slice(start + int((i - start) * settle_fraction), i)
+            qs, ts = q[keep], tau[keep]
+            ok = np.isfinite(qs) & np.isfinite(ts)
+            if side and ok.sum() >= 4:
+                holds.append({"q_rad": float(np.mean(qs[ok])), "tau_nm": float(np.mean(ts[ok])), "side": side,
+                              "target_rad": float(target[i - 1])})
+        start = None
+    return holds
+
+
+def fit_held_gravity(holds: Iterable[Mapping[str, float]]) -> dict | None:
+    """tau = G sin(q - b) + s * side over the holds (s: the static friction a hold keeps from its approach, cancelled by pairing the
+    sides): least squares in (G cos b, -G sin b, s). None without holds from both sides."""
+    holds = list(holds)
+    if len(holds) < 4 or len({h["side"] for h in holds}) < 2:
+        return None
+    q = np.array([h["q_rad"] for h in holds])
+    tau = np.array([h["tau_nm"] for h in holds])
+    side = np.array([h["side"] for h in holds])
+    a = np.column_stack([np.sin(q), np.cos(q), side])
+    x, *_ = np.linalg.lstsq(a, tau, rcond=None)
+    residual = tau - a @ x
+    return {"gravity_nm": float(np.hypot(x[0], x[1])), "bottom_rad": float(np.arctan2(-x[1], x[0])), "static_nm": float(x[2]),
+            "residual_nm": float(np.sqrt(np.mean(residual ** 2))), "holds": len(holds),
+            "span_rad": float(np.ptp(q))}
+
+
+# =========================================================================== twin fidelity of record (S6, P6 on the rack)
+# WHY a verdict file and not a replay here (2026-12-02, the dispatcher: "score from the station's T2 verdict file: twin by sha, plays after
+# its freeze, fail closed on a missing or stale verdict"): the replay needs each station's campaign twin (bam_rack_twin / sim2real_agent),
+# which sim2real does not import; the verdict names the twin, its sha256 and every held-out play, so each claim is re-checked here: the
+# twin file on disk hashes to the verdict's sha, the twin is the station's twin of record, every play was recorded after the freeze
+# (whose time is read from its own record: Lane C's twin_frozen.json, or the sim2real_agent commit that froze it), and the verdict is
+# younger than the gate's valid_for. `--session P6=<json>` / `S6=<json>` overrides the path.
+FIDELITY_RECORDS: dict[str, dict[str, Any]] = {
+    "pendulum_can11": {
+        "verdict": "/home/bam/sim2real_agent/experiments/can11_1130/replay_can11-k800a_fresh1202.json",
+        "t2": "/home/bam/sim2real_agent/experiments/can11_1130/t2_can11-k800a_fresh1202.json",
+        "twin_file": "/home/bam/sim2real_agent/experiments/can11_1130/twins/can11/can11-k800a.json",
+        "twin_of_record": "can11-k800a",
+        "frozen_commit": ("/home/bam/sim2real_agent", "4f96e41"),
+        "encoder_blind": None,  # no camera gear-ratio / gap / stiffness finding of record for CAN 11's JMC60 10:1
+        "known_mass": True,  # the CAD v1 link mass (Station.gravity_nm's source): T6's known-mass torque
+        "under_floor_note": ("the replay sends each command at the time it was sent, host loop stalls included (one 60 ms), while the "
+                             "floor pays for them: the cells read better than the rack against itself; Lane E's real-time runner "
+                             "removes the stalls, then fresh plays re-score it (2026-12-02, the dispatcher)"),
+    },
+    "pendulum_can15": {
+        "verdict": "/archive/datasets/bam_rig/rack_2026-12-02/can15/round10/score_heldout_r10a.json",
+        "twin_of_record": "module:TWIN",  # sim2real.hardware.pendulum_can15.TWIN (Lane C's twin of record)
+        # Lane C's camera staircase (round10/twin_frozen.json "gear gap"): -1.3' [-8.9', 6.6'], half width 7.75'; ratio and stiffness
+        # not recorded as verified
+        "encoder_blind": {"gap_ci_half_arcmin": 7.75, "ratio_verified": False, "stiffness_measured": False,
+                          "source": "/archive/datasets/bam_rig/rack_2026-12-02/can15/round10/twin_frozen.json (gear gap)"},
+        "known_mass": False,  # the oval link carrying a second motor was never weighed: no known-mass torque for T6
+    },
+}
+VERDICT_VALID_S = 90 * 86400.0  # robot_skills gates.py STAGE_DEFAULTS["performance"] valid_for_s
+
+
+def _utc(text: Any) -> float | None:
+    from datetime import datetime, timezone  # noqa: PLC0415
+
+    if text is None:
+        return None
+    raw = str(text).strip()
+    for fmt in ("%Y%m%dT%H%M%SZ", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z"):
+        try:
+            stamp = datetime.strptime(raw.replace("+00:00", "+0000") if "%z" in fmt else raw, fmt)
+            return (stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)).timestamp()
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _iso(seconds: float | None) -> str | None:
+    return None if seconds is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+def _sha256(path: str | Path | None) -> str | None:
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest() if path else None
+    except OSError:
+        return None
+
+
+def _session_start(folder: str | Path) -> float | None:
+    try:
+        return float(json.loads((Path(folder) / "session.json").read_text())["start_wall"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def held_out_record(path: str | Path, entry: Mapping[str, Any] | None = None) -> dict:
+    """A station's held-out fidelity verdict, either format, as {twin, sha256, twin_file, frozen_utc, cells {label: ratio}, plays_utc,
+    floor_repeats, pooled}: Lane C's score_heldout (CAN 15: rungs, twin_frozen, runs) or sim2real_agent's replay (CAN 11: cells, plays)."""
+    entry = dict(entry or {})
+    doc = json.loads(Path(path).read_text())
+    out: dict[str, Any] = {"path": str(path), "twin_file": entry.get("twin_file"), "frozen_utc": None, "pooled": None}
+    if "rungs" in doc:
+        frozen = doc.get("twin_frozen") or {}
+        out.update(twin=doc.get("twin"), sha256=frozen.get("sha256"), twin_file=frozen.get("path") or out["twin_file"],
+                   frozen_utc=_utc(frozen.get("frozen_utc")), frozen_source=f"{path} twin_frozen.frozen_utc",
+                   cells={f"{r['fraction']:g}x": r["twin"]["ratio"] for r in doc["rungs"] if (r.get("twin") or {}).get("ratio") is not None},
+                   floor_repeats=min((int((r.get("floor") or {}).get("repeats") or 0) for r in doc["rungs"]), default=0),
+                   # each held-out play stamped by its session's start (a play cannot precede its session: conservative)
+                   plays_utc=[_session_start(r["session"]) if r.get("session") else None
+                              for r in doc.get("runs", []) if r.get("kind") == "held_out"])
+    elif "cells" in doc and "plays" in doc:
+        twin = doc.get("twin") or {}
+        out.update(twin=twin.get("name"), sha256=twin.get("sha256"),
+                   cells={c["input"]: c["ratio"] for c in doc["cells"] if c.get("ratio") is not None},
+                   floor_repeats=None, plays_utc=[_utc(p.get("recorded_utc")) for p in doc["plays"]])
+    else:
+        raise ValueError(f"{path}: neither a score_heldout (rungs) nor a replay (cells, plays) verdict")
+    if entry.get("frozen_commit"):
+        repo, commit = entry["frozen_commit"]
+        try:
+            done = subprocess.run(["git", "-C", str(repo), "show", "-s", "--format=%cI", commit], capture_output=True, text=True, timeout=30)
+            out.update(frozen_utc=_utc(done.stdout.strip()) if done.returncode == 0 else None, frozen_source=f"{repo} commit {commit}")
+        except (OSError, subprocess.TimeoutExpired):
+            out.update(frozen_utc=None, frozen_source=f"{repo} commit {commit} (unreadable)")
+    if entry.get("t2") and Path(entry["t2"]).is_file():
+        out["pooled"] = json.loads(Path(entry["t2"]).read_text()).get("pooled")
+    out["verdict_utc"] = Path(path).stat().st_mtime
+    return out
+
+
+def judge_held_out(record: Mapping[str, Any] | None, twin_of_record: str | None, *, now_s: float | None = None,
+                   under_floor_note: str = "") -> dict:
+    """P6 on the rack: the held-out record's provenance (twin by sha, the twin of record, every play after the freeze, not stale) and its
+    cells (median held-out cell ratio <= 1.5, no cell under 1/sqrt(2): a floor that is not a floor; Lane C's a24dfc1 rule)."""
+    if not record:
+        return answer([measurement("held-out fidelity record", None)], {"reason": "no held-out verdict of record (fail closed)"})
+    now_s = time.time() if now_s is None else now_s
+    ratios = sorted(float(r) for r in record.get("cells", {}).values())
+    plays = [p for p in record.get("plays_utc") or []]
+    frozen = record.get("frozen_utc")
+    on_disk = _sha256(record.get("twin_file"))
+    before = None if frozen is None or not plays or any(p is None for p in plays) else sum(1 for p in plays if p <= frozen)
+    under = [label for label, r in record.get("cells", {}).items() if float(r) < 1 / math.sqrt(2)]
+    age = now_s - float(record.get("verdict_utc") or 0.0)
+    return answer([
+        measurement("twin file hashes to the verdict's sha256", bool(on_disk) and on_disk == record.get("sha256")),
+        measurement("verdict twin is the station's twin of record", bool(twin_of_record) and record.get("twin") == twin_of_record),
+        measurement("held-out plays", len(plays), "1", low=1),
+        measurement("plays recorded at or before the freeze", before, "1", high=0),
+        measurement("verdict age", round(age / 86400.0, 3), "d", high=VERDICT_VALID_S / 86400.0),
+        measurement("joint score: median held-out cell ratio", float(np.median(ratios)) if ratios else None, "x floor", high=1.5),
+        measurement("cells under 1/sqrt(2) (floor check)", len(under) if ratios else None, "", high=0.0),
+        measurement("worst held-out cell ratio", max(ratios) if ratios else None, "x floor", outcome="pass" if ratios else "fail"),
+    ], {"record": record.get("path"), "twin": record.get("twin"), "twin_of_record": twin_of_record, "sha256": record.get("sha256"),
+        "twin_file": record.get("twin_file"), "frozen_utc": _iso(frozen), "frozen_source": record.get("frozen_source"),
+        "first_play_utc": _iso(min(plays)) if plays and None not in plays else None, "cells": record.get("cells"),
+        "cells_under_floor": under,
+        **({"note": f"{len(under)} of {len(ratios)} cells under 1/sqrt(2)" + (f": {under_floor_note}" if under_floor_note else "")}
+           if under else {})})
 
 
 # =========================================================================== the twin: a simulated plant and the board around it
@@ -678,6 +1073,35 @@ class TwinStation:
         q, tau = np.mean(reads, axis=0)
         return float(q), float(tau)
 
+    def staircase(self, name: str, amplitude_rad: float, steps: int, speed_rad_s: float, hold_s: float) -> dict:
+        """The rack runner's `staircase` step on the twin, in the BOARD's frame (no homing: the runner commands the board's own absolute
+        angle), board gains, no feed-forward; q0 is where the link rests. Records what the runner records (q_target, q, tau, ...)."""
+        saved, self.zero = self.zero, 0.0  # joint frame == the board's raw frame while it runs
+        try:
+            q0 = self.raw()
+            target = staircase_targets(q0, amplitude_rad, steps, speed_rad_s, hold_s)
+            n = int(round((target.duration_s + 0.3) / self.period_s))  # type: ignore[attr-defined]
+            rows = {k: np.empty(n) for k in ("t", "q_target", "q", "tau", "voltage", "fault", "mode", "q_camera", "temp_c")}
+            for i in range(n):
+                local = i * self.period_s
+                q_c, qd_c = target(local)
+                self._write(q_c, qd_c, 0.0)
+                q_phys, qd_phys, tau_phys, _ = self._phys()
+                power = tau_phys * qd_phys
+                rows["t"][i], rows["q_target"][i] = local, target(local + self.period_s)[0]
+                rows["q"][i], rows["q_camera"][i] = self.raw(), q_phys
+                rows["tau"][i] = self.sign * tau_phys + float(self.rng.normal(0.0, self.st.torque_noise_nm))
+                rows["voltage"][i] = self.st.bus_supply_v + 0.05 * max(0.0, -power) - 0.016 * max(0.0, power)
+                rows["fault"][i], rows["mode"][i] = 0.0, 10.0
+                self._heat(abs(tau_phys) / self.st.kt_nm_a, self.period_s)
+                rows["temp_c"][i] = self.thermistor_c
+        finally:
+            self.zero = saved
+        out = {"name": name, "kind": "staircase", "reason": "complete", "time_factor": None, **rows,
+               "args": {"amplitude_rad": amplitude_rad, "steps": steps, "speed_rad_s": speed_rad_s, "hold_s": hold_s, "q0_rad": q0}}
+        self.runs.append(out)
+        return out
+
     def frame_error_deg(self) -> float | None:
         """How far the joint frame is from the camera (the physical angle): READY's measured half."""
         joint = self.joint()
@@ -745,13 +1169,10 @@ class TwinSource:
         return judge_config(st.config, self.plant(st).config, source="the twin board's config")
 
     def gravity(self, st: Station) -> dict:
-        plant = self.plant(st)
-        if not self.ensure_homed(st):
-            return judge_gravity(st, None, "not homed")
-        (q1, t1), (q2, t2) = plant.held(st.bottom_rad + 1.2), plant.held(st.bottom_rad - 1.2)
-        measured = (t1 - t2) / (math.sin(q1 - st.bottom_rad) - math.sin(q2 - st.bottom_rad))
-        return judge_gravity(st, measured, "held effort at the bottom +-1.2 rad, approached both ways (robot_skills mass_id's "
-                                           "principle), twin")
+        """P1: the rack's own procedure on the twin (STAIRCASE_P1, board frame), scored by the rack's scorer (judge_held_gravity)."""
+        if not self.plant(st).encoder_ok:
+            return judge_gravity(st, None, "the encoder does not read")
+        return judge_held_gravity(st, [self.plant(st).staircase("P1 staircase", **STAIRCASE_P1)], source=f"twin ({self.backend})")
 
     def sign(self, st: Station) -> dict:
         plant = self.plant(st)
@@ -762,15 +1183,16 @@ class TwinSource:
         return judge_sign(plant.joint() - enc0, plant.camera() - cam0)
 
     def homing(self, st: Station) -> dict:
+        """S4: the rack's own procedure on the twin (HOMES x STAIRCASE_HOME, board frame), scored by the rack's scorer."""
         plant = self.plant(st)
-        zeros = []
-        for i in range(5):
-            plant.run("away", None, 0.3) if plant.zero is None else plant.run("away", None, 0.8, hold=st.bottom_rad + 0.4 * (-1) ** i)
-            bottom = plant.home()
-            if bottom is None:
-                break
-            zeros.append(bottom)
-        return judge_homing(st, zeros)
+        if not plant.encoder_ok:
+            return judge_homing(st, None)
+        runs = []
+        for i in range(HOMES):
+            if "S4" in plant.faults:  # a loose magnet creeping: the encoder zero slips twice the allocation per home
+                plant.encoder_offset += 2.0 * st.stop_allocation_mrad / 1000.0
+            runs.append(plant.staircase(f"S4 home {i + 1}", **STAIRCASE_HOME))
+        return judge_staircase_homes(st, runs, source=f"twin ({self.backend})")
 
     def hanging_zero(self, st: Station) -> dict:
         plant = self.plant(st)
@@ -956,6 +1378,7 @@ class RackSource:
         self.queries = queries
         self.evidence = Path(evidence_dir) if evidence_dir else EVIDENCE / time.strftime("%Y-%m-%d", time.gmtime())
         self._diag: dict[str, dict] = {}
+        self._ready: dict[str, dict] = {}
 
     def clock_s(self) -> float:
         return time.time()
@@ -1002,6 +1425,8 @@ class RackSource:
                              firmware=identity.get("sw_version"), model=identity.get("model"))
             elif record.get("record") == "status":
                 part = str(record.get("name", "")).rsplit(": ", 1)[-1]
+                if record.get("code") in BUS_BUSY_CODES:
+                    board["busy"] = str(record.get("message") or record.get("code"))
                 board["status"][part] = {"level": record.get("level"), "message": record.get("message"),
                                          "values": {v["key"]: v["value"] for v in record.get("values") or []},
                                          "measurements": {m["key"]: m.get("value") for m in record.get("measurements") or []}}
@@ -1013,6 +1438,8 @@ class RackSource:
     def identity(self, st: Station) -> dict:
         diag = self.diagnose("identity")
         board = diag["boards"].get(st.can_id)
+        if board is not None and board.get("busy"):  # another process holds the bus: not checked (never a fail, never a pass)
+            return not_run(f"the bus is busy, not checked: {board['busy']}", diagnose=diag.get("evidence"))
         if board is None:
             return judge_identity(st, None) | {"evidence": {"reason": f"CAN {st.can_id} did not answer", "diagnose": diag.get("evidence"),
                                                             "error": diag.get("error"), "bus": (diag.get("bus") or {}).get("message")}}
@@ -1051,6 +1478,8 @@ class RackSource:
         """S5: mode stopped, no fault, every reply over `queries` queries, the bus error-active (the stock moteus diagnostics)."""
         diag = self.diagnose("health", self.queries)
         board = diag["boards"].get(st.can_id)
+        if board is not None and board.get("busy"):
+            return not_run(f"the bus is busy, not checked: {board['busy']}", diagnose=diag.get("evidence"))
         servo = (board or {}).get("status", {}).get("servo") or {}
         values, measured = servo.get("values") or {}, servo.get("measurements") or {}
         fault = str(values.get("fault", ""))
@@ -1075,10 +1504,31 @@ class RackSource:
             if npz.with_suffix(".json").is_file():
                 meta = json.loads(npz.with_suffix(".json").read_text())
             started = float(np.nanmin(data["wall"])) if "wall" in data.files and np.isfinite(data["wall"]).any() else None
-            runs.append({"name": str(npz), "reason": meta.get("reason"), "time_factor": None,
+            runs.append({"name": str(npz), "reason": meta.get("reason"), "time_factor": None, "kind": meta.get("kind"),
+                         "args": meta.get("args") or {},
                          "started_utc": None if started is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)),
-                         **{k: data[k] for k in ("t", "q_target", "q", "voltage", "fault", "mode") if k in data.files}})
+                         **{k: data[k] for k in ("t", "q_target", "q", "tau", "voltage", "fault", "mode", "temp_c") if k in data.files}})
         return runs
+
+    def gravity(self, st: Station) -> dict | None:
+        """P1 from a session of the rack's own staircase (``--session P1=<out dir>``); None without one (a motion gate: not_run)."""
+        runs = self.session("P1", st)
+        if runs is None:
+            return None
+        out = judge_held_gravity(st, [r for r in runs if r.get("kind") == "staircase"], source=str(self.sessions.get("P1")))
+        out["evidence"]["session_started_utc"] = min((r["started_utc"] for r in runs if r.get("started_utc")), default=None)
+        return out
+
+    def homing(self, st: Station) -> dict | None:
+        """S4 from a session of HOMES staircase homes (``--session S4=<out dir>``): the home-sized staircases only."""
+        runs = self.session("S4", st)
+        if runs is None:
+            return None
+        homes = [r for r in runs if r.get("kind") == "staircase"
+                 and math.isclose(float(r["args"].get("amplitude_rad") or 0.0), STAIRCASE_HOME["amplitude_rad"])]
+        out = judge_staircase_homes(st, homes, source=str(self.sessions.get("S4")))
+        out["evidence"]["session_started_utc"] = min((r["started_utc"] for r in runs if r.get("started_utc")), default=None)
+        return out
 
     def tracking(self, st: Station) -> dict:
         runs = self.session("P4", st)
@@ -1093,26 +1543,297 @@ class RackSource:
                                session_started_utc=min((r["started_utc"] for r in runs if r.get("started_utc")), default=None))
         return answer(out["measurements"], out["evidence"])
 
-    def fidelity(self, st: Station) -> dict | None:
-        """P6 on the rack, read from a held-out fidelity record (``--session P6=<json>``): the station's twin replayed on held-out plays
-        recorded after the twin was frozen, each cell (one speed rung) RMS(twin - real) over its run-clock repeat floor (sim2real_agent
-        ruler v2/v3's cell). Passes when the joint score (the median cell ratio, the ruler's) is <= 1.5 and no cell sits under 1/sqrt(2)
-        (a floor that is not a floor). None when no record was given (the gate stays a motion gate: not_run).
-        WHY a record and not a replay here (2026-12-02, Lane C): the replay needs bam_rack_twin's campaign twin, which sim2real does not
-        import; the record names the twin, its frozen sha256 and every play, so the number is checkable."""
-        path = self.sessions.get("P6") or self.sessions.get(f"{st.slot}.P6")
+    def _session_status(self, folder: Path | None, first_steps: int | None = None) -> tuple[bool | None, float | None]:
+        """(every planned step complete, the session's start wall time) from its session.json; (None, None) without one. `first_steps`:
+        only the plan's first N steps count (a bring-up followed by a deliberately crashed step, P9's, in the same session)."""
+        if folder is None:
+            return None, None
+        try:
+            doc = json.loads((Path(folder) / "session.json").read_text())
+        except (OSError, ValueError):
+            # WHY (2026-12-02, P9's SIGKILL): a killed session never writes its session.json, but each finished run wrote its own
+            # runs/*.json; such a session did not complete, and its runs (in order) say which steps did
+            runs = sorted(Path(folder).glob("runs/s*_can*_*.json")) if Path(folder).is_dir() else []
+            runs = [r for r in runs if ".cam_" not in r.name]
+            if not runs:
+                return None, None
+            reasons = [json.loads(r.read_text()).get("reason") for r in runs]
+            walls = [float(np.nanmin(np.load(r.with_suffix(".npz"))["wall"])) for r in runs[:1] if r.with_suffix(".npz").is_file()
+                     and "wall" in np.load(r.with_suffix(".npz")).files]
+            done = first_steps is not None and len(reasons) >= (first_steps + 1) // 2 and all(
+                x == "complete" for x in reasons[:(first_steps + 1) // 2])
+            return (True if done else False), (walls[0] if walls else None)
+        steps = [step for step in doc.get("steps", [])[:first_steps] if step.get("kind") != "pause"]
+        complete = (doc.get("status") == "complete" or first_steps is not None) and bool(steps) and all(
+            step.get("status") == "complete" for step in steps)
+        return complete, (float(doc["start_wall"]) if doc.get("start_wall") is not None else None)
+
+    def camera_track(self, gate: str, st: Station) -> dict | None:
+        """A camera_track.py track (``--session S3=<track.json>`` / ``P3=``) for this station, or None."""
+        path = self.sessions.get(gate) or self.sessions.get(f"{st.slot}.{gate}")
         if path is None:
             return None
-        record = json.loads(Path(path).read_text())
-        cells = {f"{r['fraction']:g}": r["twin"]["ratio"] for r in record.get("rungs", []) if (r.get("twin") or {}).get("ratio") is not None}
-        ratios = sorted(cells.values())
-        median = float(np.median(ratios)) if ratios else None
-        frozen = record.get("twin_frozen") or {}
-        return answer([measurement("joint score: median held-out cell ratio", median, "x floor", high=1.5),
-                       measurement("worst held-out cell ratio", max(ratios) if ratios else None, "x floor"),
-                       measurement("cells under 1/sqrt(2) (floor check)", sum(1 for r in ratios if r < 1 / math.sqrt(2)) if ratios else None,
-                                   "", high=0.0)],
-                      {"record": str(path), "twin": record.get("twin"), "twin_frozen": frozen, "cells": cells})
+        try:
+            track = json.loads(Path(path).read_text())
+        except (OSError, ValueError):
+            return {"rows": [], "session": f"unreadable: {path}"}
+        return track if int(track.get("can_id") or -1) == st.can_id else {"rows": [], "session": f"{path}: another CAN id"}
+
+    def reboot(self, st: Station) -> dict | None:
+        """The facts after a real reboot (``--session S8=<reboot receipt>``, reboot_check.py: boot stamps before / after, classify_boot,
+        and the sessions before and after it), or None without a receipt."""
+        path = self.sessions.get("S8") or self.sessions.get(f"{st.slot}.S8") or self.sessions.get(f"{st.slot}.P2")
+        if path is None:
+            return None
+        try:
+            receipt = json.loads(Path(path).read_text())
+        except (OSError, ValueError) as error:
+            return {"boot": None, "preflight": f"FAILURE (unreadable receipt: {error})", "frame_error_deg": None}
+        if int(receipt.get("can_id") or -1) != st.can_id:
+            return {"boot": None, "preflight": f"FAILURE (the receipt is CAN {receipt.get('can_id')}'s, not {st.can_id}'s)",
+                    "frame_error_deg": None}
+        before = after = None
+        if receipt.get("before_session"):
+            self.sessions[f"_before{st.can_id}"] = Path(receipt["before_session"])
+            before = self.session(f"_before{st.can_id}", st)
+        if receipt.get("after_session"):
+            self.sessions[f"_after{st.can_id}"] = Path(receipt["after_session"])
+            after = self.session(f"_after{st.can_id}", st)
+        complete, started = self._session_status(Path(receipt["after_session"]) if receipt.get("after_session") else None,
+                                                 receipt.get("after_bringup_steps"))
+        out = ready_after_reboot(receipt, before, after, complete, started)
+        out.update(receipt=str(path), before_session=receipt.get("before_session"), after_session=receipt.get("after_session"))
+        return out
+
+    def thermal(self, st: Station) -> dict | None:
+        """S7 from a bam_rack_twin thermal run (``--session S7=<canN_thermal.json>``, its _model.json beside it); None without one."""
+        path = self.sessions.get("S7") or self.sessions.get(f"{st.slot}.S7")
+        if path is None:
+            return None
+        path = Path(path)
+        try:
+            run = json.loads(path.read_text())
+            model_path = path.with_name(path.stem + "_model.json")
+            model = json.loads(model_path.read_text()) if model_path.is_file() else None
+        except (OSError, ValueError):
+            return judge_thermal_run(st, None, None, measured_utc=None)
+        out = judge_thermal_run(st, run, model, measured_utc=path.stat().st_mtime)
+        out["evidence"]["run"] = str(path)
+        return out
+
+    def duty(self, st: Station, gate: str, minutes: float) -> dict | None:
+        """S9 / P10 from a duty-cycle session (``--session S9=<out dir>``): every run's fault channel (stock fault_codes), the board
+        temperature under the winding cap (no motor thermistor on the rack: the board's is the bound), the span of the session against
+        `minutes`, and S9's homing drift (first vs last home staircase) or P10's tracking drift (first vs last tape's peak error)."""
+        runs = self.session(gate, st)
+        if runs is None:
+            return None
+        faults = judge_faults(runs)
+        walls = [float(np.nanmin(r["t"])) for r in runs if r.get("t") is not None and len(r["t"])]
+        complete, started = self._session_status(self.sessions.get(gate) or self.sessions.get(f"{st.slot}.{gate}"))
+        doc = {}
+        try:
+            doc = json.loads((Path(self.sessions.get(gate) or self.sessions.get(f"{st.slot}.{gate}")) / "session.json").read_text())
+        except (OSError, ValueError, TypeError):
+            pass
+        span_min = None if doc.get("start_wall") is None or doc.get("end_wall") is None else (float(doc["end_wall"]) - float(doc["start_wall"])) / 60.0
+        temps = [float(np.nanmax(r["temp_c"])) for r in runs if r.get("temp_c") is not None and np.isfinite(r["temp_c"]).any()]
+        out = faults["measurements"] + [measurement("every planned step complete", bool(complete)),
+                                        measurement("duty span", span_min, "min", low=minutes),
+                                        measurement("peak board temperature", max(temps) if temps else None, "degC", high=st.winding_cap_c)]
+        if gate == "S9":
+            bottoms = session_bottoms(runs)
+            drift = None if len(bottoms) < 2 else 1000.0 * abs(bottoms[-1] - bottoms[0])
+            out.append(measurement("homing drift (first vs last home)", drift, "mrad", high=st.stop_allocation_mrad))
+        else:
+            tapes = [r for r in runs if r.get("kind") in ("waypoints", "samples") and r.get("q_target") is not None]
+            peaks = [peak_tracking_error_deg(r) for r in tapes]
+            drift = None if len(peaks) < 2 or not peaks[0] else 100.0 * abs(peaks[-1] - peaks[0]) / peaks[0]
+            out.append(measurement("tracking drift (first vs last tape)", drift, "%", high=20.0))
+        return answer(out, {**faults["evidence"], "session": str(self.sessions.get(gate) or self.sessions.get(f"{st.slot}.{gate}")),
+                            "runs": len(runs)})
+
+    def update_rollback(self, st: Station) -> dict | None:
+        """P8 from a receipt (``--session P8=<json>``): {"previous_tree", "update_tree", "update_session", "rollback_session"}: the runner
+        updated to a new pinned tree and brought the station up (its session complete), then rolled back to the previous tree and brought
+        it up again. A rollback not run is not_run (partial), never a pass."""
+        path = self.sessions.get("P8") or self.sessions.get(f"{st.slot}.P8")
+        if path is None:
+            return None
+        try:
+            receipt = json.loads(Path(path).read_text())
+        except (OSError, ValueError):
+            receipt = {}
+        upd, upd_start = self._session_status(Path(receipt["update_session"]) if receipt.get("update_session") else None)
+        rb, rb_start = self._session_status(Path(receipt["rollback_session"]) if receipt.get("rollback_session") else None)
+        trees = receipt.get("previous_tree"), receipt.get("update_tree")
+        return answer([measurement("a new pinned runner tree (update != previous)", all(trees) and trees[0] != trees[1]),
+                       measurement("bring-up after the update: its session complete", bool(upd)),
+                       measurement("bring-up after the rollback: its session complete, after the update's",
+                                   None if not receipt.get("rollback_session") else bool(rb) and (rb_start or 0) > (upd_start or 0),
+                                   outcome=None if receipt.get("rollback_session") else "not_run")],
+                      {**receipt, "receipt": str(path)})
+
+    def boot_stamp_now(self, st: Station) -> dict | None:
+        """One live boot stamp (moteus_servo.boot_stamp from bam_ws origin/main, pinned beside the rack's evidence: query only, the rack
+        lock shared and non-blocking); None when the bus stays busy or the board is silent."""
+        servo = next(iter(sorted(BOOT_STAMP_PIN.parent.glob(BOOT_STAMP_PIN.name))), None) if "*" in BOOT_STAMP_PIN.name else BOOT_STAMP_PIN
+        if servo is None or not Path(servo).is_dir():
+            return None
+        servo = Path(servo)
+        env = {**{k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}, "PYTHONPATH": f"{servo}/src:{servo}/utils"}
+        for _ in range(5):
+            try:
+                done = subprocess.run([str(BOOT_STAMP_PYTHON), "-m", "moteus_servo.boot_stamp", "--port",
+                                       f"/dev/serial/by-id/usb-mjbots_fdcanusb_{st.adapter}-if00", "--can-id", str(st.can_id),
+                                       "--bus-lock", str(RACK_BUS_LOCK)], cwd=servo, env=env, capture_output=True, text=True, timeout=60)
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+            rows = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
+            if done.returncode == 0 and rows:
+                return rows[-1]
+            time.sleep(3)
+        return None
+
+    def ready_evidence(self, st: Station) -> dict:
+        """Is the station READY now without moving it? Only from a real bring-up after its last reboot (the S8 receipt and the session
+        after it: frame kept, bring-up complete) AND a live boot stamp that classifies SAME_BOOT against the receipt's stamp after the reboot
+        (robot_diagnostics classify_boot: the boards kept power since). Anything else is not READY (PreflightCheck would have to move)."""
+        if st.deployment in self._ready:
+            return self._ready[st.deployment]
+        facts = self.reboot(st)
+        out: dict[str, Any] = {"ready": False}
+        if facts is None:
+            out["why"] = "no READY evidence: no reboot receipt and bring-up session after it (--session S8=<receipt>)"
+        elif facts.get("preflight") != "SUCCESS" or facts.get("frame_error_deg") is None or facts["frame_error_deg"] > 1.0:
+            out["why"] = f"the bring-up after the last reboot is not READY: {facts.get('preflight')}, frame {facts.get('frame_error_deg')} deg"
+        else:
+            receipt = json.loads(Path(self.sessions.get("S8") or self.sessions.get(f"{st.slot}.S8")).read_text())
+            after = (receipt.get("after") or [None])[-1]
+            now = self.boot_stamp_now(st)
+            verdict = None
+            if after and now:
+                from robot_diagnostics.stock.boot import BootStamp, classify_boot  # noqa: PLC0415  WHY lazy: the checks layer
+                verdict = classify_boot(BootStamp.from_dict(after), BootStamp.from_dict(now)).verdict.value
+            out.update(boot_now=now, boot_since_ready=verdict, after_session=facts.get("after_session"),
+                       ready=verdict == "SAME_BOOT", why=None if verdict == "SAME_BOOT" else
+                       f"the boards' boot since the READY evidence: {verdict or 'unread (bus busy or silent)'}")
+        self._ready[st.deployment] = out
+        return out
+
+    def warm_up_evidence(self, st: Station, time_factor: float) -> dict:
+        """The electrical ramp from a real ladder session (``--session P5=<out dir>``) run after the station's last reboot; refused
+        otherwise (a power cycle undoes the electrical check: PreflightCheck's own rule)."""
+        ready = self.ready_evidence(st)
+        runs = (self.session("P5", st) or []) + (self.session("P4", st) or [])  # any ladder play of either session, after the reboot
+        reboot = _utc((json.loads(Path(self.sessions.get("S8") or self.sessions.get(f"{st.slot}.S8")).read_text()) or {})
+                      .get("reboot_sent_utc")) if (self.sessions.get("S8") or self.sessions.get(f"{st.slot}.S8")) else None
+        after = [r for r in runs if r.get("started_utc") and reboot is not None and (_utc(r["started_utc"]) or 0) > reboot]
+        if not ready.get("ready") or not after:
+            return {"ok": False, "reason": ready.get("why") or "no ladder session (P5) after the last reboot: the electrical ramp is not proved"}
+        worst = max(after, key=lambda r: peak_tracking_error_deg(r) or 0.0)
+        return {"ok": True, "peak_tracking_error_deg": peak_tracking_error_deg(worst), "max_tracking_error_deg": st.max_tracking_error_deg,
+                "peak_bus_voltage_v": peak_bus_voltage_v(after), "max_bus_voltage_v": st.max_bus_voltage_v,
+                "evidence": f"P5 session runs after the reboot ({len(after)}), time factor {time_factor:g} asked"}
+
+    def power_cut(self, st: Station) -> dict | None:
+        """P7's facts from p7_power_cut.py's receipt (``--session P7=<receipt>``: a person unplugs and replugs the rack's power; query
+        only): REBOOTED, stopped and fault-free after, the position unchanged through the cut (the frame kept), and the time from the
+        power coming back to that read. None without a receipt."""
+        path = self.sessions.get("P7") or self.sessions.get(f"{st.slot}.P7")
+        if path is None:
+            return None
+        try:
+            board = (json.loads(Path(path).read_text()).get("boards") or {}).get(str(st.can_id)) or {}
+            receipt = json.loads(Path(path).read_text())
+        except (OSError, ValueError):
+            board, receipt = {}, {}
+        q0 = [float(r["q_rev"]) for r in board.get("q_before") or []]
+        q1 = [float(r["q_rev"]) for r in board.get("q_after") or []]
+        last = (board.get("q_after") or [{}])[-1]
+        ok = bool(last) and last.get("mode") == 0 and last.get("fault") == 0
+        return {"boot": board.get("verdict"), "preflight": "SUCCESS" if ok else f"FAILURE (after the cut: {last or 'no answer'})",
+                "frame_error_deg": None if not q0 or not q1 else abs(float(np.mean(q1)) - float(np.mean(q0))) * 360.0,
+                "elapsed_s": receipt.get("ready_read_s"), "receipt": str(path), "back_utc": receipt.get("back_utc")}
+
+    def crash(self, st: Station) -> dict | None:
+        """P9 from p9_crash.py's receipt (``--session P9=<receipt.json>``) and the two sessions it names; None without one."""
+        path = self.sessions.get("P9") or self.sessions.get(f"{st.slot}.P9")
+        if path is None:
+            return None
+        try:
+            receipt = json.loads(Path(path).read_text())
+        except (OSError, ValueError):
+            return judge_crash_recovery(None, None, None, None)
+        if int(receipt.get("can_id") or -1) != st.can_id:
+            return judge_crash_recovery(None, None, None, None)
+        crashed, _ = self._session_status(Path(receipt["crash_session"]) if receipt.get("crash_session") else None)
+        recovered, started = self._session_status(Path(receipt["recover_session"]) if receipt.get("recover_session") else None)
+        out = judge_crash_recovery(receipt, crashed, recovered, started)
+        out["evidence"]["receipt"] = str(path)
+        return out
+
+    def held_out(self, st: Station, gate: str = "P6") -> tuple[dict | None, dict, str | None]:
+        """(the station's held-out record or None, its FIDELITY_RECORDS entry, a reason when it cannot be read)."""
+        entry = dict(FIDELITY_RECORDS.get(st.deployment) or {})
+        path = self.sessions.get(gate) or self.sessions.get(f"{st.slot}.{gate}") or self.sessions.get("P6") or entry.get("verdict")
+        if path is None:
+            return None, entry, None
+        if entry.get("twin_of_record") == "module:TWIN":
+            entry["twin_of_record"] = getattr(_module_of(st.deployment), "TWIN", None)
+        try:
+            return held_out_record(path, entry), entry, None
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return None, entry, f"{path}: {type(error).__name__}: {error}"
+
+    def fidelity(self, st: Station) -> dict | None:
+        """P6 on the rack from the station's held-out verdict of record (FIDELITY_RECORDS; ``--session P6=<json>`` overrides): judge_held_out.
+        None when the station has none (a motion gate: not_run); a named verdict that cannot be read fails closed."""
+        record, entry, error = self.held_out(st, "P6")
+        if record is None and error is None:
+            return None
+        if error:
+            return answer([measurement("held-out fidelity record", None)], {"reason": f"unreadable verdict (fail closed): {error}"})
+        return judge_held_out(record, entry.get("twin_of_record"), under_floor_note=entry.get("under_floor_note", ""))
+
+    def unit_twin(self, st: Station, drive_gain_error_pct: float | None = None) -> dict | None:
+        """S6 on the rack: sim2real.metrics.servo_gates.evaluate (T1 T2 T5 T6) on facts from the record: T1 the floor's repeats, T2 the
+        pooled split (or the pooled ratio), T5 the camera finding of record, T6 the P1 session's gain against a KNOWN mass only; the
+        verdict's provenance (sha, twin of record, plays after the freeze, age) must hold too."""
+        record, entry, error = self.held_out(st, "S6")
+        if record is None and error is None:
+            return None
+        if error:
+            return answer([measurement("held-out fidelity record", None)], {"reason": f"unreadable verdict (fail closed): {error}"})
+        provenance = judge_held_out(record, entry.get("twin_of_record"))["measurements"][:5]
+        pooled = record.get("pooled") or {}
+        doc = json.loads(Path(record["path"]).read_text())
+        if "rungs" in doc:
+            floors = [r["floor"]["deg"] for r in doc["rungs"] if (r.get("floor") or {}).get("deg")]
+            twins = [r["twin"]["cell_rms_deg"] for r in doc["rungs"] if (r.get("twin") or {}).get("cell_rms_deg")]
+            floor_deg = float(np.sqrt(np.mean(np.square(floors)))) if floors else None
+            twin_deg = float(np.sqrt(np.mean(np.square(twins)))) if twins else None
+            split, repeats = None, record.get("floor_repeats")
+        else:
+            whole = doc.get("pooled") or {}
+            floor_deg, twin_deg, split = whole.get("floor_deg"), whole.get("rms_deg"), (whole.get("t2") or {})
+            split = {k: split[k] for k in ("moves_over_floor", "hold_offset_over_floor") if k in split} or None
+            repeats = ((pooled.get("T1") or {}).get("judged") or [{}])[0].get("value")
+        facts: dict[str, Any] = {"floor": None if floor_deg is None else {"kind": "repeats", "repeats": int(repeats or 0),
+                                                                        "mrad": math.radians(floor_deg) * 1e3},
+                                 "twin_mrad": None if twin_deg is None else math.radians(twin_deg) * 1e3}
+        if split:
+            facts["t2_split"] = split
+        if entry.get("encoder_blind"):
+            facts["encoder_blind"] = {k: v for k, v in entry["encoder_blind"].items() if k != "source"}
+        if entry.get("known_mass") and drive_gain_error_pct is not None:
+            facts["drive_gain_error_pct"] = drive_gain_error_pct
+        gates = judge_servo_gates(facts, ("T1", "T2", "T5", "T6"), st.stop_allocation_mrad)
+        return answer(provenance + gates["measurements"],
+                      {**gates["evidence"], "record": record["path"], "twin": record.get("twin"), "facts": facts,
+                       "encoder_blind_source": (entry.get("encoder_blind") or {}).get("source"),
+                       "T6_input": ("the P1 session's gain against the CAD mass" if entry.get("known_mass") else
+                                    "no known mass of record for this link (never weighed): T6 cannot be measured")})
 
     def speed_ladder(self, st: Station, *, shared: bool = False) -> dict:
         gate = "R3" if shared else "P5"
@@ -1127,33 +1848,99 @@ class RackSource:
                                session_started_utc=min((r["started_utc"] for r in runs if r.get("started_utc")), default=None))
         return out
 
+    def fleet(self, st: Station) -> dict:
+        """Robot Activity's view of the station (no new viewer: its sampler heartbeat and its fleet registry, which the router and the
+        W&B robot-activity-fleet push read): the heartbeat's age, and the registry's brain against this host."""
+        robot = f"rack_{st.slot}"
+        out: dict[str, Any] = {"robot": robot, "host": os.uname().nodename, "heartbeat": str(ACTIVITY / robot / "latest.json")}
+        try:
+            beat = json.loads((ACTIVITY / robot / "latest.json").read_text())
+            out.update(heartbeat_age_s=round(time.time() - float(beat["t"]), 1), heartbeat_robot=beat.get("robot"),
+                       heartbeat_state=beat.get("state"))
+            if beat.get("robot") != robot:
+                out["heartbeat_age_s"] = None
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            out.update(heartbeat_age_s=None, heartbeat_error=f"{type(error).__name__}: {error}")
+        try:  # the deployed router's registry (robots.py FLEET), read as text: sim2real never imports the rig's packages
+            text = ACTIVITY_REGISTRY.read_text()
+            if f'"{robot}"' not in text:
+                raise ValueError(f"{robot} is not in the registry")
+            # the rack stations are built by one factory (_pendulum(name, can, ...)); its brain is theirs, else the robot's own block
+            factory = f'_pendulum("{robot}"' in text and "def _pendulum" in text
+            block = text[text.index("def _pendulum") if factory else text.index(f'"{robot}"'):]
+            out["brain"] = block.split('brain="', 1)[1].split('"', 1)[0]
+            out["registry"] = str(ACTIVITY_REGISTRY)
+        except (OSError, ValueError, IndexError) as error:
+            out.update(brain=None, registry_error=f"{type(error).__name__}: {error}")
+        return out
+
     def stamped_state(self, st: Station, driver: Any) -> dict:
         from robot_bt import session  # noqa: PLC0415
 
         name = driver.state_name(st)
         driver.save_state(st)
+        fleet = self.fleet(st)
         try:
             session.load_state(name)
         except Exception as error:  # noqa: BLE001
-            return judge_stamped_state({"loads": False, "error": f"{type(error).__name__}: {error}", "name": name})
+            return judge_stamped_state({"loads": False, "error": f"{type(error).__name__}: {error}", "name": name}, fleet=fleet)
         saved = driver.saved_at.get(name)
         return judge_stamped_state({"loads": saved is not None, "age_s": None if saved is None else round(time.time() - saved, 3),
-                                    "name": name, "path": str(session.state_dir(name) / "latest.json")})
+                                    "name": name, "path": str(session.state_dir(name) / "latest.json")}, fleet=fleet)
 
 
 MOTION = {"S3", "S4", "S6", "S7", "S8", "S9", "P1", "P2", "P3", "P6", "P7", "P8", "P9", "P10", "R2"}
 
 
+LANE_D = "/archive/datasets/bam_rig/rack_2026-12-02/acceptance_laned"
+LAUNCHER_TREES = {11: "/archive/datasets/bam_rig/rack_2026-12-02/lane_e_rt/tree_can11_963291413",
+                  15: "/archive/datasets/bam_rig/rack_2026-12-02/lane_e_rt/tree_can15_b92731d29"}
+
+
 def ready_to_run(st: Station) -> dict[str, str]:
-    """The exact command for each motion gate that has one on the rack today; a motion gate missing here has no real command yet."""
-    twin = "env -u VIRTUAL_ENV /home/bam/.local/bin/uv run --directory /archive/datasets/bam_rig/rack_2026-11-29/can11_speed_sweep/tree_ba21eede/src/dev/bam_rack_twin --frozen --extra hardware --extra record python -m bam_rack_twin.hardware.rack_launch"
-    out = {}
+    """The exact command that measures each motion gate on the rack today (THESE MOVE THE RACK, except S8 and P7's reads): Lane E's
+    launcher (the arm-sharing protocol, real-time loop; in its own unit) on Lane D's plans, or Lane D's no-motion scripts. A gate missing
+    here has no real command yet."""
+    tree = LAUNCHER_TREES.get(st.can_id)
+    if tree is None:
+        return {}
+    unit = "systemd-run --user --slice=rig.slice --collect"
+    launch = (f"{unit} env -u VIRTUAL_ENV {tree}/src/dev/bam_rack_twin/.venv/bin/python -m bam_rack_twin.hardware.rack_session "
+              f"--station can{st.can_id} --owner 'Rack Lane D (CAN {st.can_id})' --speed-fraction 0.1")
+    holds = f"{LANE_D}/plans/dat_holds_can{st.can_id}.json" if st.can_id == 11 else f"{LANE_D}/plans/dat_holds_can15_b.json"
+    out = {"P1": f"{launch} --plan {holds} --out {LANE_D}/real/<new out dir>",
+           "S4": f"{launch} --plan {holds} --out {LANE_D}/real/<new out dir>",
+           "S8": f"python3 {LANE_D}/reboot_check.py {st.can_id} {LANE_D}/receipts/<receipt>.json --before <a holds session> --after <the "
+                 "next holds session's out dir> (no motion), then the holds session above with that out dir",
+           "P7": f"python3 {LANE_D}/p7_power_cut.py {LANE_D}/receipts/<receipt>.json (query only; a person unplugs and replugs the rack)"}
     if st.can_id == 11:
+        out["S3"] = out["P3"] = (f"{launch} --plan {LANE_D}/plans/dat_holds_can11.json --out <dir> (records the D405), then "
+                                 f"/home/bam/bam_ws/src/core/sim2real/.venv/bin/python {LANE_D}/camera_track.py <dir>/real-or-dir <track.json>")
         sweep = "/archive/datasets/bam_rig/rack_2026-11-30/can11_speed_sweep_v2"
-        launch = f"{twin} --plan {sweep}/plans/can11_speed_sweep_v2_real.json --out {sweep}/real/<new out dir> --log {sweep}/real/<new out dir>.log"
-        out["P4"] = launch
-        out["P5"] = launch
+        out["P4"] = out["P5"] = f"{launch.replace('--speed-fraction 0.1', '')} --plan {sweep}/plans/can11_speed_sweep_v2_real.json --out <dir>"
+    else:
+        out["P9"] = (f"{unit} python3 {LANE_D}/p9_crash.py 15 <B dir> {LANE_D}/receipts/<receipt>.json --recover-session <C dir>; "
+                     f"{launch} --plan {LANE_D}/plans/dat_b_can15.json --out <B dir>; later {launch} --plan {LANE_D}/plans/dat_c_can15.json --out <C dir>")
+        out["S9"] = f"{launch} --max-session-s 2400 --plan {LANE_D}/plans/dat_s9_can15_f0.1.json --out <dir>"
+        out["P10"] = f"{launch.replace('--speed-fraction 0.1', '')} --max-session-s 7800 --plan {LANE_D}/plans/dat_p10_can15_f1.0.json --out <dir> (daytime)"
     return out
+
+
+def write_session(out_dir: str | Path, can_id: int, runs: Iterable[Mapping[str, Any]], *, start_wall: float | None = None) -> Path:
+    """Runs in the rack runner's session layout (runs/sNN_can<id>_<kind>.npz + .json): a twin session the rack's scorers read like a
+    real one (sim first: the procedure and its scorer are proved on the twin before the rack moves)."""
+    folder = Path(out_dir)
+    (folder / "runs").mkdir(parents=True, exist_ok=True)
+    for i, run in enumerate(runs, start=1):
+        stem = folder / "runs" / f"s{2 * i - 1:02d}_can{can_id}_{run.get('kind') or 'samples'}"
+        arrays = {k: np.asarray(v) for k, v in run.items() if isinstance(v, np.ndarray)}
+        np.savez(stem.with_suffix(".npz"), **arrays)
+        stem.with_suffix(".json").write_text(json.dumps({"kind": run.get("kind"), "can_id": can_id, "reason": run.get("reason"),
+                                                         "args": run.get("args") or {}, "twin": True}, indent=1))
+    if start_wall is not None:  # the session's own record (session.json): its start and every step's status
+        (folder / "session.json").write_text(json.dumps({"status": "complete", "start_wall": start_wall, "twin": True,
+                                                         "steps": [{"kind": "staircase", "status": "complete"} for _ in (folder / "runs").glob("*.npz")]}))
+    return folder
 
 
 # =========================================================================== the driver robot_skills' DAT calls
@@ -1213,20 +2000,31 @@ class PendulumAcceptance:
     # ---- robot_bt's driver protocol (PreflightCheck)
     def home(self) -> bool:
         if isinstance(self.source, RackSource):
-            # WHY: this driver never moves the rack; homing is the motion lane's (homing_agent run_real.py)
-            return self._refuse("this driver never moves the rack (Home is the motion lane's: homing_agent run_real.py)")
+            # WHY: this driver never moves the rack; it answers Home only from a real bring-up after the last reboot with the boards kept
+            # powered since (RackSource.ready_evidence), else refuses (not_run, never a fail of the robot)
+            missing = [e for e in (self.source.ready_evidence(st) for st in self.stations.values()) if not e.get("ready")]
+            if not missing:
+                return True
+            return self._refuse(f"this driver never moves the rack; not READY from evidence: {missing[0].get('why')}")
         # WHY always home here: the tree (EnsureHomed, HandlePowerCycle) decides WHEN; a stale zero after a power cut is the fault
         return all(self.source.plant(st).home() is not None for st in self.stations.values())
 
     def calibrate(self) -> bool:
-        if isinstance(self.source, RackSource):
-            return self._refuse("this driver never moves the rack (calibrate)")
+        if isinstance(self.source, RackSource):  # the rack's calibration is its frame of record, kept through the last reboot
+            missing = [e for e in (self.source.ready_evidence(st) for st in self.stations.values()) if not e.get("ready")]
+            return True if not missing else self._refuse(f"this driver never moves the rack (calibrate): {missing[0].get('why')}")
         return True
 
     def execute_joint_trajectory(self, name: str, time_factor: float) -> dict:
         if isinstance(self.source, RackSource):
-            self._refuse("this driver never moves the rack (warm-up trajectory)")
-            return {"ok": False, "reason": "this driver never moves the rack"}
+            answers = [self.source.warm_up_evidence(st, float(time_factor)) for st in self.stations.values()]
+            if not all(a.get("ok") for a in answers):
+                self._refuse(f"this driver never moves the rack (warm-up): {next(a['reason'] for a in answers if not a.get('ok'))}")
+                return {"ok": False, "reason": "this driver never moves the rack"}
+            return {"ok": True, "peak_tracking_error_deg": max(a["peak_tracking_error_deg"] for a in answers),
+                    "max_tracking_error_deg": min(a["max_tracking_error_deg"] for a in answers),
+                    "peak_bus_voltage_v": max(a["peak_bus_voltage_v"] for a in answers),
+                    "max_bus_voltage_v": min(a["max_bus_voltage_v"] for a in answers)}
         answers = [self.source.warm_up(st, float(time_factor)) for st in self.stations.values()]
         if not all(a.get("ok") for a in answers):
             return {"ok": False}
@@ -1260,7 +2058,9 @@ class PendulumAcceptance:
     def board_boot_verdict(self) -> str:
         """robot_diagnostics stock.boot.classify_boot on the boards' (uuid, uptime) reads: the leaf BoardsKeptPowerSinceHoming asks it."""
         if isinstance(self.source, RackSource):
-            return "UNKNOWN"  # WHY: the diagnose read carries no uptime counter yet; UNKNOWN fails safe (re-home)
+            # a live boot stamp against the READY evidence's (classify_boot); UNKNOWN when there is none: fails safe (re-home)
+            verdicts = [self.source.ready_evidence(st).get("boot_since_ready") for st in self.stations.values()]
+            return "REBOOTED" if "REBOOTED" in verdicts else "SAME_BOOT" if verdicts and all(v == "SAME_BOOT" for v in verdicts) else "UNKNOWN"
         from robot_diagnostics.stock.boot import BootStamp, classify_boot  # noqa: PLC0415
 
         verdicts = []
@@ -1280,7 +2080,7 @@ class PendulumAcceptance:
 
     def detect_power_cycle(self) -> bool:
         if isinstance(self.source, RackSource):
-            return False
+            return self.board_boot_verdict() == "REBOOTED"
         return any(self._boot_seen.get(st.deployment, self.source.plant(st).boot) != self.source.plant(st).boot
                    and not ({"S8", "P7"} & self.source.plant(st).faults) for st in self.stations.values())
 
@@ -1327,33 +2127,52 @@ class PendulumAcceptance:
         """Every installed slot's board answers on the shared bus with its uuid of record."""
         rows = [(slot, self.by_slot[slot]) for slot in self.by_slot]
         answers = {slot: self.source.identity(s) for slot, s in rows}
+        busy = [a for a in answers.values() if a["status"] == "not_run"]
+        if busy:
+            return not_run(busy[0]["evidence"].get("reason", "not checked"), **{slot: a["evidence"] for slot, a in answers.items()})
         return answer([measurement(f"{slot}: CAN {s.can_id} uuid {s.board_uuid}", answers[slot]["status"] == "pass") for slot, s in rows],
                       {slot: answers[slot]["evidence"] for slot, _ in rows})
 
     def _gate_P11(self, st):
         return self.source.stamped_state(st, self)
 
-    def _motion(self, gate: str, st: Station, measure: Callable[[], dict]) -> dict:
+    def _motion(self, gate: str, st: Station, measure: Callable[[], dict], rack: Callable[[], dict | None] | None = None) -> dict:
         if isinstance(self.source, RackSource):
+            read = rack() if rack is not None else None  # a session the rack's owners ran, scored here (never a motion sent)
+            if read is not None:
+                return read
             command = ready_to_run(st).get(gate)
             return not_run("motion: this driver never moves the rack; the rack's owners schedule it" +
                            ("" if command else " (no real command for this gate yet)"), **({"command": command} if command else {}))
         return measure()
 
     def _gate_P1(self, st):
-        return self._motion("P1", st, lambda: self.source.gravity(st))
+        return self._motion("P1", st, lambda: self.source.gravity(st), lambda: self.source.gravity(st))
 
     def _gate_S3(self, st):
-        return self._motion("S3", st, lambda: self.source.sign(st))
+        def rack():
+            track = self.source.camera_track("S3", st)
+            return None if track is None else judge_camera_sign(st, track)
+        return self._motion("S3", st, lambda: self.source.sign(st), rack)
 
     def _gate_S4(self, st):
-        return self._motion("S4", st, lambda: self.source.homing(st))
+        return self._motion("S4", st, lambda: self.source.homing(st), lambda: self.source.homing(st))
 
     def _gate_P2(self, st):
-        return self._motion("P2", st, lambda: judge_ready(self.source.ready(st, cold=True, driver=self)))
+        def rack():  # "from cold" on the rack: a board reboot (d reset), never a supply cut (the rack shares the arm's 36 V; P7)
+            facts = self.source.reboot(st)
+            if facts is None:
+                return None
+            out = judge_ready({k: v for k, v in facts.items() if k != "boot"})
+            out["measurements"].insert(0, measurement("from cold: the board rebooted before the bring-up", facts.get("boot") == "REBOOTED"))
+            return answer(out["measurements"], {**out["evidence"], "cold": "a board reboot (d reset); the supply stays on (P7 is the cut)"})
+        return self._motion("P2", st, lambda: judge_ready(self.source.ready(st, cold=True, driver=self)), rack)
 
     def _gate_P3(self, st):
-        return self._motion("P3", st, lambda: self.source.hanging_zero(st))
+        def rack():
+            track = self.source.camera_track("P3", st)
+            return None if track is None else judge_camera_zero(st, track)
+        return self._motion("P3", st, lambda: self.source.hanging_zero(st), rack)
 
     def _gate_P4(self, st):
         return self.source.tracking(st)
@@ -1365,23 +2184,29 @@ class PendulumAcceptance:
         return self.source.speed_ladder(st, shared=True)
 
     def _gate_S6(self, st):
-        return self._motion("S6", st, lambda: self.source.unit_twin(st))
+        def rack():
+            p1 = self.source.gravity(st)  # T6's input: the P1 staircase session's gain against a known mass, when one was given
+            gain = None if p1 is None else p1["evidence"].get("drive_gain_error_pct")
+            return self.source.unit_twin(st, gain)
+        return self._motion("S6", st, lambda: self.source.unit_twin(st), rack)
 
     def _gate_P6(self, st):
-        if isinstance(self.source, RackSource):
-            read = self.source.fidelity(st)  # a held-out fidelity record when one was given (RackSource.fidelity's WHY)
-            if read is not None:
-                return read
-        return self._motion("P6", st, lambda: self.source.station_fidelity(st))
+        return self._motion("P6", st, lambda: self.source.station_fidelity(st), lambda: self.source.fidelity(st))
 
     def _gate_S7(self, st):
-        return self._motion("S7", st, lambda: self.source.thermal(st))
+        return self._motion("S7", st, lambda: self.source.thermal(st), lambda: self.source.thermal(st))
 
     def _gate_S8(self, st):
-        return self._motion("S8", st, lambda: judge_ready(self.source.ready(st, power_cut=True, driver=self)))
+        def rack():
+            facts = self.source.reboot(st)
+            return None if facts is None else judge_ready(facts)
+        return self._motion("S8", st, lambda: judge_ready(self.source.ready(st, power_cut=True, driver=self)), rack)
 
     def _gate_P7(self, st):
-        return self._motion("P7", st, lambda: judge_ready(self.source.ready(st, power_cut=True, driver=self), within_s=120.0))
+        def rack():
+            facts = self.source.power_cut(st)
+            return None if facts is None else judge_ready(facts, within_s=120.0)
+        return self._motion("P7", st, lambda: judge_ready(self.source.ready(st, power_cut=True, driver=self), within_s=120.0), rack)
 
     def _gate_P8(self, st):
         def measure():
@@ -1394,7 +2219,9 @@ class PendulumAcceptance:
                            for m in a["measurements"]], {f"after the {'update' if v == 'update' else 'rollback'}": a["evidence"]
                                                          for v, a in rows})
         if isinstance(self.source, RackSource):
-            return not_run("an update and a rollback of the rack's pinned runner tree, each followed by P2 (motion): not scheduled")
+            read = self.source.update_rollback(st)
+            return read if read is not None else not_run(
+                "an update and a rollback of the rack's pinned runner tree, each followed by P2 (motion): not scheduled")
         return measure()
 
     def _gate_P9(self, st):
@@ -1406,13 +2233,13 @@ class PendulumAcceptance:
                           [dict(m, name=f"guard trip: {m['name']}") for m in b["measurements"]],
                           {"script crash": a["evidence"], "guard trip": b["evidence"],
                            "check": "robot_skills.skills.recover.recovery.recover_to_ready via PreflightCheck's RecoverToReady"})
-        return self._motion("P9", st, measure)
+        return self._motion("P9", st, measure, lambda: self.source.crash(st))
 
     def _gate_S9(self, st):
-        return self._motion("S9", st, lambda: self.source.duty(st, 30.0, 5.0, "S9"))
+        return self._motion("S9", st, lambda: self.source.duty(st, 30.0, 5.0, "S9"), lambda: self.source.duty(st, "S9", 30.0))
 
     def _gate_P10(self, st):
-        return self._motion("P10", st, lambda: self.source.duty(st, 120.0, 15.0, "P10"))
+        return self._motion("P10", st, lambda: self.source.duty(st, 120.0, 15.0, "P10"), lambda: self.source.duty(st, "P10", 120.0))
 
     def _gate_R2(self, st):
         def measure():
@@ -1424,7 +2251,14 @@ class PendulumAcceptance:
                 rows.append((each, judge_ready(self.source.ready(each, cold=True, driver=self))))
             return answer([dict(m, name=f"{s.slot}: {m['name']}") for s, a in rows for m in a["measurements"]],
                           {s.slot: a["evidence"] for s, a in rows})
-        return self._motion("R2", st, measure)
+        def rack():
+            rows = [(each, self._gate_P2(each)) for each in self.stations.values()]
+            if all(a["status"] == "not_run" for _, a in rows):
+                return None
+            return answer([dict(m, name=f"{s.slot}: {m['name']}") for s, a in rows for m in a["measurements"]]
+                          + [measurement(f"{s.slot}: measured", a["status"] != "not_run") for s, a in rows],
+                          {s.slot: a["evidence"] for s, a in rows})
+        return self._motion("R2", st, measure, rack)
 
 
 def driver(deployment: str, backend: str = "twin", *, faults: Iterable[str] = (), sim: str = "analytical", seed: int = 0,
@@ -1504,7 +2338,8 @@ if __name__ == "__main__":
     raise SystemExit(_main())
 
 
-__all__ = ["FAULTS", "MOTION", "PendulumAcceptance", "RackSource", "SLOTS", "Station", "TwinSource", "TwinStation", "answer",
+__all__ = ["REASSEMBLED_UTC", "judge_thermal_run", "judge_crash_recovery", "camera_fit", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
+           "judge_staircase_homes", "staircase_holds", "staircase_targets", "write_session", "PendulumAcceptance", "RackSource", "SLOTS", "Station", "TwinSource", "TwinStation", "answer",
            "driver", "judge_bus", "judge_config", "judge_faults", "judge_gravity", "judge_hanging_zero", "judge_homing", "judge_identity",
            "judge_ready", "judge_servo_gates", "judge_sign", "judge_stamped_state", "judge_thermal", "judge_tracking", "measurement",
            "not_run", "peak_bus_voltage_v", "peak_tracking_error_deg", "ready_to_run", "station"]
