@@ -157,6 +157,13 @@ def test_load_term_fit_recovers_fc0_kl_and_gravity_where_the_plain_fit_cannot():
     assert all(c > f + 0.05 for c, f in zip(plain.coulomb, TRUE["fc0"], strict=True)), plain.coulomb
     assert max(abs(p - t) for p, t in zip(plain.theta, TRUE["g"], strict=True)) > 0.02
     assert all(shift > 0.01 for shift in found.gravity_shift_nm)
+    # the feedforward this fit commands is the torque the toy needed (the implicit solve, both directions, under the drive's gravity)
+    q = np.array([[0.2, 0.3], [1.3, 1.2]])
+    v = np.array([[0.1, -0.2], [-0.3, 0.05]])
+    gravity = _regressor(q) @ TRUE["g"]
+    needed = np.column_stack([_measured_torque(gravity[:, j], v[:, j], TRUE["fc0"][j], TRUE["kl"][j], TRUE["b"][j]) for j in range(2)])
+    assert np.allclose(load_friction.predict_torque(gravity, TRUE["fc0"], TRUE["kl"], TRUE["b"], v), needed)
+    assert np.allclose(found.torque(gravity, v), needed, atol=0.05)
 
 
 def test_load_term_is_not_invented_from_noise_and_a_sign_flip_goes_red():

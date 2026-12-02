@@ -31,7 +31,7 @@ import numpy as np
 
 from . import feedforward as _ff
 
-__all__ = ["LoadFrictionFit", "fit", "friction_torque"]
+__all__ = ["LoadFrictionFit", "fit", "friction_torque", "predict_torque"]
 
 MIN_LOAD_SPREAD_NM = 1.0
 
@@ -40,6 +40,14 @@ def friction_torque(coulomb, load, damping, qd, tau) -> np.ndarray:
     """sign(v) (Fc0 + Kl |tau|) + b v per drive: (N, J) speeds and torques -> (N, J) N.m."""
     v, t = np.atleast_2d(np.asarray(qd, float)), np.atleast_2d(np.asarray(tau, float))
     return np.sign(v) * (np.asarray(coulomb, float) + np.asarray(load, float) * np.abs(t)) + v * np.asarray(damping, float)
+
+
+def predict_torque(gravity, coulomb, load, damping, qd) -> np.ndarray:
+    """The torque a drive needs at speed ``qd`` under ``gravity`` (+ any other load): tau = G + sign(v) (Fc0 + Kl |tau|) + b v, solved
+    (for Kl < 1 tau keeps the sign of the rest, G + sign(v) Fc0 + b v). (N, J) -> (N, J) N.m: what a feedforward commands."""
+    g, v = np.atleast_2d(np.asarray(gravity, float)), np.atleast_2d(np.asarray(qd, float))
+    rest = g + np.sign(v) * np.asarray(coulomb, float) + v * np.asarray(damping, float)
+    return rest / (1.0 - np.sign(v) * np.asarray(load, float) * np.sign(rest))
 
 
 @dataclass(frozen=True)
@@ -67,6 +75,10 @@ class LoadFrictionFit:
 
     def friction_torque(self, qd, tau) -> np.ndarray:
         return friction_torque(self.coulomb, self.load, self.damping, qd, tau)
+
+    def torque(self, gravity, qd) -> np.ndarray:
+        """``predict_torque`` at this fit: the feedforward for ``gravity`` (N, J) at speeds ``qd``."""
+        return predict_torque(gravity, self.coulomb, self.load, self.damping, qd)
 
 
 def _parts(measured, regressor, inertial, moving_rad_s, pair_tol_rad, groups):
