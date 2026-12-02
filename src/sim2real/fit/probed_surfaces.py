@@ -40,6 +40,7 @@ its `surface`. Fail closed: with no contacts at all nothing is green and the ver
 
 from __future__ import annotations
 
+import inspect
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -48,9 +49,10 @@ from typing import Any
 from robot_msgs.geometry import Pose
 from robot_msgs.manipulation.collision_scene import CollisionScene
 
-from .scene_model import ModelFit
-from .scene_objects import ObjectFit, SceneObjectFit
-from .surface_planes import SurfacePlaneFit, _float, _json_float
+from .contact_records import contact_records
+from .scene_model import ModelFit, fit_scene_model
+from .scene_objects import ObjectFit, SceneObjectFit, _contact_rows, fit_scene_objects
+from .surface_planes import SurfacePlaneFit, _float, _json_float, fit_surface_planes
 
 SCHEMA = "bam-probed-surfaces-fit/1"
 STATUSES = ("green", "yellow", "red")          # best first
@@ -212,4 +214,115 @@ def fit_probed_surfaces(scene: CollisionScene, contacts: Any, *, model: Sequence
     and `parts=True` the fitted poses are exactly fit_scene_objects' on the same records. Elements that were not
     probed and are in no model group never move. No contacts: no planes, no surface verdicts, nothing moved, and the
     verdict is red / no_contacts. Nothing is mutated."""
-    raise NotImplementedError("fit: fit_probed_surfaces (planes, model, parts and a verdict per surface)")
+    unknown = sorted(set(gates) - set(_STAGE_GATES["planes"]) - set(_STAGE_GATES["model"]) - set(_STAGE_GATES["parts"]))
+    if unknown:
+        raise TypeError(f"fit_probed_surfaces got gates no stage has: {unknown}; the stages take "
+                        f"{sorted({*_STAGE_GATES['planes'], *_STAGE_GATES['model'], *_STAGE_GATES['parts']})}")
+    limits = {stage: {**_stage_defaults(stage), **{k: v for k, v in gates.items() if k in names}}
+              for stage, names in _STAGE_GATES.items()}
+    records = contact_records(contacts)
+    plane_fits = (fit_surface_planes(scene, records, max_rms_m=max_rms_m, **limits["planes"]) if planes else {})
+    current = scene
+    model_fit = None
+    if model is not None:
+        model_fit = fit_scene_model(scene, records, element_ids=tuple(model), **limits["model"])
+        current = model_fit.scene
+    parts_fit = None
+    if parts:
+        parts_fit = fit_scene_objects(current, records, max_rms_m=max_rms_m, **limits["parts"])
+        current = parts_fit.scene
+    before, after = _grown_face_distances(scene, records), _grown_face_distances(current, records)
+    by_surface: dict[str, list[str]] = {}
+    elements: dict[str, str] = {}
+    for record in records:
+        by_surface.setdefault(record["surface"], []).append(record["touch"])
+        elements.setdefault(record["surface"], record["element"])
+    verdicts = {surface: _surface_verdict(names, plane_fits.get(surface), model_fit, parts_fit, elements[surface],
+                                          after, max_rms_m=max_rms_m, limits=limits)
+                for surface, names in by_surface.items()}
+    return ProbedSurfacesFit(nominal=scene, planes=plane_fits, model=model_fit, parts=parts_fit, scene=current,
+                             before_m=before, after_m=after, verdicts=verdicts, verdict=worst_verdict(verdicts))
+
+
+# the keyword gates each stage owns (max_rms_m is fit_probed_surfaces' own; see its docstring)
+_STAGE_GATES = {"planes": ("max_offset_m", "max_tilt_deg"),
+                "model": ("max_shift_m", "max_rotation_deg", "edge_tolerance_m", "point_sigma_m", "origin_xyz_m"),
+                "parts": ("max_shift_m", "max_rotation_deg", "edge_tolerance_m", "point_sigma_m")}
+_STAGE_FUNCTIONS = {"planes": fit_surface_planes, "model": fit_scene_model, "parts": fit_scene_objects}
+
+
+def _stage_defaults(stage: str) -> dict[str, Any]:
+    """The stage function's own defaults for its gates: the verdict judges a refusal by the limits the stage used."""
+    parameters = inspect.signature(_STAGE_FUNCTIONS[stage]).parameters
+    return {name: parameters[name].default for name in _STAGE_GATES[stage]}
+
+
+def _grown_face_distances(scene: CollisionScene, records: Sequence[Mapping[str, Any]]) -> dict[str, float]:
+    """Per contact: the signed distance from its probe centre to its named face in `scene`, grown by the radius (the
+    fits' own residual, so before / after read in the same units as every fit)."""
+    return {row.name: row.face.residual(scene.element(row.element).pose.to_matrix(), row.center, row.radius)
+            for row in _contact_rows(scene, records)}
+
+
+def _past_limit(delta: Mapping[str, float], max_shift_m: float, max_rotation_deg: float) -> str:
+    """'' when a rigid delta (m, degrees) is inside its limits, else the words for how far it went."""
+    shift = math.sqrt(sum(delta[name] ** 2 for name in ("x", "y", "z")))
+    turn = math.sqrt(sum(delta[name] ** 2 for name in ("roll", "pitch", "yaw")))
+    words = []
+    if shift > max_shift_m:
+        words.append(f"moved {shift * 1e3:.1f} mm > {max_shift_m * 1e3:.0f} mm")
+    if turn > max_rotation_deg:
+        words.append(f"turned {turn:.2f} deg > {max_rotation_deg:g} deg")
+    return ", ".join(words)
+
+
+def _verdict(gate: str, why: str) -> dict[str, str]:
+    return {"status": GATE_STATUS[gate], "gate": gate, "why": why}
+
+
+def _surface_verdict(names: Sequence[str], plane: SurfacePlaneFit | None, model: ModelFit | None,
+                     parts: SceneObjectFit | None, element: str, after: Mapping[str, float], *, max_rms_m: float,
+                     limits: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
+    """One surface's verdict, the first line of the module docstring's table that applies. The refusals are read
+    from each stage's numbers against the limits it ran with, never from its `why` words."""
+    part = parts.objects.get(element) if parts is not None else None
+    in_model = model is not None and element in model.elements
+    # the contacts the LAST stage that placed this element left out (past the face's edge there)
+    final = part if part is not None else (model if in_model else None)
+    dropped = set(final.dropped) if final is not None else set()
+    kept = [name for name in names if name not in dropped]
+    if not kept:
+        return _verdict("no_contacts", f"all {len(names)} contacts were dropped by the fit (past the face's edge)")
+    refused = []
+    if plane is not None:
+        max_offset_m, max_tilt_deg = limits["planes"]["max_offset_m"], limits["planes"]["max_tilt_deg"]
+        if not abs(plane.offset_m) <= max_offset_m:
+            refused.append(f"plane offset {plane.offset_m * 1e3:.1f} mm > {max_offset_m * 1e3:.1f} mm")
+        if not plane.tilt_deg <= max_tilt_deg:
+            refused.append(f"plane tilt {plane.tilt_deg:.2f} deg > {max_tilt_deg:g} deg")
+    if in_model:
+        words = _past_limit(model.delta, limits["model"]["max_shift_m"], limits["model"]["max_rotation_deg"])
+        if words:
+            refused.append(f"model group {words}")
+    if part is not None:
+        words = _past_limit(part.delta, limits["parts"]["max_shift_m"], limits["parts"]["max_rotation_deg"])
+        if words:
+            refused.append(f"{element} {words}")
+    if refused:
+        return _verdict("moved_past_limit", "; ".join(refused) + ": not this surface?")
+    left = len(names) - len(kept)
+    left_out = f" ({left} past the face's edge left out)" if left else ""
+    after_rms = math.sqrt(sum(after[name] ** 2 for name in kept) / len(kept))
+    if plane is not None and not plane.rms_m <= max_rms_m:
+        return _verdict("rms", f"plane rms {plane.rms_m * 1e3:.3f} mm > {max_rms_m * 1e3:.3f} mm")
+    if not after_rms <= max_rms_m:
+        return _verdict("rms", f"rms {after_rms * 1e3:.3f} mm > {max_rms_m * 1e3:.3f} mm against the fitted scene"
+                               f"{left_out}")
+    if len(kept) < 3:
+        return _verdict("few_contacts", f"{len(kept)} contact{'s' if len(kept) != 1 else ''}{left_out}")
+    if plane is not None and plane.unobserved:
+        return _verdict("unobserved", f"unobserved: {', '.join(plane.unobserved)} (held at nominal){left_out}")
+    if plane is not None and not plane.worst_leave_one_out_m <= max_rms_m:
+        return _verdict("leave_one_out", f"worst leave-one-out {plane.worst_leave_one_out_m * 1e3:.3f} mm > "
+                                         f"{max_rms_m * 1e3:.3f} mm{left_out}")
+    return _verdict("fitted", f"{left} past the face's edge left out" if left else "")

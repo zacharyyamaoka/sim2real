@@ -31,8 +31,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from robot_msgs.manipulation.collision_scene import CollisionScene
+import numpy as np
 
+from robot_msgs.geometry import Pose
+from robot_msgs.manipulation.collision_scene import CollisionScene
+from robot_msgs.shape import SolidPrimitive
+
+from .contact_records import contact_records
+from .scene_objects import _contact_rows, _delta_report, _fit_rigid, _refusals, _rms, rotvec_matrix
 from .surface_planes import _float, _json_float
 
 __all__ = ["MODEL_DOF", "ModelFit", "fit_scene_model"]
@@ -136,4 +142,73 @@ def fit_scene_model(scene: CollisionScene, contacts: Any, *, element_ids: Sequen
 
     Share fit_scene_objects' core (the face model, the observable basis, the drop loop); do not fork it, and keep
     fit_scene_objects' behaviour and signature exactly (tests/test_fit_scene_objects.py)."""
-    raise NotImplementedError("fit: fit_scene_model (one rigid correction for a group of elements)")
+    ids = tuple(str(element_id) for element_id in element_ids)
+    if not ids:
+        raise ValueError("fit_scene_model needs at least one element in the group")
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"fit_scene_model: an element is named twice in {ids}")
+    seeds = {element_id: scene.element(element_id).pose.to_matrix() for element_id in ids}   # KeyError if absent
+    origin = (np.mean([seed[:3, 3] for seed in seeds.values()], axis=0) if origin_xyz_m is None
+              else np.asarray(origin_xyz_m, float))
+    if origin.shape != (3,) or not np.all(np.isfinite(origin)):
+        raise ValueError(f"fit_scene_model: origin_xyz_m needs 3 finite numbers, got {origin_xyz_m!r}")
+    rows = _contact_rows(scene, [record for record in contact_records(contacts) if record["element"] in ids])
+
+    def place(delta: np.ndarray) -> dict[str, np.ndarray]:
+        return {element_id: _group_moved(seed, delta, origin) for element_id, seed in seeds.items()}
+
+    length = max(_reach(scene, ids, origin), 0.05)
+    scale = np.array([1, 1, 1, 1 / length, 1 / length, 1 / length])   # rotations in metres at the group's size
+    fit = _fit_rigid(rows, place, scale, edge_tolerance_m=edge_tolerance_m, point_sigma_m=point_sigma_m,
+                     tolerance=_TOLERANCE)
+    observed = tuple(name for name in MODEL_DOF if name not in fit.unobserved)
+    delta, interval = _delta_report(fit.delta, fit.covariance, fit.unobserved)
+    rms = _rms(fit.residuals)
+    before = np.array([row.face.residual(seeds[row.element], row.center, row.radius) for row in fit.used])
+    why = _refusals(observed, fit.delta, rms, max_shift_m=max_shift_m, max_rotation_deg=max_rotation_deg,
+                    max_rms_m=max_rms_m, what="model")
+    fitted = scene
+    if observed:
+        # WHY moved even when a gate refused it (as fit_scene_objects moves a refused object): the scene shows what
+        # the contacts say, and `ok` / `why` say not to trust it
+        fitted = scene.with_elements([_annotated(scene.element(element_id), pose, len(fit.used), rms, fit.unobserved)
+                                      for element_id, pose in place(fit.delta).items()])
+    return ModelFit(elements=ids, origin_xyz_m=tuple(float(v) for v in origin), delta=delta, interval=interval,
+                    observed=observed, unobserved=tuple(name for name in MODEL_DOF if name in fit.unobserved),
+                    points=len(fit.used), dropped=dict(fit.dropped),
+                    residuals_m={row.name: float(v) for row, v in zip(fit.used, fit.residuals, strict=True)},
+                    before_rms_m=_rms(before), rms_m=rms, converged=bool(fit.converged), ok=not why,
+                    why="; ".join(why), scene=fitted)
+
+
+# the observability rule's relative singular-value tolerance: fit_scene_objects' default
+_TOLERANCE = 1e-3
+
+
+def _group_moved(seed: np.ndarray, delta: np.ndarray, origin: np.ndarray) -> np.ndarray:
+    """`seed` (4x4) moved by the group's correction: turned by the rotation vector delta[3:] about `origin`, then
+    shifted by delta[:3]."""
+    rotation = rotvec_matrix(delta[3:])
+    out = np.eye(4)
+    out[:3, :3] = rotation @ seed[:3, :3]
+    out[:3, 3] = origin + rotation @ (seed[:3, 3] - origin) + delta[:3]
+    return out
+
+
+def _reach(scene: CollisionScene, ids: Sequence[str], origin: np.ndarray) -> float:
+    """How far the group reaches from `origin` (m): the farthest primitive centre plus that primitive's half size. A
+    turn of 1 rad moves the group's farthest face by about this much, so it sets the rotations' scale."""
+    reach = 0.0
+    for element_id in ids:
+        for shape, frame in scene.element(element_id).shapes():
+            if isinstance(shape, SolidPrimitive):
+                half = float(np.max(np.asarray(shape.dimensions, float))) / 2
+                reach = max(reach, float(np.linalg.norm(frame[:3, 3] - origin)) + half)
+    return reach
+
+
+def _annotated(element, pose_matrix: np.ndarray, points: int, rms: float, unobserved: Sequence[str]):
+    """The element moved to `pose_matrix`, its `why` saying so (as fit_scene_objects annotates a refit element)."""
+    return element.moved(Pose.from_matrix(pose_matrix)).replace(
+        why=(element.why + " | " if element.why else "") + f"moved with its model group, refit to {points} contacts "
+            f"(rms {rms * 1e3:.3f} mm, unobserved {','.join(unobserved) or 'none'})")

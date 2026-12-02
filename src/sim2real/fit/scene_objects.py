@@ -16,7 +16,9 @@ The pose correction is world-frame about the element's origin: (dx, dy, dz) then
 about the scene's x, y, z). DOF the touched faces cannot see (a post touched only on its sides: z) are found from the
 Jacobian's null space at the seed, reported in `unobserved`, and held at the seed: never fitted, never invented.
 
-Least squares: sim2real.fit.least_squares.levenberg_marquardt (the belt fitter's). Points that land past their face's
+The fit itself (`_fit_rigid`: residuals, observable basis, least squares, edge-drop) is one core that fit/scene_model.py
+shares, moving a whole group by one delta instead of one element. Least squares:
+sim2real.fit.least_squares.levenberg_marquardt (the belt fitter's). Points that land past their face's
 edge in the fit (the probe met the edge or the next face, not the face it was planned for) are dropped and the fit
 re-run; a fit is `ok` only when it moved the object no more than `max_shift_m`, its rms is under `max_rms_m`, and at
 least one DOF is observed.
@@ -25,7 +27,7 @@ least one DOF is observed.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -86,6 +88,26 @@ class _FaceModel:
         else:
             raise ValueError(f"face {self.face!r} is not modelled on primitive type {self.shape.type}")
         return float(sign * local[axis] - half - radius)
+
+    @property
+    def planar(self) -> bool:
+        """A box face or a cylinder cap (a cylinder's side is not a plane)."""
+        return not self.face.startswith("side@")
+
+    def plane_frame(self, element_matrix: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """(centre, outward unit normal, u, v) of a planar face in the scene frame, the element at `element_matrix`.
+        u, v are the primitive's own axes in cyclic order after the face's axis (+-x: y, z; +-y: z, x; +-z: x, y),
+        so (u, v, axis) is right-handed. ValueError for a cylinder's side."""
+        if not self.planar:
+            raise ValueError(f"face {self.face!r} is not a plane")
+        frame = element_matrix @ self.rel
+        axis = "xyz".index(self.face[1])
+        sign = 1.0 if self.face[0] == "+" else -1.0
+        dims = np.asarray(self.shape.dimensions, float)
+        half = dims[axis] / 2 if self.shape.type == SolidPrimitive.BOX else dims[0] / 2
+        normal = sign * frame[:3, axis]
+        return (frame[:3, 3] + normal * half, normal, frame[:3, (axis + 1) % 3].copy(),
+                frame[:3, (axis + 2) % 3].copy())
 
     def outside_by(self, element_matrix: np.ndarray, center: np.ndarray, radius: float) -> float:
         """How far (m) the contact lies past the face's edges in its plane (0 when on the face). The sphere touches the
@@ -210,72 +232,147 @@ def fit_scene_objects(scene: CollisionScene, points: Sequence[Mapping[str, Any]]
     return SceneObjectFit(scene.with_elements(moved), fits)
 
 
-def _fit_one(scene, element_id, records, max_shift_m, max_rotation_deg, max_rms_m, edge_tolerance_m, point_sigma_m,
-             tolerance) -> ObjectFit:
-    element = scene.element(element_id)
-    seed = element.pose.to_matrix()
-    models = _faces(scene, element_id)
-    rows = [(str(r.get("touch", i)), _face(models, str(r["face"])), np.asarray(r["center_xyz_m"], float),
-             float(r["probe_radius_m"])) for i, r in enumerate(records)]
-    size = max((float(np.max(np.asarray(s.dimensions, float))) for s, _ in element.shapes()
-                if isinstance(s, SolidPrimitive)), default=0.1)
-    length = max(size / 2, 0.05)
-    scale = np.array([1, 1, 1, 1 / length, 1 / length, 1 / length])   # rotations in metres at the object's size
+# ── the rigid-fit core, shared with fit/scene_model.py (one element here, a group there) ─────────────────────────────
+
+
+@dataclass(frozen=True)
+class _Contact:
+    """One contact as the core fits it: its name, the element and face it is on, the probe centre, the radius."""
+
+    name: str
+    element: str
+    face: _FaceModel
+    center: np.ndarray
+    radius: float
+
+
+def _contact_rows(scene: CollisionScene, records: Sequence[Mapping[str, Any]]) -> list[_Contact]:
+    """Records -> core rows, each face resolved on its element in `scene` (KeyError for an element or face the scene
+    does not have). A record with no `touch` is named by its index, as fit_scene_objects always has."""
+    models: dict[str, dict[str, _FaceModel]] = {}
+    rows = []
+    for index, record in enumerate(records):
+        element_id = str(record["element"])
+        if element_id not in models:
+            models[element_id] = _faces(scene, element_id)
+        face = _face(models[element_id], str(record["face"]))
+        rows.append(_Contact(str(record.get("touch", index)), element_id, face,
+                             np.asarray(record["center_xyz_m"], float), float(record["probe_radius_m"])))
+    return rows
+
+
+@dataclass(frozen=True)
+class _RigidFit:
+    """What the core found: `delta` (6, SI: m and rad) and its covariance, `used` the contacts the final fit ran on
+    and `residuals` theirs (same order), `dropped` name -> why, `unobserved` DOF held at zero."""
+
+    delta: np.ndarray
+    covariance: np.ndarray
+    used: tuple[_Contact, ...]
+    residuals: np.ndarray
+    dropped: Mapping[str, str]
+    unobserved: tuple[str, ...]
+    converged: bool
+
+
+# how many times contacts past their face's edge are dropped and the fit re-run
+_DROP_ROUNDS = 4
+
+
+def _fit_rigid(rows: Sequence[_Contact], place: Callable[[np.ndarray], Mapping[str, np.ndarray]], scale: np.ndarray, *,
+               edge_tolerance_m: float, point_sigma_m: float, tolerance: float) -> _RigidFit:
+    """ONE pose delta fitted to `rows`. `place(delta)` gives the 4x4 pose of every element the rows are on, moved by
+    `delta` (x y z in m, a rotation vector in rad); `scale` puts the six on one footing (rotations in metres at the
+    body's size) for the observability rule. DOF in the Jacobian's null space at zero are held at zero; contacts that
+    land past their face's edge in the fit are dropped and the fit re-run.
+
+    WHY the fit is always re-run after a drop (up to _DROP_ROUNDS drops): the residuals reported must be those of the
+    contacts the final fit used. Contacts still past an edge after the last round stay in (and show in the rms)."""
     dropped: dict[str, str] = {}
-    for _ in range(4):
-        kept = [r for r in rows if r[0] not in dropped]
+    for drop_round in range(_DROP_ROUNDS + 1):
+        kept = tuple(row for row in rows if row.name not in dropped)
 
         def residual(delta, kept=kept):
-            m = _moved(seed, delta)
-            return np.array([face.residual(m, c, rad) for _, face, c, rad in kept])
+            poses = place(delta)
+            return np.array([row.face.residual(poses[row.element], row.center, row.radius) for row in kept])
 
-        J = np.empty((len(kept), 6))
-        r0 = residual(np.zeros(6))
+        jacobian = np.empty((len(kept), 6))
+        at_zero = residual(np.zeros(6))
         for i in range(6):
             step = np.zeros(6)
             step[i] = 1e-7
-            J[:, i] = (residual(step) - r0) / 1e-7
-        basis, unobserved = _observable_basis(J, scale, tolerance)
+            jacobian[:, i] = (residual(step) - at_zero) / 1e-7
+        basis, unobserved = _observable_basis(jacobian, scale, tolerance)
         if basis.shape[1] == 0 or not kept:
-            delta, converged, cov = np.zeros(6), True, np.zeros((6, 6))
-            res = r0
-            break
-        B = np.diag(scale) @ basis           # parameter a -> pose delta (scaled coordinates back to SI)
+            return _RigidFit(np.zeros(6), np.zeros((6, 6)), kept, at_zero, dropped, unobserved, True)
+        to_delta = np.diag(scale) @ basis           # parameter a -> pose delta (scaled coordinates back to SI)
 
-        def reduced(a, residual=residual, B=B):
-            return residual(B @ a)
+        def reduced(a, residual=residual, to_delta=to_delta):
+            return residual(to_delta @ a)
 
-        sol = levenberg_marquardt(reduced, np.zeros(B.shape[1]), scale=np.full(B.shape[1], 1e-3))
-        delta, res, converged = B @ sol.x, sol.residual, sol.converged
-        dof = max(1, res.size - B.shape[1])
-        variance = max(float(res @ res) / dof, point_sigma_m ** 2)
-        cov_a = np.linalg.pinv(sol.jacobian.T @ sol.jacobian) * variance
-        cov = B @ cov_a @ B.T
-        fitted = _moved(seed, delta)
-        edge = {name: face.outside_by(fitted, c, rad) for name, face, c, rad in kept}
-        newly = {name: f"past the face's edge by {d * 1e3:.2f} mm" for name, d in edge.items() if d > edge_tolerance_m}
-        if not newly:
-            break
+        solution = levenberg_marquardt(reduced, np.zeros(to_delta.shape[1]), scale=np.full(to_delta.shape[1], 1e-3))
+        delta = to_delta @ solution.x
+        dof = max(1, solution.residual.size - to_delta.shape[1])
+        variance = max(float(solution.residual @ solution.residual) / dof, point_sigma_m ** 2)
+        covariance = to_delta @ (np.linalg.pinv(solution.jacobian.T @ solution.jacobian) * variance) @ to_delta.T
+        poses = place(delta)
+        past = {row.name: row.face.outside_by(poses[row.element], row.center, row.radius) for row in kept}
+        newly = {name: f"past the face's edge by {d * 1e3:.2f} mm" for name, d in past.items() if d > edge_tolerance_m}
+        if not newly or drop_round == _DROP_ROUNDS:
+            return _RigidFit(delta, covariance, kept, solution.residual, dropped, unobserved, solution.converged)
         dropped.update(newly)
-    observed = tuple(n for n in DOF if n not in unobserved)
-    fitted = _moved(seed, delta)
-    half = 1.96 * np.sqrt(np.clip(np.diag(cov), 0, None))
-    delta_out = {n: float(delta[i]) if i < 3 else math.degrees(float(delta[i])) for i, n in enumerate(DOF)}
+    raise AssertionError("unreachable")
+
+
+def _delta_report(delta: np.ndarray, covariance: np.ndarray, unobserved: Sequence[str]
+                  ) -> tuple[dict[str, float], dict[str, float | None]]:
+    """`delta` and its 95 % half widths per DOF name: metres for x y z, DEGREES for roll pitch yaw; None for an
+    unobserved DOF's width."""
+    half = 1.96 * np.sqrt(np.clip(np.diag(covariance), 0, None))
+    report = {n: float(delta[i]) if i < 3 else math.degrees(float(delta[i])) for i, n in enumerate(DOF)}
     interval = {n: (None if n in unobserved else (float(half[i]) if i < 3 else math.degrees(float(half[i]))))
                 for i, n in enumerate(DOF)}
-    kept = [r for r in rows if r[0] not in dropped]
-    rms = float(np.sqrt(np.mean(res ** 2))) if len(res) else math.nan
+    return report, interval
+
+
+def _refusals(observed: Sequence[str], delta: np.ndarray, rms: float, *, max_shift_m: float, max_rotation_deg: float,
+              max_rms_m: float, what: str) -> list[str]:
+    """Why a rigid fit is not ok, one phrase per gate it failed (empty: ok). `what` names the body in the words."""
     shift = float(np.linalg.norm(delta[:3]))
     turn = math.degrees(float(np.linalg.norm(delta[3:])))
     why = []
     if not observed:
         why.append("no DOF observed (no usable touches)")
     if shift > max_shift_m:
-        why.append(f"moved {shift * 1e3:.1f} mm > {max_shift_m * 1e3:.0f} mm: not the seeded object?")
+        why.append(f"moved {shift * 1e3:.1f} mm > {max_shift_m * 1e3:.0f} mm: not the seeded {what}?")
     if turn > max_rotation_deg:
         why.append(f"turned {turn:.2f} deg > {max_rotation_deg:g} deg")
     if not (rms <= max_rms_m):
         why.append(f"rms {rms * 1e3:.3f} mm > {max_rms_m * 1e3:.3f} mm")
-    return ObjectFit(element_id, element.pose, Pose.from_matrix(fitted), delta_out, interval, observed, unobserved,
-                     len(kept), dropped, {name: float(v) for (name, *_), v in zip(kept, res, strict=False)}, rms,
-                     bool(converged), not why, "; ".join(why))
+    return why
+
+
+def _rms(values: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(values ** 2))) if len(values) else math.nan
+
+
+def _fit_one(scene, element_id, records, max_shift_m, max_rotation_deg, max_rms_m, edge_tolerance_m, point_sigma_m,
+             tolerance) -> ObjectFit:
+    element = scene.element(element_id)
+    seed = element.pose.to_matrix()
+    rows = _contact_rows(scene, records)
+    size = max((float(np.max(np.asarray(s.dimensions, float))) for s, _ in element.shapes()
+                if isinstance(s, SolidPrimitive)), default=0.1)
+    length = max(size / 2, 0.05)
+    scale = np.array([1, 1, 1, 1 / length, 1 / length, 1 / length])   # rotations in metres at the object's size
+    fit = _fit_rigid(rows, lambda delta: {element_id: _moved(seed, delta)}, scale, edge_tolerance_m=edge_tolerance_m,
+                     point_sigma_m=point_sigma_m, tolerance=tolerance)
+    observed = tuple(n for n in DOF if n not in fit.unobserved)
+    delta_out, interval = _delta_report(fit.delta, fit.covariance, fit.unobserved)
+    rms = _rms(fit.residuals)
+    why = _refusals(observed, fit.delta, rms, max_shift_m=max_shift_m, max_rotation_deg=max_rotation_deg,
+                    max_rms_m=max_rms_m, what="object")
+    return ObjectFit(element_id, element.pose, Pose.from_matrix(_moved(seed, fit.delta)), delta_out, interval, observed,
+                     fit.unobserved, len(fit.used), dict(fit.dropped),
+                     {row.name: float(v) for row, v in zip(fit.used, fit.residuals, strict=True)}, rms,
+                     bool(fit.converged), not why, "; ".join(why))
