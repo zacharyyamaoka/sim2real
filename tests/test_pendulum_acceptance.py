@@ -595,6 +595,19 @@ def test_a_rack_ladder_records_unmeasured_bringup_gates_as_not_run_never_fail(ro
     assert not [g.id for r in (servo, pendulum) for g in r.gates if g.status == "fail"]
 
 
+def test_a_busy_bus_is_not_measured_never_a_fail(tmp_path, monkeypatch):
+    """2026-12-02, a rack DAT during another lane's session: the stock diagnose answered PortBusy for every board and S1 / S5 read FAIL.
+    Another process holding the bus is "not checked" (as config-check's refusal already is): not_run, never a fail or a pass."""
+    busy = "\n".join(json.dumps({"record": "status", "path": f"fdcanusb-272813EF/can/{can}", "name": f"fdcanusb 272813EF CAN {can}: servo",
+                                  "level": "unknown", "code": "PortBusy", "message": "blocked: port held by 186014 python3"})
+                      for can in (11, 15)) + "\n"
+    monkeypatch.setattr(PA.subprocess, "run", lambda command, **kw: SimpleNamespace(stdout=busy, stderr="", returncode=2))
+    rack = PA.driver("one-dof-test-rack", "rack", evidence_dir=tmp_path)
+    for gate in ("wrist_pendulum.servo.S1", "wrist_pendulum.servo.S5", "R1"):
+        out = rack.run_gate(gate)
+        assert out["status"] == "not_run" and "busy" in out["evidence"]["reason"], (gate, out)
+
+
 def test_a_read_only_rack_pass_saves_a_real_partial_result(roots, monkeypatch):
     def fake_run(command, **kwargs):
         if "config-check" in command:

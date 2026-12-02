@@ -53,6 +53,7 @@ DEG = math.pi / 180.0
 RACK = "one-dof-test-rack"
 RACK_ADAPTER = "272813EF"
 RACK_BUS_LOCK = Path(os.environ.get("RACK_BUS_LOCK", "/home/bam/.cache/rack-commissioning/bus.272813EF.lock"))
+BUS_BUSY_CODES = ("PortBusy", "BusLocked", "LockHeld", "ActionBlocked")  # moteus_servo.diagnostics' refusals: another process holds it
 MOTEUS_SERVO = Path(os.environ.get("MOTEUS_SERVO_DIR", "/home/bam/bam_ws/src/core/mdp/agent/actuators/moteus_servo"))
 RACK_TWIN = Path(os.environ.get("BAM_RACK_TWIN_DIR", "/home/bam/bam_ws/src/dev/bam_rack_twin"))
 # moteus_servo.boot_stamp (bam_ws origin/main; the main checkout here predates it): pinned beside the rack's acceptance evidence, run with a
@@ -1421,6 +1422,8 @@ class RackSource:
                              firmware=identity.get("sw_version"), model=identity.get("model"))
             elif record.get("record") == "status":
                 part = str(record.get("name", "")).rsplit(": ", 1)[-1]
+                if record.get("code") in BUS_BUSY_CODES:
+                    board["busy"] = str(record.get("message") or record.get("code"))
                 board["status"][part] = {"level": record.get("level"), "message": record.get("message"),
                                          "values": {v["key"]: v["value"] for v in record.get("values") or []},
                                          "measurements": {m["key"]: m.get("value") for m in record.get("measurements") or []}}
@@ -1432,6 +1435,8 @@ class RackSource:
     def identity(self, st: Station) -> dict:
         diag = self.diagnose("identity")
         board = diag["boards"].get(st.can_id)
+        if board is not None and board.get("busy"):  # another process holds the bus: not checked (never a fail, never a pass)
+            return not_run(f"the bus is busy, not checked: {board['busy']}", diagnose=diag.get("evidence"))
         if board is None:
             return judge_identity(st, None) | {"evidence": {"reason": f"CAN {st.can_id} did not answer", "diagnose": diag.get("evidence"),
                                                             "error": diag.get("error"), "bus": (diag.get("bus") or {}).get("message")}}
@@ -1470,6 +1475,8 @@ class RackSource:
         """S5: mode stopped, no fault, every reply over `queries` queries, the bus error-active (the stock moteus diagnostics)."""
         diag = self.diagnose("health", self.queries)
         board = diag["boards"].get(st.can_id)
+        if board is not None and board.get("busy"):
+            return not_run(f"the bus is busy, not checked: {board['busy']}", diagnose=diag.get("evidence"))
         servo = (board or {}).get("status", {}).get("servo") or {}
         values, measured = servo.get("values") or {}, servo.get("measurements") or {}
         fault = str(values.get("fault", ""))
@@ -2106,6 +2113,9 @@ class PendulumAcceptance:
         """Every installed slot's board answers on the shared bus with its uuid of record."""
         rows = [(slot, self.by_slot[slot]) for slot in self.by_slot]
         answers = {slot: self.source.identity(s) for slot, s in rows}
+        busy = [a for a in answers.values() if a["status"] == "not_run"]
+        if busy:
+            return not_run(busy[0]["evidence"].get("reason", "not checked"), **{slot: a["evidence"] for slot, a in answers.items()})
         return answer([measurement(f"{slot}: CAN {s.can_id} uuid {s.board_uuid}", answers[slot]["status"] == "pass") for slot, s in rows],
                       {slot: answers[slot]["evidence"] for slot, _ in rows})
 
