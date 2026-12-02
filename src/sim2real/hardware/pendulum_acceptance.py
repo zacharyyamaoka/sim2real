@@ -134,7 +134,7 @@ def _can11() -> Station:
         config={"servo.pid_position.kp": 800.0, "servo.pid_position.ki": 16000.0, "servo.pid_position.kd": 12.0,
                 "servo.max_current_A": 20.0, "motor_position.rotor_to_output_ratio": 0.1, "servo.max_voltage": 46.0},
         tape_rad=-math.pi, tape_leg_s=0.5, kt_nm_a=0.73, winding_ohm=0.2, torque_noise_nm=0.02,
-        bus_supply_v=36.0, max_bus_voltage_v=44.0, max_tracking_error_deg=2.0, winding_cap_c=120.0,
+        bus_supply_v=36.0, max_bus_voltage_v=44.0, max_tracking_error_deg=1.5, winding_cap_c=120.0,
         stop_allocation_mrad=_allocation(module.CAN_ID),
         sources={
             "board_uuid": "Deployment DB installs.jsonl (moteus:e68d08fb) and the read-only uuid read of 2026-12-02",
@@ -150,7 +150,7 @@ def _can11() -> Station:
             "winding_ohm/winding_cap_c": "agent defaults: no JMC60 winding resistance or cap of record (class B 130 C less 10 C)",
             "torque_noise_nm": "sysid examples/pendulum_can11 world.json noise.torque_nm",
             "max_bus_voltage_v": "the record's bus window 30-44 V (bam_ws origin/main da8a8bc9e, from the board's rating)",
-            "max_tracking_error_deg": "agent: 1.7x the worst real rung's peak (1.18 deg, can11_speed_sweep_v2 real 2026-11-30)",
+            "max_tracking_error_deg": "1.5 deg peak: the rack's frozen pendulum contract (bam_ws src/deployments/pendulum_can11/success.py: 0.5 deg RMS / 1.5 deg peak, ruler v1 2026-11-30). WHY not looser: a DAT gate never sits above the deployment's own ruler",
             "stop_allocation_mrad": "sim2real.cards.servo_gates.STOP_ALLOCATION_MRAD[11]",
         })
 
@@ -167,7 +167,7 @@ def _can15() -> Station:
         config={"servo.pid_position.kp": 150.0, "servo.pid_position.ki": 0.0, "servo.pid_position.kd": 2.0,
                 "servo.max_current_A": 6.0, "motor_position.rotor_to_output_ratio": 0.1, "servo.max_voltage": 54.0},
         tape_rad=-math.pi, tape_leg_s=0.3, kt_nm_a=0.25, winding_ohm=0.983, torque_noise_nm=0.002,
-        bus_supply_v=float(getattr(module, "BUS_V", 36.0)), max_bus_voltage_v=44.0, max_tracking_error_deg=2.0, winding_cap_c=120.0,
+        bus_supply_v=float(getattr(module, "BUS_V", 36.0)), max_bus_voltage_v=44.0, max_tracking_error_deg=1.5, winding_cap_c=120.0,
         stop_allocation_mrad=_allocation(can_id),
         sources={
             "board_uuid": "read-only uuid read 2026-12-02 (CAN 15 answers 3d5b7053-3d4b-4ec5-82a6-5e78b8e27973) = the rack record's can15",
@@ -179,7 +179,7 @@ def _can15() -> Station:
             "kp/kd/config": "the board's live config read 2026-12-02 (kp 150, kd 2, max_current_A 6): NOT yet a config of record",
             "tape": "agent: 0 -> -180 deg -> 0 at 0.3 s per leg (16 rad/s peak, under the measured 20.9 rad/s top speed)",
             "max_bus_voltage_v": "the rack's shared 36 V supply window (30-44 V, as CAN 11's record)",
-            "max_tracking_error_deg": "agent: CAN 11's default until a CAN 15 run sets one",
+            "max_tracking_error_deg": "1.5 deg peak: the same frozen pendulum contract as CAN 11 (round 9 scorecard limits RMS 0.5 / peak 1.5 deg)",
             "stop_allocation_mrad": "sim2real.cards.servo_gates.STOP_ALLOCATION_MRAD[15]",
         })
 
