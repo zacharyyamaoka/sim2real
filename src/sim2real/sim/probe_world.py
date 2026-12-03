@@ -57,6 +57,10 @@ MAX_STEPS = 10_000
 GRAZE_GAP_M = 1e-8
 # Swipe stations: a station within this distance past the end of the nominal line still counts (float spacing).
 STATION_SLACK_M = 1e-9
+# a contact the arm could only reach by changing IK branch on the way (the robot copy's own words for a refusal)
+BRANCH_CHANGE = "the arm would have to change IK branch mid-move"
+# postures looked at between two answers to see the probe go straight: a branch change swings it decimetres away
+CONTINUITY_SAMPLES = 16
 
 _BOX, _CYLINDER, _SPHERE, _PLANE = "box", "cylinder", "sphere", "plane"
 _SOLID_KINDS = {SolidPrimitive.BOX: _BOX, SolidPrimitive.CYLINDER: _CYLINDER, SolidPrimitive.SPHERE: _SPHERE}
@@ -240,30 +244,73 @@ class _ArmReader:
     """The caller's robot copy, asked for the joint angles at each contact.
 
     Prefers `probe_joints(xyz, approach, seed=...)` (holds the probe along the approach) over
-    `inverse_kinematics(xyz, seed=...)`; each answer is seeded from the previous contact's, as a real arm moves from
-    one touch to the next. Joint order is the plan's `joint_names`, else the first answer's own order.
+    `inverse_kinematics(xyz, seed=...)`. A tap's answer is seeded with the joints the plan gave its start (the arm
+    reaches the contact by one short straight move from there); anything else (a swipe's station, a tap planned
+    without joints) with the previous contact's, as a real arm moves from one touch to the next. Joint order is the
+    plan's `joint_names`, else the first answer's own order.
 
     It keeps the previous answer between calls (the seed); it is private to one simulate_probe_plan call."""
 
-    def __init__(self, robot: Any, joint_names: Sequence[str]) -> None:
+    def __init__(self, robot: Any, joint_names: Sequence[str], tolerance_m: float) -> None:
         self._robot = robot
+        self.tolerance_m = float(tolerance_m)
         self.joint_names: tuple[str, ...] = tuple(joint_names)
         self._previous: Mapping[str, float] | None = None
 
-    def joints_at(self, centre: np.ndarray, approach: np.ndarray) -> tuple[float, ...]:
-        """Joint angles that put the probe centre at `centre`, in `joint_names` order. Raises what the copy raises
-        when it cannot reach (the caller turns that into `failed`)."""
+    def joints_at(self, centre: np.ndarray, approach: np.ndarray, planned: Sequence[float] | None = None,
+                  continuing: bool = False) -> tuple[float, ...]:
+        """Joint angles that put the probe centre at `centre`, in `joint_names` order, nearest `planned` (the
+        joints the plan gave the move's start, in `joint_names` order) when given, else the previous answer. Raises
+        what the copy raises when it cannot reach (the caller turns that into `failed`).
+
+        The move must be one the arm can make in contact: from `planned` (a tap's start), or from the previous
+        answer when `continuing` (the next station of the same slide), the probe has to go straight to `centre`.
+        When the copy can say where the probe is (`tool_position`), a posture it would only reach by changing IK
+        branch on the way raises RuntimeError("the arm would have to change IK branch mid-move").
+
+        WHY the planned start wins over the previous contact: a robot copy that returns every IK branch picks the
+        one nearest its seed, and a 6-DOF arm usually has several valid ones. Seeded only from the last contact,
+        the answer at a tap's contact can sit on another branch than the start the plan chose (a wrist flipped half
+        a turn), which no 30 mm guarded move can do."""
         xyz = tuple(float(v) for v in centre)
+        seed = self._previous
+        if planned is not None and self.joint_names and len(planned) == len(self.joint_names):
+            seed = dict(zip(self.joint_names, (float(angle) for angle in planned), strict=True))
         if hasattr(self._robot, "probe_joints"):
-            answer = self._robot.probe_joints(xyz, tuple(float(v) for v in approach), seed=self._previous)
+            answer = self._robot.probe_joints(xyz, tuple(float(v) for v in approach), seed=seed)
         else:
-            answer = self._robot.inverse_kinematics(xyz, seed=self._previous)
+            answer = self._robot.inverse_kinematics(xyz, seed=seed)
         answer = dict(answer)
         if not self.joint_names:
             self.joint_names = tuple(answer)
         ordered = tuple(float(answer[name]) for name in self.joint_names)    # a missing joint is the copy's bug: raise
+        moved_from = seed if (planned is not None or continuing) else None
+        if moved_from is not None and not self._moves_straight(moved_from, answer):
+            raise RuntimeError(BRANCH_CHANGE)
         self._previous = answer
         return ordered
+
+    def _moves_straight(self, from_joints: Mapping[str, float], to_joints: Mapping[str, float]) -> bool:
+        """Does moving every joint linearly between the two postures keep the probe within its radius of the straight
+        line between them (sampled at CONTINUITY_SAMPLES)? True when the copy has no `tool_position` (it cannot be
+        told). The rule robot_skills' planner holds a plan to (probe_surfaces._reach.moves_straight), so what the
+        plan accepts, the executor can run."""
+        tool_position = getattr(self._robot, "tool_position", None)
+        names = tuple(getattr(self._robot, "joint_names", ()) or ())
+        if tool_position is None or not names or any(name not in from_joints or name not in to_joints
+                                                     for name in names):
+            return True
+        begin = np.array([float(from_joints[name]) for name in names])
+        end = np.array([float(to_joints[name]) for name in names])
+        first, last = np.asarray(tool_position(begin), float), np.asarray(tool_position(end), float)
+        chord = last - first
+        length_sq = float(chord @ chord)
+        for fraction in np.linspace(0.0, 1.0, CONTINUITY_SAMPLES + 1)[1:-1]:
+            here = np.asarray(tool_position(begin + (end - begin) * fraction), float)
+            along = 0.0 if length_sq == 0.0 else float(np.clip((here - first) @ chord / length_sq, 0.0, 1.0))
+            if float(np.linalg.norm(here - (first + along * chord))) > self.tolerance_m:
+                return False
+        return True
 
 
 def _unreachable(error: Exception) -> str:
@@ -302,7 +349,8 @@ def simulate_probe_plan(plan: Any, true_scene: CollisionScene, *, robot: Any = N
     `robot` (the planner's duck type: `inverse_kinematics(xyz, seed=None) -> Mapping[str, float]`, and
     `probe_joints(xyz, approach, seed=None)` preferred when the copy has it) fills `joints` at every contact, for the
     contact centre, ordered as `plan.joint_names` (the mapping's own order when the plan has none), and
-    ProbeContacts.joint_names with that order. Each ask is seeded with the previous contact's joints. A contact the
+    ProbeContacts.joint_names with that order. A tap's ask is seeded with the joints the plan gave its start (when
+    it has them), every other ask with the previous contact's joints. A contact the
     robot cannot reach is named in `failed` ("unreachable: <why>") and not recorded; a swipe ends at such a station
     (a slide in contact cannot skip a stretch of its line). Without a robot, joints are None.
 
@@ -319,7 +367,7 @@ def simulate_probe_plan(plan: Any, true_scene: CollisionScene, *, robot: Any = N
     lift = float(plan.standoff_m) + radius
     true_solids = _solids_of(true_scene)     # every element of the truth can stop the probe, not only the planned one
     rng = np.random.default_rng(seed)
-    arm = _ArmReader(robot, plan.joint_names) if robot is not None else None
+    arm = _ArmReader(robot, plan.joint_names, radius) if robot is not None else None
     taps = {tap.name: tap for tap in plan.taps}
     swipes = {swipe.name: swipe for swipe in plan.swipes}
 
@@ -333,13 +381,13 @@ def simulate_probe_plan(plan: Any, true_scene: CollisionScene, *, robot: Any = N
         end = press.centre if press.met else press.start + press.approach * max_travel
         free.append(FreeSegment(name, _triple(press.start), _triple(end), radius, "approach" if press.met else "miss"))
 
-    def record(name: str, planned: Any, how: str, press: _Press) -> bool:
+    def record(name: str, planned: Any, how: str, press: _Press, continuing: bool = False) -> bool:
         """The contact on the PLANNED surface, with the arm's joints when there is an arm; False when the arm cannot
         reach it (then it is in `failed`, not in `contacts`)."""
         joints = None
         if arm is not None:
             try:
-                joints = arm.joints_at(press.centre, press.approach)
+                joints = arm.joints_at(press.centre, press.approach, getattr(planned, "joints", None), continuing)
             except Exception as error:  # noqa: BLE001  (a copy's IK raises its own type, touch_scene's protocol)
                 failed[name] = _unreachable(error)
                 return False
@@ -371,7 +419,7 @@ def simulate_probe_plan(plan: Any, true_scene: CollisionScene, *, robot: Any = N
                     if index == 0:
                         failed[name] = "no contact"
                     break               # WHY: the slide ends where the surface does; it never jumps to what lies beyond
-                if not record(station_name, swipe, "follow", press):
+                if not record(station_name, swipe, "follow", press, continuing=index > 0):
                     break
         else:
             raise KeyError(f"plan.order names {name!r}, which is neither a tap nor a swipe of the plan")
