@@ -1164,7 +1164,10 @@ class TwinStation:
         return out
 
     def triangle(self, name: str, amplitude_rad: float, speed_rad_s: float, cap_nm: float | None = None) -> dict:
-        """The runner's `gravity` step on the twin (board frame, board gains, no feed-forward), as staircase() does for its kind."""
+        """The runner's `gravity` step on the twin (board frame, board gains, no feed-forward), as staircase() does for its kind.
+        WHY a limp settle first: the runner STOPs a board between steps, so a sweep starts where the link came to rest inside its friction
+        band (HomePendulumBottom hangs first too); a twin left holding the last step's pose would put the bottom at the sweep's edge."""
+        self.run("limp before the sweep (the runner stops between steps)", None, 2.0)
         saved, self.zero = self.zero, 0.0
         try:
             q0 = self.raw()
