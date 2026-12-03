@@ -14,11 +14,15 @@ caller's: the kinematic sim (sim2real.sim.probe_world.geometric_executor), the M
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import Any
 
 from robot_msgs.manipulation.collision_scene import CollisionScene
-from robot_skills.skills.calibrate.probe_surfaces import ProbeContacts, ProbeSurfacesPlan, Surface
+from robot_skills.skills.calibrate.probe_surfaces import (ProbeContacts, ProbeSurfacesPlan, Surface,
+                                                          plan_probe_surfaces)
+
+from sim2real.fit.probed_surfaces import fit_probed_surfaces
 
 from .result import ProbeSurfacesResult
 from .robot_view import RobotView
@@ -50,4 +54,16 @@ def probe_surfaces(scene: CollisionScene, surfaces: Sequence[Surface], *,
 
     The fit runs on `contacts.for_fit()`. An execute that returns no contacts still returns a result: its verdict is
     red (no_contacts), never an exception that hides the plan. Nothing given is mutated."""
-    raise NotImplementedError("probe: probe_surfaces (plan -> execute -> fit as one call)")
+    surfaces = tuple(surfaces)
+    plan_options, fit_options = dict(plan_options), dict(fit_options)
+    for options, taken, what in ((plan_options, ("probe_radius_m", "robot"), "plan_options"),
+                                 (fit_options, ("model",), "fit_options")):
+        twice = sorted(set(options) & set(taken))
+        if twice:
+            raise TypeError(f"probe_surfaces: {what} names {twice}, which probe_surfaces passes itself")
+    plan = plan_probe_surfaces(scene, surfaces, probe_radius_m=probe_radius_m, robot=robot, **plan_options)
+    contacts = execute(plan)
+    fit = fit_probed_surfaces(scene, contacts.for_fit(), model=model, **fit_options)
+    stamp_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return ProbeSurfacesResult(nominal=scene, plan=plan, contacts=contacts, fit=fit, robot=robot_view, truth=truth,
+                               name=name, stamp_utc=stamp_utc)
