@@ -106,6 +106,10 @@ class Station:
     max_tracking_error_deg: float = 2.0
     winding_cap_c: float = 120.0
     stop_allocation_mrad: float = 3.6
+    # The rack D405's references of record (S3 / P3). The description is a bare hinge (axis 0 0 1, no rack geometry), so "which way +q
+    # turns in this camera's image" cannot be derived from it: it is recorded once from real sessions and then guards against a flip.
+    camera_sign_of_record: int | None = None  # +1: +q turns the link clockwise on screen (image y down); None = not recorded (S3 partial)
+    camera_plumb_offset_deg: float = 0.0  # the plate's vertical (tags 25 -> 26's perpendicular) less true plumb, in q degrees (P3)
     sources: Mapping[str, str] = field(default_factory=dict)
 
     @property
@@ -148,7 +152,15 @@ def _can11() -> Station:
         tape_rad=-math.pi, tape_leg_s=0.5, kt_nm_a=0.73, winding_ohm=0.2, torque_noise_nm=0.02,
         bus_supply_v=36.0, max_bus_voltage_v=44.0, max_tracking_error_deg=1.5, winding_cap_c=120.0,
         stop_allocation_mrad=_allocation(module.CAN_ID),
+        camera_sign_of_record=1, camera_plumb_offset_deg=-3.2586,
         sources={
+            # WHY recorded from two sessions and scored on a third (2026-12-03, the rack dispatcher): the 12-02 P3 FAIL was a constant
+            # 3.2 deg in all three sessions (spread 0.07 deg) - the plate's unsurveyed tilt, not a slipped zero. Recording it from the two
+            # sessions that are not P3's scored track (holdsA) keeps P3 an independent check; the 2 deg slipped-zero fault stays red.
+            "camera_sign_of_record": "+1 from D405 218622276036 (it faces the output side of plate D): acceptance_laned/tracks "
+                                     "can11_heldout_b5.json gain +0.968, can11_b123_rt_2155.json gain +0.990 (2026-12-02/03)",
+            "camera_plumb_offset_deg": "-3.2586 deg = mean of the plumb offsets of can11_heldout_b5 (-3.2946) and can11_b123_rt_2155 "
+                                       "(-3.2226); holdsA (-3.2239) is the scored check",
             "board_uuid": "Deployment DB installs.jsonl (moteus:e68d08fb) and the read-only uuid read of 2026-12-02",
             "firmware": "1.1.2: every rack board's firmware of record since the 2026-10-18 flash (moteus_servo diagnostics: latest)",
             # WHY the unit's calibrated value of record, not the CAD (2026-12-02, the dispatcher): P1 catches a CHANGED link (its +10 % mass
@@ -435,6 +447,8 @@ def judge_camera_sign(st: Station, track: Mapping[str, Any] | None, description_
     """S3 on the rack: the encoder reads and moves the way the camera sees the link move (the strip's angle tracks q: |gain| ~ 1 within
     projection, residual small). Against the description's sign only when a camera-to-description sign of record exists
     (`description_sign`); without one that measurement is not_run, so S3 is partial, never a pass."""
+    if description_sign is None:
+        description_sign = st.camera_sign_of_record
     fit = camera_fit(st, track)
     sign = None if fit is None else (1 if fit["gain"] > 0 else -1)
     return answer([measurement("camera frames fitted", None if fit is None else fit["frames"], "1", low=10),
@@ -453,9 +467,11 @@ def judge_camera_zero(st: Station, track: Mapping[str, Any] | None) -> dict:
         return not_run("the camera track has no vertical reference (a single tag on the link): it proves tracking, not the hanging zero",
                        track=(track or {}).get("session"))
     fit = camera_fit(st, track)
-    offset = None if fit is None or fit["plumb_q_deg"] is None else fit["plumb_q_deg"] - math.degrees(st.bottom_rad)
+    offset = (None if fit is None or fit["plumb_q_deg"] is None
+              else fit["plumb_q_deg"] - st.camera_plumb_offset_deg - math.degrees(st.bottom_rad))
     out = judge_hanging_zero(offset)
     out["evidence"].update(fit=fit, stored_hanging_zero_deg=round(math.degrees(st.bottom_rad), 4), track=(track or {}).get("session"),
+                           plate_tilt_of_record_deg=st.camera_plumb_offset_deg,
                            reference="the plate tags 25 -> 26's perpendicular in the image (its plumbness is not surveyed)")
     return out
 

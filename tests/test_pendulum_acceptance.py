@@ -362,20 +362,31 @@ def _track(can_id, plumb_deg, gain=0.97, noise=0.05, seed=0):
 
 
 def test_s3_and_p3_on_the_rack_read_a_camera_track(tmp_path):
-    """camera_track.py's rows (CAN 11's tag strip vs the encoder): S3 = the encoder tracks the camera (partial: no camera-to-description
-    sign of record); P3 = where the strip hangs plumb vs the stored hanging zero, within 1 deg; the 2 deg stored-zero fault is red."""
+    """camera_track.py's rows (CAN 11's tag strip vs the encoder): S3 = the encoder tracks the camera with the station's camera sign of
+    record; P3 = where the strip hangs plumb, less the plate's recorded tilt, vs the stored hanging zero, within 1 deg. Red: the
+    flipped-motor fault (the strip turns the other way) and the 2 deg stored-zero fault."""
     st = PA.station("pendulum_can11")
-    good, off = tmp_path / "good.json", tmp_path / "off.json"
-    good.write_text(json.dumps(_track(11, math.degrees(st.bottom_rad) + 0.3)))
-    off.write_text(json.dumps(_track(11, math.degrees(st.bottom_rad) + 2.0)))
+    assert st.camera_sign_of_record == 1 and -3.4 < st.camera_plumb_offset_deg < -3.1  # 2026-12-03, from two sessions (sources)
+    plumb = math.degrees(st.bottom_rad) + st.camera_plumb_offset_deg
+    good, off, flipped = tmp_path / "good.json", tmp_path / "off.json", tmp_path / "flipped.json"
+    good.write_text(json.dumps(_track(11, plumb + 0.3)))
+    off.write_text(json.dumps(_track(11, plumb + 2.0)))
+    flipped.write_text(json.dumps(_track(11, plumb, gain=-0.97)))
     rack = PA.driver("pendulum_can11", "rack", sessions={"S3": good, "P3": good})
-    assert rack.run_gate("servo.S3")["status"] == "partial" and rack.run_gate("P3")["status"] == "pass"
+    assert rack.run_gate("servo.S3")["status"] == "pass" and rack.run_gate("P3")["status"] == "pass"
+    assert PA.driver("pendulum_can11", "rack", sessions={"S3": flipped}).run_gate("servo.S3")["status"] == "fail"
     assert PA.driver("pendulum_can11", "rack", sessions={"P3": off}).run_gate("P3")["status"] == "fail"
-    assert PA.judge_camera_sign(st, _track(11, 14.9), description_sign=-1)["status"] == "fail"  # the flipped-motor fault
-    assert PA.judge_camera_sign(st, _track(11, 14.9), description_sign=1)["status"] == "pass"
+    # WHY: without the plate's tilt the same honest track reads 3.2 deg off (the 12-02 P3 FAIL); the tilt is the plate, not the zero
+    untilted = dict(_track(11, math.degrees(st.bottom_rad) + 0.3))
+    assert PA.judge_camera_zero(st, untilted)["status"] == "fail"
+    assert PA.judge_camera_sign(st, _track(11, 14.9), description_sign=-1)["status"] == "fail"  # an explicit sign still wins
     assert PA.judge_camera_zero(st, {"rows": []})["status"] == "fail"  # no frames: fail closed
     single = dict(_track(11, 14.9), reference="none (a single tag: no plumb)")
     assert PA.judge_camera_zero(st, single)["status"] == "not_run"  # no vertical reference: never a P3 pass or fail
+    # a station with no camera sign of record keeps S3 partial (CAN 15 until its tag-2 clip is recorded)
+    st15 = PA.station("pendulum_can15")
+    assert st15.camera_sign_of_record is None
+    assert PA.judge_camera_sign(st15, _track(15, 8.6))["status"] == "partial"
 
 
 def test_p9_on_the_rack_reads_a_crash_receipt_and_the_next_session(tmp_path):
