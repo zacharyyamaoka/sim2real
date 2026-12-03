@@ -453,6 +453,26 @@ def test_s9_on_the_rack_reads_a_duty_session_and_needs_its_span(tmp_path):
     assert s9(600.0)["status"] == "fail" and s9(1900.0, fault=True)["status"] == "fail"
 
 
+def test_s9_drift_reads_sweep_homes_when_the_session_has_them(tmp_path):
+    """S9's homing drift from the session's first and last SWEEP homes (S4's method, HomePendulumBottom's sweep_zero) when it has them.
+    WHY (2026-12-03, CAN 15 on 24 V): the staircase bottom spreads 2-5 deg within one CAN 15 session (static friction ~ its 0.117 N.m
+    gravity), so a clean 30 min duty run read 47 mrad of "drift"; S4 had already moved to sweeps for the same reason."""
+    st = PA.station("pendulum_can15")
+    twin = PA.TwinStation(st)
+    sweep = PA.SWEEP_HOME[15]
+    runs = [twin.triangle("DAT S9 sweep home start", sweep["amplitude_rad"], sweep["speed_rad_s"], sweep["cap_nm"]),
+            twin.staircase("between", **PA.STAIRCASE_HOME),
+            twin.triangle("DAT S9 sweep home end", sweep["amplitude_rad"], sweep["speed_rad_s"], sweep["cap_nm"])]
+    folder = PA.write_session(tmp_path / "s9_sweeps", 15, runs, start_wall=1000.0)
+    doc = json.loads((folder / "session.json").read_text())
+    doc["end_wall"] = 1000.0 + 1900.0
+    (folder / "session.json").write_text(json.dumps(doc))
+    answer = PA.driver("pendulum_can15", "rack", sessions={"S9": folder}).run_gate("servo.S9")
+    drift = [m for m in answer["measurements"] if m["name"].startswith("homing drift")]
+    assert drift and "sweep" in drift[0]["name"] and drift[0]["outcome"] == "pass", answer
+    assert answer["status"] == "pass", answer
+
+
 def test_p8_on_the_rack_needs_the_update_and_the_rollback(tmp_path):
     st = PA.station("pendulum_can15")
     twin = PA.TwinStation(st)

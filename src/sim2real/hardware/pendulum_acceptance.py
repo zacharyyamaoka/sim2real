@@ -1759,9 +1759,17 @@ class RackSource:
                                         measurement("duty span", span_min, "min", low=minutes),
                                         measurement("peak board temperature", max(temps) if temps else None, "degC", high=st.winding_cap_c)]
         if gate == "S9":
-            bottoms = session_bottoms(runs)
+            # WHY sweeps first (2026-12-03, CAN 15 on 24 V): the staircase bottom spreads 2-5 deg within one CAN 15 session (its static
+            # friction ~ its 0.117 N.m gravity), so a clean 30 min run read 47 mrad of "drift"; S4 moved to sweep homes for the same reason.
+            cap = SWEEP_HOME.get(st.can_id, SWEEP_HOME[11])["cap_nm"]
+            sweeps = [sweep_home(r, cap) for r in runs if r.get("kind") == "gravity"]
+            sweep_zeros = [float(r["bottom_rad"]) for r in sweeps if "bottom_rad" in r and "refused" not in r]
+            if len(sweep_zeros) >= 2:
+                name, bottoms = "homing drift (first vs last sweep home)", sweep_zeros
+            else:
+                name, bottoms = "homing drift (first vs last home)", session_bottoms(runs)
             drift = None if len(bottoms) < 2 else 1000.0 * abs(bottoms[-1] - bottoms[0])
-            out.append(measurement("homing drift (first vs last home)", drift, "mrad", high=st.stop_allocation_mrad))
+            out.append(measurement(name, drift, "mrad", high=st.stop_allocation_mrad))
         else:
             tapes = [r for r in runs if r.get("kind") in ("waypoints", "samples") and r.get("q_target") is not None]
             peaks = [peak_tracking_error_deg(r) for r in tapes]
