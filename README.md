@@ -77,6 +77,33 @@ The run tables (`runs.json`, `devices.json`, and per run `samples`, `poses`, `di
 robotics contract v1 tables (`vendor/data-ui/gallery/robotics/CONTRACT.md`, CONTRACT §32), checked against its 13 schemas
 as they are written. `tools/trajectory.py` computes difference(a, b) and reproduces data-ui's fixture exactly.
 
+## Probe surfaces (`sim2real.probe`)
+
+Touch any surface of a scene with a probe on the arm, then fit what the touches say (Zach, 2026-12-02: "General
+solution for probing surfaces"). Three stages, each a function that works alone: PLAN (robot_skills
+`plan_probe_surfaces`, pure), EXECUTE (any `Callable[[plan], ProbeContacts]`: the kinematic sim
+`sim2real.sim.probe_world`, the MuJoCo twin, a real arm), FIT (`sim2real.fit`: planes per surface, the CAD model as one
+rigid body, then part by part). `sim2real.probe` composes them and holds the result, the demo cell, the UR5e copy and
+the viser viewer.
+
+    nominal, truth = conveyor_cell(), conveyor_cell_truth()            # sim2real.probe.cell (dimensions ASSUMED)
+    arm = Ur5eProbeArm(nominal)                                        # sim2real.probe.arm: URDF meshes, every IK branch
+    result = probe_surfaces(nominal, CELL_SURFACES, execute=geometric_executor(truth, robot=arm), robot=arm,
+                            model=CELL_MODEL, robot_view=arm.view(), truth=truth)
+    print(result.summary()); print(result.table())                    # mm and degrees; the truth's errors in a sim
+    result.save("out/cell"); ProbeSurfacesResult.load("out/cell").view()
+
+The same two things from any shell (`tools/probe-surfaces` brings viser and the sibling checkouts; nothing to activate):
+
+    /home/bam/sim2real/tools/probe-surfaces demo --out /home/bam/sim2real/out/probe_cell_demo
+    /home/bam/sim2real/tools/probe-surfaces view /home/bam/sim2real/out/probe_cell_demo --port 0
+
+`demo` plans the conveyor cell with the UR5e, touches its hidden truth with 0.05 mm of noise, fits, saves
+`result.json` and prints the summary, the per-surface table and what the arm cannot reach, with the reason. `view`
+prints `READY http://127.0.0.1:<port>/`: before and after, every touch coloured by its distance to the face, the arm
+at each touch. Acceptance: `tests/test_probe_world.py`, `test_fit_surface_planes.py`, `test_fit_scene_model.py`,
+`test_probe_surfaces_cell.py`, `test_probe_result.py`, `test_probe_viewer.py` (frozen before the code).
+
 ## Layout
 
 | path | what |

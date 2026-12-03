@@ -13,28 +13,38 @@ The real cell's rail, post and wall sizes are written down nowhere; every number
 
 The layout follows robot_reach's `ready_example` (illustrative numbers too): the arm's base on a pedestal whose top
 is z 0; the belt's top 0.10 m below it, running along y, 0.40 m wide, centred 0.55 m in front (x). Around it, as a
-bench-top cell where everything stands on the floor (the bench, 0.15 m below the arm's base; the pedestal itself is
-not in the scene):
+bench-top cell whose posts, wall and conveyor stand on the floor (the bench, 0.15 m below the arm's base; the
+pedestal itself is not in the scene, so nothing keeps the arm's links off it):
 
-    y ^        post_a [ ]                                    [ ] post_c
-      |                  +--------- wall (far side) ---------+        x 0.80 .. 0.85
-      |          rail_near |============ belt ============| rail_far    (the rails stand ON the belt's long
-      |   arm (0, 0)       |============ 0.70 m ==========|              edges and guide what rides on it)
-      |        post_b [ ]                                    [ ] post_d
-      +----------------------------------------------------------------> x
+    y ^   post_a [0.13..0.28]                       post_c [0.83..0.98]     y 0.61 .. 0.76
+      |                                     wall face x 0.88 (0.05 thick, y -0.60 .. 0.60, top z 0.81)
+      |               rail_near |== belt x 0.35..0.75 ==| rail_far          y -0.35 .. 0.35
+      |   arm (0, 0)  x 0.28..0.35 (top z 0.08)          x 0.75..0.82
+      |   post_b                                    post_d                  y -0.76 .. -0.61
+      +------------------------------------------------------------------> x (m)
+
+The rails are side guards along the belt's long edges, bolted to the conveyor's frame at the belt's level (the frame
+under them is not modelled) and 0.18 m tall; the posts are 0.15 m square, 0.50 m above the belt. Every number is in
+the one block below.
 
 WHY THESE SIZES: they are what a 10 mm ball on a 100 mm straight stylus (sim2real.probe.arm) can touch, reasoned
 from the arm, not tuned to a test.
 - A side face is touched with the stylus level, so the UR5e's wrist (WRIST_RADIUS_M around the stylus's line) rides
   beside it. The ball must therefore touch WRIST_RADIUS_M + the arm's link margin above whatever lies below. That
-  sets the rails' height (their inside faces are slid along 70 mm and 110 mm above the belt) and the lowest row
-  on the wall (above the far rail). A lower rail needs a cranked stylus; the plan would say so
-  ("unreachable: the links meet belt"), it would not pretend.
+  sets the rails' height (their inside faces are slid along 70 mm and 110 mm above the belt) and the lowest row on
+  the wall (above the far rail). WHY the rails start at the belt and not the floor: standing on the floor, a rail
+  whose inside face keeps that band (the inset is kept from every edge of a face) rises 0.23 m above the belt, and
+  the UR5e's forearm, reaching over the near rail for the far rail's lower slide, then cannot keep one IK branch from
+  one end of the slide to the other; the plan said so ("the arm would have to change IK branch mid-move"). A rail
+  too low for the band needs a cranked stylus; the plan would say so ("unreachable: the links meet belt"), it
+  would not pretend.
 - The belt is tapped between the rails, the same distance clear of them (the wrist dips below their tops).
 - A post's face is 0.15 m wide so that the six taps left when the row at its foot is refused (too near the floor)
   still spread 0.11 m across it: at 0.05 mm of contact noise that reads the face's lean across to 0.024 deg
-  (noise / sqrt(4 x 0.055^2)). The far posts stand beyond the arm's reach on purpose: the plan must say so.
-- The wall is tapped on the 0.56 m x 0.26 m patch the arm reaches over the far rail (its Surface's inset).
+  (noise / sqrt(4 x 0.055^2)), well inside the 0.1 deg a plane is judged to. The far posts stand beyond the arm's
+  reach (about 1.1 m from its base, a UR5e reaches 0.85 m) on purpose: the plan must say so, not drop them.
+- The wall is tapped on the 0.60 m x 0.36 m patch the arm reaches over the far rail (its Surface's inset): rows at
+  z 0.15, 0.33 and 0.51 m.
 
 Element ids are fixed (CELL_ELEMENTS). Every solid element is ONE box primitive (faces "p0:+x" … "p0:-z"); the floor
 is a plane half-space, never probed. `rail_near` is the rail on the arm's side of the belt, `rail_far` the one beyond
@@ -57,6 +67,8 @@ from robot_msgs.manipulation.collision_scene import CollisionElement, CollisionS
 from robot_msgs.shape import Plane, SolidPrimitive
 from robot_skills.skills.calibrate.probe_surfaces import Follow, Surface, Taps
 
+from .arm import LINK_MARGIN_M  # what the arm keeps its links from the scene
+
 __all__ = ["ASSEMBLY_ERROR", "ASSEMBLY_ORIGIN_XYZ_M", "CELL_ELEMENTS", "CELL_MODEL", "CELL_SURFACES", "PART_ERRORS",
            "cell_surfaces", "conveyor_cell", "conveyor_cell_truth"]
 
@@ -75,7 +87,8 @@ BELT_WIDTH_M = 0.40                     # 0.40 m wide (x),
 BELT_LENGTH_M = 0.70                    # and the 0.70 m of it that is the pick zone (y)
 
 RAIL_WIDTH_M = 0.07                     # x: wide enough for two slides along its top, 30 mm apart
-RAIL_TOP_Z_M = 0.13                     # 0.23 m above the belt: room for two slides along its inside face (below)
+# the rails are side guards bolted to the conveyor's frame at the belt's level (the frame under them is not
+# modelled); their height is set below, from what the probe needs
 
 WALL_FACE_X_M = 0.88                    # the face that looks at the belt, 50 mm beyond the conveyor
 WALL_THICKNESS_M = 0.05
@@ -91,13 +104,19 @@ POST_Y_M = 0.68                         # +y: post_a, post_c;  -y: post_b, post_
 # ── what the probe needs (see "WHY THESE SIZES") ───────────────────────────────────────────────────────────────────
 
 WRIST_RADIUS_M = 0.045                  # the UR5e's wrist 3 around the tool axis (its collision mesh: 0.044)
-LINK_MARGIN_M = 0.020                   # what the arm keeps its links from the scene (sim2real.probe.arm)
 # the least height above a neighbour at which a side face can be touched with a level stylus, with 5 mm to spare
 SIDE_TOUCH_CLEAR_M = WRIST_RADIUS_M + LINK_MARGIN_M + 0.005
 
 BELT_INSET_M = SIDE_TOUCH_CLEAR_M                       # from the rails: the wrist dips between them
-RAIL_INSIDE_INSET_M = (BELT_TOP_Z_M - FLOOR_Z_M) + SIDE_TOUCH_CLEAR_M      # the lower slide: the wrist clears the belt
-WALL_INSET_M = 0.35                     # leaves the patch over the far rail: rows at z 0.17, 0.30, 0.43 m
+RAIL_INSIDE_INSET_M = SIDE_TOUCH_CLEAR_M               # the lower slide 70 mm above the belt: the wrist clears it
+# the two slides along a rail's inside face are this far apart: 2 x 47 contacts at 0.05 mm of noise read the
+# face's lean across them to about 0.015 deg (noise / (sqrt(94) x 0.02 m)), and each slide keeps the inset from its
+# edge of the face, so the rail stands 2 x the inset + this above the belt (0.18 m)
+RAIL_SLIDE_SPREAD_M = 0.04
+RAIL_TOP_Z_M = BELT_TOP_Z_M + 2.0 * RAIL_INSIDE_INSET_M + RAIL_SLIDE_SPREAD_M
+# the wall's lowest row clears the far rail's top as a side touch must (the inset is kept from every edge, so the
+# patch's top and ends are as far in): rows at z 0.15, 0.33, 0.51 m over y -0.30 .. 0.30 m
+WALL_INSET_M = (RAIL_TOP_Z_M + SIDE_TOUCH_CLEAR_M) - FLOOR_Z_M
 
 
 def cell_surfaces(taps: int = 9) -> tuple[Surface, ...]:
@@ -134,8 +153,8 @@ def conveyor_cell() -> CollisionScene:
     """The NOMINAL cell: belt, rail_near, rail_far, wall, post_a … post_d (each one box) and the floor plane, in the
     arm's base frame (CELL_ELEMENTS, the layout in the module docstring). A new, equal scene on every call."""
     belt_thickness = BELT_TOP_Z_M - FLOOR_Z_M
-    rail_height = RAIL_TOP_Z_M - FLOOR_Z_M
-    rail_z = FLOOR_Z_M + rail_height / 2
+    rail_height = RAIL_TOP_Z_M - BELT_TOP_Z_M
+    rail_z = BELT_TOP_Z_M + rail_height / 2
     rail_x = BELT_WIDTH_M / 2 + RAIL_WIDTH_M / 2                    # from the belt's centre line: beside its edge
     wall_height, post_height = WALL_TOP_Z_M - FLOOR_Z_M, POST_TOP_Z_M - FLOOR_Z_M
     post = (POST_WIDTH_M, POST_WIDTH_M, post_height)

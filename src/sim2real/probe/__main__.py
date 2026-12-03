@@ -12,7 +12,9 @@ ProbeSurfacesResult.save / load / view), so a person and an agent have the same 
 from __future__ import annotations
 
 import argparse
+import math
 import sys
+import time
 from pathlib import Path
 
 __all__ = ["main", "parser", "run_demo"]
@@ -41,8 +43,45 @@ def run_demo(out: Path, *, taps: int = 9, noise_mm: float = 0.05, seed: int = 0)
     """The demo: probe_surfaces on conveyor_cell() with CELL_SURFACES (every tapped surface at `taps` taps), executed
     by geometric_executor(conveyor_cell_truth(), robot=Ur5eProbeArm(...), noise_m=noise_mm / 1000, seed=seed), the
     conveyor fitted as one model (CELL_MODEL) and then part by part; saved to `out`. Returns the
-    ProbeSurfacesResult."""
-    raise NotImplementedError("probe: run_demo (the conveyor cell in the kinematic sim, saved to a folder)")
+    ProbeSurfacesResult.
+
+    The arm plans on the NOMINAL scene (its links are kept clear of what the CAD says) and the executor touches the
+    hidden truth through the same arm copy, so every contact carries the joint angles it was read at."""
+    result, _ = _timed_demo(taps=taps, noise_mm=noise_mm, seed=seed)
+    result.save(out)
+    return result
+
+
+def _timed_demo(*, taps: int, noise_mm: float, seed: int):
+    """The demo's run, and the wall-clock of its three stages (plan = until the executor is called, execute = that
+    call, fit = after it returns), in seconds. The times are printed, never stored: they are not the run's data."""
+    from sim2real.sim.probe_world import geometric_executor  # noqa: PLC0415  (robot_skills and robot_reach only
+
+    from .arm import Ur5eProbeArm  # noqa: PLC0415                      when the demo is asked for)
+    from .cell import CELL_MODEL, cell_surfaces, conveyor_cell, conveyor_cell_truth  # noqa: PLC0415
+    from .run import probe_surfaces  # noqa: PLC0415
+
+    if taps < 1:
+        raise ValueError(f"demo: --taps must be at least 1, got {taps}")
+    if not (noise_mm >= 0.0 and math.isfinite(noise_mm)):
+        raise ValueError(f"demo: --noise-mm must be a finite number >= 0, got {noise_mm}")
+    nominal, truth = conveyor_cell(), conveyor_cell_truth()
+    arm = Ur5eProbeArm(nominal)
+    touch = geometric_executor(truth, robot=arm, noise_m=noise_mm * 1e-3, seed=seed)
+    marks: list[float] = []
+
+    def execute(plan):
+        marks.append(time.perf_counter())
+        contacts = touch(plan)
+        marks.append(time.perf_counter())
+        return contacts
+
+    started = time.perf_counter()
+    result = probe_surfaces(nominal, cell_surfaces(taps), execute=execute, robot=arm, model=CELL_MODEL,
+                            robot_view=arm.view(), truth=truth,
+                            name=f"conveyor cell, {taps} taps, {noise_mm:g} mm noise, seed {seed}")
+    finished = time.perf_counter()
+    return result, (marks[0] - started, marks[1] - marks[0], finished - marks[1])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -52,9 +91,26 @@ def main(argv: list[str] | None = None) -> int:
         from . import viewer  # noqa: PLC0415  (viser only when the viewer is asked for)
 
         return viewer.main(argv)
-    result = run_demo(args.out, taps=args.taps, noise_mm=args.noise_mm, seed=args.seed)
+    result, (plan_s, execute_s, fit_s) = _timed_demo(taps=args.taps, noise_mm=args.noise_mm, seed=args.seed)
+    path = result.save(args.out)
+    plan = result.plan
     print(result.summary())
-    print(args.out / "result.json")
+    print(f"plan: {len(plan.taps)} taps, {len(plan.swipes)} swipes, {len(plan.legs)} legs, ok {plan.ok}; "
+          f"{sum(skip.points for skip in plan.skipped)} points skipped on "
+          f"{len({(skip.element, skip.face) for skip in plan.skipped})} faces; "
+          f"executed: {len(result.contacts.contacts)} contacts, {len(result.contacts.missed)} missed, "
+          f"{len(result.contacts.failed)} failed")
+    print(f"wall-clock: plan {plan_s:.2f} s, execute {execute_s:.2f} s, fit {fit_s:.2f} s (the cell's dimensions are "
+          f"ASSUMED: sim2real.probe.cell)")
+    print()
+    print(result.table())
+    if plan.skipped:
+        print()
+        print("skipped (what the arm cannot touch, and why)")
+        for skip in plan.skipped:
+            print(f"  {skip.element}:{skip.face}  {skip.points} points  {skip.reason}")
+    print()
+    print(path)
     return 0
 
 

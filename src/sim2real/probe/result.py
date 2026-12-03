@@ -49,6 +49,13 @@ def _rotation_vector(rotation: np.ndarray) -> np.ndarray:
     return skew if sine < 1e-9 else skew * (angle / sine)
 
 
+def _columns(rows: list[tuple[str, ...]]) -> str:
+    """Rows of strings as left-aligned columns, two spaces apart."""
+    widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
+    return "\n".join("  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+                     for row in rows)
+
+
 @dataclass(frozen=True)
 class ProbeSurfacesResult:
     """One probing run. `nominal` is before; `fit.scene` is after; `truth` is the hidden scene the executor touched
@@ -91,6 +98,50 @@ class ProbeSurfacesResult:
             worst = max(rms, key=lambda surface: rms[surface][1])
             line += f"; worst surface {worst} {rms[worst][0] * 1e3:.3f} mm -> {rms[worst][1] * 1e3:.3f} mm"
         return line + f"; verdict {verdict['status']} ({verdict['gate']})"
+
+    def table(self) -> str:
+        """Per probed surface, one row a person reads (mm and degrees; the data stays SI): contacts, rms before ->
+        after the fit, the surface's own plane (offset from nominal, tilt, what it could not see) and its verdict.
+        With a truth (a simulation), a second table: each element's fitted pose minus its true pose."""
+        rms = self.surface_rms_m()
+        rows = [("surface", "contacts", "before mm", "after mm", "plane offset mm", "tilt deg", "verdict")]
+        for surface, (before, after) in rms.items():
+            plane = self.fit.planes.get(surface)
+            offset = "-" if plane is None else f"{plane.offset_m * 1e3:+.3f}"
+            tilt = "-" if plane is None else f"{plane.tilt_deg:.3f}"
+            if plane is not None and plane.unobserved:
+                tilt += f" (unobserved: {', '.join(plane.unobserved)})"
+            verdict = self.fit.verdicts.get(surface, {})
+            words = f"{verdict.get('status', '-')} ({verdict.get('gate', '-')})"
+            rows.append((surface, str(len(self.contacts.for_surface(surface))), f"{before * 1e3:.3f}",
+                         f"{after * 1e3:.3f}", offset, tilt, words))
+        text = _columns(rows)
+        if self.truth is not None:
+            errors = self.truth_errors()
+            probed = {contact.element for contact in self.contacts.contacts}
+            truth_rows = [("element", "probed", "x mm", "y mm", "z mm", "roll deg", "pitch deg", "yaw deg")]
+            for element, error in errors.items():
+                if self.truth.element(element).planes:
+                    continue                      # a plane's pose is not a place (the floor): nothing to compare
+                source = {dof: self._dof_source(element, dof) for dof in ERROR_DOF}
+                truth_rows.append((element, "yes" if element in probed else "no",
+                                   *(f"{error[dof] * 1e3:+.3f}{source[dof]}" for dof in ERROR_DOF[:3]),
+                                   *(f"{error[dof]:+.3f}{source[dof]}" for dof in ERROR_DOF[3:])))
+            text += ("\n\nfitted minus true pose (simulation only). * = the part's own touches do not see this DOF: "
+                     "the assembly fit placed it; ~ = no touch sees it: it keeps its nominal error\n")
+            text += _columns(truth_rows)
+        return text
+
+    def _dof_source(self, element: str, dof: str) -> str:
+        """Who placed this DOF of this element in the fitted scene, as a table marker: "" its own touches (the
+        part's fit), "*" the assembly's (the model fit saw it, the part's own touches do not), "~" nobody (nominal)."""
+        own = self.fit.parts.objects.get(element) if self.fit.parts is not None else None
+        if own is not None and dof in own.observed:
+            return ""
+        model = self.fit.model
+        if model is not None and element in model.elements and dof in model.observed:
+            return "*"
+        return "~"
 
     def truth_errors(self) -> dict[str, dict[str, float]]:
         """Sim only: per element in both the refit scene and the truth, the fitted pose minus the true pose in the
