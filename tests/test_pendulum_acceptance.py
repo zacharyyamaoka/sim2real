@@ -634,6 +634,17 @@ def test_a_rack_ladder_records_unmeasured_bringup_gates_as_not_run_never_fail(ro
     assert not [g.id for r in (servo, pendulum) for g in r.gates if g.status == "fail"]
 
 
+def test_identity_prefers_the_boards_uuid_over_its_serial_form(tmp_path, monkeypatch):
+    """2026-12-03 00:17Z, CAN 15 after its reboot: the stock diagnose listed the board twice, as moteus:<uuid> and as moteus:sn:<serial>,
+    and S1 read the serial form against the uuid of record: FAIL. The board's uuid, when it is reported at all, is its identity."""
+    lines = _diagnose_lines().splitlines()
+    extra = json.dumps({"record": "entity", "path": "fdcanusb-272813EF/can/15", "hardware_id": "moteus:sn:AE4AJjgwUAUgOTdX",
+                        "identity": {"sw_version": "1.1.2"}})
+    text = "\n".join(lines + [extra]) + "\n"
+    monkeypatch.setattr(PA.subprocess, "run", lambda command, **kw: SimpleNamespace(stdout=text, stderr="", returncode=0))
+    assert PA.driver("pendulum_can15", "rack", evidence_dir=tmp_path).run_gate("servo.S1")["status"] == "pass"
+
+
 def test_a_busy_bus_is_not_measured_never_a_fail(tmp_path, monkeypatch):
     """2026-12-02, a rack DAT during another lane's session: the stock diagnose answered PortBusy for every board and S1 / S5 read FAIL.
     Another process holding the bus is "not checked" (as config-check's refusal already is): not_run, never a fail or a pass."""

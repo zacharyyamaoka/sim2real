@@ -1509,8 +1509,13 @@ class RackSource:
             board = boards.setdefault(can_id, {"can_id": can_id, "status": {}})
             if record.get("record") == "entity":
                 identity = record.get("identity") or {}
-                board.update(uuid=str(record.get("hardware_id", "")).removeprefix("moteus:") or None,
-                             firmware=identity.get("sw_version"), model=identity.get("model"))
+                found = str(record.get("hardware_id", "")).removeprefix("moteus:") or None
+                # WHY keep a uuid over a serial form (2026-12-03, CAN 15 after a reboot: the diagnose listed the board as moteus:<uuid> AND as
+                # moteus:sn:<serial>, and S1 read the serial against the uuid of record): the uuid, when reported, is the board's identity
+                if found and (not str(board.get("uuid") or "") or str(board.get("uuid")).startswith("sn:") or not found.startswith("sn:")):
+                    board["uuid"] = found
+                board.update(firmware=identity.get("sw_version") or board.get("firmware"), model=identity.get("model") or board.get("model"))
+                board.setdefault("uuid", None)
             elif record.get("record") == "status":
                 part = str(record.get("name", "")).rsplit(": ", 1)[-1]
                 if record.get("code") in BUS_BUSY_CODES:
