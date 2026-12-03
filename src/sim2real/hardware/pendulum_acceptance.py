@@ -684,6 +684,24 @@ def sweep_home(run: Mapping[str, Any], cap_nm: float) -> dict:
                            window_rad=SWEEP_WINDOW_RAD))
 
 
+def sweep_home_groups(runs: Iterable[Mapping[str, Any]], cap_nm: float) -> list[list[float]]:
+    """The session's sweep homes grouped by adjacency (consecutive `gravity` runs: a pause between them makes no run): each group's
+    valid sweep_zero bottoms, in order. A refused sweep is no home; an empty group is dropped."""
+    groups: list[list[float]] = []
+    current: list[float] | None = None
+    for run in runs:
+        if run.get("kind") != "gravity":
+            current = None
+            continue
+        if current is None:
+            current = []
+            groups.append(current)
+        report = sweep_home(run, cap_nm)
+        if "bottom_rad" in report and "refused" not in report:
+            current.append(float(report["bottom_rad"]))
+    return [group for group in groups if group]
+
+
 def staircase_targets(q0: float, amplitude: float, steps: int, speed: float, hold_s: float) -> Callable[[float], tuple[float, float]]:
     """The runner's staircase schedule (bam_rack_twin experiments.staircase, copied: sim2real does not import the rig): (q, qd) at t."""
     step = amplitude / steps
@@ -1762,9 +1780,14 @@ class RackSource:
             # WHY sweeps first (2026-12-03, CAN 15 on 24 V): the staircase bottom spreads 2-5 deg within one CAN 15 session (its static
             # friction ~ its 0.117 N.m gravity), so a clean 30 min run read 47 mrad of "drift"; S4 moved to sweep homes for the same reason.
             cap = SWEEP_HOME.get(st.can_id, SWEEP_HOME[11])["cap_nm"]
-            sweeps = [sweep_home(r, cap) for r in runs if r.get("kind") == "gravity"]
-            sweep_zeros = [float(r["bottom_rad"]) for r in sweeps if "bottom_rad" in r and "refused" not in r]
-            if len(sweep_zeros) >= 2:
+            groups = sweep_home_groups(runs, cap)
+            sweep_zeros = [zero for group in groups for zero in group]
+            if len(groups) >= 2:
+                # WHY group means (2026-12-03): two single CAN 15 homes differ by ~7.8 mrad on noise alone (S4 sigma 5.5 mrad); three
+                # per end cut that to ~4.5 mrad while a real slip between the groups still moves the difference whole.
+                name = "homing drift (mean of the last vs the first sweep-home group)"
+                bottoms = [float(np.mean(groups[0])), float(np.mean(groups[-1]))]
+            elif len(sweep_zeros) >= 2:
                 name, bottoms = "homing drift (first vs last sweep home)", sweep_zeros
             else:
                 name, bottoms = "homing drift (first vs last home)", session_bottoms(runs)

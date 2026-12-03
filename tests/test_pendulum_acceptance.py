@@ -473,6 +473,32 @@ def test_s9_drift_reads_sweep_homes_when_the_session_has_them(tmp_path):
     assert answer["status"] == "pass", answer
 
 
+def test_s9_drift_compares_the_mean_of_each_end_s_sweep_group(tmp_path):
+    """Three sweep homes at each end: the drift is |mean(end group) - mean(start group)|, so one home's scatter (CAN 15's S4 sigma
+    5.5 mrad; two single homes differ by ~7.8 mrad on noise alone, 12.1 mrad on 2026-12-03) cannot fail it, and a real 20 mrad slip
+    between the groups still does."""
+    st = PA.station("pendulum_can15")
+    sweep = PA.SWEEP_HOME[15]
+
+    def session(name, slip_rad):
+        twin = PA.TwinStation(st)
+        group = lambda tag: [twin.triangle(f"DAT S9 sweep home {tag} {i}", sweep["amplitude_rad"], sweep["speed_rad_s"], sweep["cap_nm"])
+                             for i in range(3)]
+        runs = group("start") + [twin.staircase("between", **PA.STAIRCASE_HOME)]
+        twin.encoder_offset += slip_rad  # the encoder frame slips between the groups
+        runs += group("end")
+        folder = PA.write_session(tmp_path / name, 15, runs, start_wall=1000.0)
+        doc = json.loads((folder / "session.json").read_text())
+        doc["end_wall"] = 1000.0 + 1900.0
+        (folder / "session.json").write_text(json.dumps(doc))
+        answer = PA.driver("pendulum_can15", "rack", sessions={"S9": folder}).run_gate("servo.S9")
+        return next(m for m in answer["measurements"] if m["name"].startswith("homing drift"))
+
+    clean = session("clean", 0.0)
+    assert "mean" in clean["name"] and clean["outcome"] == "pass", clean
+    assert session("slipped", 0.020)["outcome"] == "fail"
+
+
 def test_p8_on_the_rack_needs_the_update_and_the_rollback(tmp_path):
     st = PA.station("pendulum_can15")
     twin = PA.TwinStation(st)
