@@ -37,6 +37,7 @@ from pathlib import Path
 import numpy as np
 
 from sim2real import rig as seam
+from sim2real.fit.breakaway import two_sided
 
 from . import plant as wp
 
@@ -680,19 +681,14 @@ class Breakaway:
             downs = [p["cap_nm"] for p in rec["pushes"] if p["direction"] < 0]
             if not all(map(math.isfinite, ups + downs)):
                 raise ValueError(f"CAN {rec['can']}: the output never left under the board's cap one way: no breakaway to read")
-            # each cycle's pair: up = S - load, down = S + load (the load the output carries at the pose, signed up)
-            pairs = np.array([0.5 * (u + d) for u, d in zip(ups, downs)])
-            loads = np.array([0.5 * (d - u) for u, d in zip(ups, downs)])
-            value = float(np.median(pairs))
-            rng = np.random.default_rng(0)
-            boot = [float(np.median(rng.choice(pairs, pairs.size))) for _ in range(200)]
-            lo, hi = np.percentile(boot, (2.5, 97.5))
+            # each cycle's pair: up = S - load, down = S + load (the load the output carries at the pose, signed up); the fit is
+            # sim2real.fit.breakaway's since 2026-12-02 (robot_skills CalibrateFriction reads it too), the same numbers to the bit.
             # WHY widened by one tick of the ramp: the output leaves within a tick of breaking away, so no pair resolves finer
-            tick = BREAKAWAY["rate_nm_s"] * PERIOD_S
-            out[f"{i}.static_friction_nm"] = seam.Estimate(value, (float(lo) - tick, float(hi) + tick),
-                                                           f"two-sided breakaway at the rest pose, {pairs.size} cycles: up {np.round(ups, 4).tolist()} N.m, "
+            found = two_sided(ups, downs, tick_nm=BREAKAWAY["rate_nm_s"] * PERIOD_S, seed=0)
+            out[f"{i}.static_friction_nm"] = seam.Estimate(found.static_nm, found.static_ci95,
+                                                           f"two-sided breakaway at the rest pose, {len(found.pairs)} cycles: up {np.round(ups, 4).tolist()} N.m, "
                                                            f"down {np.round(downs, 4).tolist()} N.m (the cap at which the output left the flank); "
-                                                           f"the load there {np.median(loads) * 1e3:+.1f} mN.m; 95 % by a bootstrap over the cycles")
+                                                           f"the load there {found.load_nm * 1e3:+.1f} mN.m; 95 % by a bootstrap over the cycles")
         return out
 
 

@@ -140,12 +140,13 @@ def test_the_rack_driver_never_moves_and_says_how_each_motion_gate_would_be_meas
     assert rack.home() is False and rack.calibrate() is False
     assert rack.execute_joint_trajectory("warmup_pick_place", 1.0)["ok"] is False
     assert rack.board_boot_verdict() == "UNKNOWN"  # fails safe: PreflightCheck would re-home
-    for gate in ("P1", "servo.S3", "servo.S4", "P2", "P3", "servo.S6", "servo.S7", "servo.S8", "P7", "P8", "P9", "P10"):
+    # (servo.S6 / P6 read the station's verdict of record instead: test_the_stations_verdicts_of_record_score_p6_and_s6)
+    for gate in ("P1", "servo.S3", "servo.S4", "P2", "P3", "servo.S7", "servo.S8", "P7", "P8", "P9", "P10"):
         out = rack.run_gate(gate)
         assert out["status"] == "not_run", gate
         assert "never moves" in out["evidence"]["reason"] or "not scheduled" in out["evidence"]["reason"], gate
     p4 = rack.run_gate("P4")
-    assert p4["status"] == "not_run" and "rack_launch" in p4["evidence"]["command"]
+    assert p4["status"] == "not_run" and "rack_session" in p4["evidence"]["command"]  # Lane E's launcher, the one every lane uses
     with pytest.raises(ValueError, match="twin only"):
         PA.driver("pendulum_can11", "rack", faults=["P4"])
 
@@ -196,22 +197,371 @@ def test_a_waypoints_session_scores_like_a_samples_one(tmp_path):
     assert next(m for m in p5["measurements"] if m["name"] == "peak_bus_voltage_v")["value"] == 37.0
 
 
-def _fidelity(path: Path, ratios: list[float]) -> Path:
-    path.write_text(json.dumps({"twin": "can15-r10a", "twin_frozen": {"sha256": "x"},
-                                "rungs": [{"fraction": 0.2 * (i + 1), "twin": {"ratio": r}} for i, r in enumerate(ratios)]}))
+def _fidelity(path: Path, ratios: list[float], *, twin: str = "can15-r10a", played_s: float = 3600.0, sha: str | None = None) -> Path:
+    """A Lane C held-out record with its provenance: the twin file and its sha256, the freeze, a held-out session played `played_s` after."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    twin_file = path.with_suffix(".twin.json")
+    twin_file.write_text(json.dumps({"version": twin}))
+    frozen = 1_764_700_000.0
+    session = path.with_suffix(".heldout")
+    session.mkdir(exist_ok=True)
+    (session / "session.json").write_text(json.dumps({"start_wall": frozen + played_s}))
+    path.write_text(json.dumps({"twin": twin, "twin_frozen": {"sha256": sha or PA._sha256(twin_file), "path": str(twin_file),
+                                                              "frozen_utc": PA._iso(frozen)},
+                                "rungs": [{"fraction": 0.2 * (i + 1), "twin": {"ratio": r}} for i, r in enumerate(ratios)],
+                                "runs": [{"kind": "held_out", "session": str(session)} for _ in ratios]}))
     return path
 
 
-def test_the_rack_reads_p6_from_a_held_out_fidelity_record(tmp_path):
-    """P6 on the rack: the held-out cells' median ratio <= 1.5 and no cell under 1/sqrt(2) (2026-12-02, Lane C); none given: not_run."""
-    def p6(ratios):
-        return PA.driver("pendulum_can15", "rack", sessions={"P6": _fidelity(tmp_path / f"f{len(ratios)}{ratios[0]}.json", ratios)}).run_gate("P6")
+def test_the_rack_reads_p6_from_a_held_out_fidelity_record(tmp_path, monkeypatch):
+    """P6 on the rack: the held-out cells' median ratio <= 1.5 and no cell under 1/sqrt(2) (2026-12-02, Lane C), and the record's
+    provenance (Lane D, the dispatcher: "twin by sha, plays after its freeze, fail closed on a missing or stale verdict")."""
+    def p6(ratios, name="f", **kw):
+        return PA.driver("pendulum_can15", "rack", sessions={"P6": _fidelity(tmp_path / name / "r.json", ratios, **kw)}).run_gate("P6")
     good = p6([1.2, 0.9, 1.4, 1.1, 2.4])
-    assert good["status"] == "pass"
+    assert good["status"] == "pass", good
     assert next(m for m in good["measurements"] if m["name"].startswith("joint score"))["value"] == pytest.approx(1.2)
-    assert p6([2.0, 1.8, 1.6])["status"] == "fail"
-    assert p6([0.5, 1.0, 1.1])["status"] == "fail"  # a cell under the floor check
-    assert PA.driver("pendulum_can15", "rack").run_gate("P6")["status"] == "not_run"
+    assert p6([2.0, 1.8, 1.6], "slow")["status"] == "fail"
+    assert p6([0.5, 1.0, 1.1], "under")["status"] == "fail"  # a cell under the floor check
+    assert p6([1.2, 0.9, 1.4], "early", played_s=-60.0)["status"] == "fail"  # played before the twin was frozen
+    assert p6([1.2, 0.9, 1.4], "sha", sha="0" * 64)["status"] == "fail"  # the twin file is not the one the verdict names
+    assert p6([1.2, 0.9, 1.4], "other", twin="can15-r4c")["status"] == "fail"  # not the station's twin of record
+    missing = PA.driver("pendulum_can15", "rack", sessions={"P6": tmp_path / "nowhere.json"}).run_gate("P6")
+    assert missing["status"] == "fail" and "fail closed" in missing["evidence"]["reason"]
+    monkeypatch.setattr(PA, "FIDELITY_RECORDS", {})
+    assert PA.driver("pendulum_can15", "rack").run_gate("P6")["status"] == "not_run"  # no verdict of record: a motion gate
+
+
+@pytest.mark.skipif(not Path(PA.FIDELITY_RECORDS["pendulum_can11"]["verdict"]).is_file()
+                    or not Path(PA.FIDELITY_RECORDS["pendulum_can15"]["verdict"]).is_file(), reason="the 12-02 verdicts are on this machine only")
+def test_the_stations_verdicts_of_record_score_p6_and_s6():
+    """CAN 15's r10a held-out record passes P6; CAN 11's k800a fails it honestly (6 of 35 cells under 1/sqrt(2), host stalls: the
+    dispatcher, 2026-12-02). S6 is red on both until T5 (camera ratio, gap, stiffness) and T6 (a known mass) are measured."""
+    can11, can15 = PA.driver("pendulum_can11", "rack"), PA.driver("pendulum_can15", "rack")
+    p6_11 = can11.run_gate("P6")
+    assert p6_11["status"] == "fail" and len(p6_11["evidence"]["cells_under_floor"]) == 6 and "stalls" in p6_11["evidence"]["note"]
+    assert can15.run_gate("P6")["status"] == "pass"
+    for rack in (can11, can15):
+        s6 = rack.run_gate("S6")
+        outcome = {m["name"].split(" ")[0]: m["outcome"] for m in s6["measurements"]}
+        assert s6["status"] == "fail" and outcome["T1"] == "pass" and outcome["T2"] == "pass" and outcome["T5"] == "fail"
+
+
+@pytest.mark.parametrize("deployment", ["pendulum_can11", "pendulum_can15"])
+def test_p1_and_s4_score_a_session_of_the_rack_staircase_proved_on_the_twin(tmp_path, deployment):
+    """P1 (gravity) and S4 (homing spread) on the rack read the runner's staircase session (dat_holds plan: one +-1 rad staircase, then
+    HOMES +-0.5 rad ones). Sim first: the same steps played on the twin, written in the runner's layout, scored by the rack's reader;
+    a heavier link turns P1 red, a creeping encoder zero S4 (2026-12-02, Lane D)."""
+    st = PA.station(deployment)
+
+    def session(name, faults=()):
+        twin = PA.TwinStation(st, faults)
+        runs = [twin.staircase("P1", **PA.STAIRCASE_P1)]
+        for _ in range(PA.HOMES):
+            if "S4" in faults:
+                twin.encoder_offset += 2 * st.stop_allocation_mrad / 1000
+            runs.append(twin.staircase("home", **PA.STAIRCASE_HOME))
+        folder = PA.write_session(tmp_path / name, st.can_id, runs)
+        return PA.driver(deployment, "rack", sessions={"P1": folder, "S4": folder})
+
+    good = session("good")
+    p1, s4 = good.run_gate("P1"), good.run_gate("S4")
+    assert p1["status"] == "pass" and s4["status"] == "pass", (p1, s4)
+    assert abs(p1["evidence"]["fit"]["gravity_nm"] - st.gravity_nm) / st.gravity_nm < 0.01
+    assert next(m for m in s4["measurements"] if m["name"] == "homes")["value"] == PA.HOMES
+    assert session("heavy", ("P1",)).run_gate("P1")["status"] == "fail"
+    assert session("creep", ("S4",)).run_gate("S4")["status"] == "fail"
+    assert PA.driver(deployment, "rack").run_gate("P1")["status"] == "not_run"  # no session: a motion gate, never a pass
+
+
+@pytest.mark.parametrize("deployment", ["pendulum_can11", "pendulum_can15"])
+def test_s8_p2_and_r2_score_a_reboot_receipt_and_the_sessions_around_it(tmp_path, deployment):
+    """S8 / P2 on the rack (reboot_check.py's receipt: classify_boot of the boot stamps around a d reset, the home session before and the
+    bring-up session after): REBOOTED, the after-session complete and started after the reboot, and its first home within 1 deg of the
+    homes before. Sim first on the twin; red when the boot check says SAME_BOOT (S8's fault) or the frame came back a rotor turn off."""
+    st = PA.station(deployment)
+
+    def case(name, verdict="REBOOTED", lose_turn=False):
+        twin = PA.TwinStation(st)
+        before = PA.write_session(tmp_path / name / "before", st.can_id,
+                                  [twin.staircase("home", **PA.STAIRCASE_HOME) for _ in range(3)], start_wall=1000.0)
+        twin.power_cycle()
+        if not lose_turn:  # booted hanging at its bottom: the absolute rotor encoder lands on the same rotor turn
+            twin.encoder_offset -= PA.ROTOR_TURN_RAD
+        after = PA.write_session(tmp_path / name / "after", st.can_id,
+                                 [twin.staircase("home", **PA.STAIRCASE_HOME) for _ in range(2)], start_wall=2000.0)
+        receipt = tmp_path / name / "receipt.json"
+        receipt.write_text(json.dumps({"can_id": st.can_id, "verdict": verdict, "reboot_sent_utc": PA._iso(1500.0),
+                                       "before_session": str(before), "after_session": str(after)}))
+        rack = PA.driver(deployment, "rack", sessions={"S8": receipt})
+        return rack.run_gate("servo.S8"), rack.run_gate("P2")
+
+    s8, p2 = case("good")
+    assert s8["status"] == "pass" and p2["status"] == "pass", (s8, p2)
+    assert case("same", verdict="SAME_BOOT")[0]["status"] == "fail"  # the boot check lies: S8 red
+    s8_lost, p2_lost = case("lost", lose_turn=True)
+    assert s8_lost["status"] == "fail" and p2_lost["status"] == "fail"  # READY not re-established: a rotor turn off
+    assert PA.driver(deployment, "rack").run_gate("P2")["status"] == "not_run"  # no receipt: never a pass
+    # the receipt's own position reads (the link untouched through the reboot) decide the frame when present: a rotor turn is red
+    for shift, want in ((0.0, "pass"), (0.1, "fail")):
+        receipt = tmp_path / "good" / "receipt.json"
+        doc = json.loads(receipt.read_text())
+        doc.update(q_before=[{"q_rev": 0.0224, "mode": 0}], q_after=[{"q_rev": 0.0224 + shift, "mode": 0}])
+        receipt.write_text(json.dumps(doc))
+        assert PA.driver(deployment, "rack", sessions={"S8": receipt}).run_gate("servo.S8")["status"] == want
+
+
+def test_r2_needs_every_station_ready_after_its_reboot(tmp_path):
+    receipts = {}
+    for deployment, slot in (("pendulum_can11", "shoulder_pendulum"), ("pendulum_can15", "wrist_pendulum")):
+        st = PA.station(deployment)
+        twin = PA.TwinStation(st)
+        before = PA.write_session(tmp_path / slot / "b", st.can_id, [twin.staircase("h", **PA.STAIRCASE_HOME)], start_wall=1000.0)
+        twin.power_cycle()
+        twin.encoder_offset -= PA.ROTOR_TURN_RAD
+        after = PA.write_session(tmp_path / slot / "a", st.can_id, [twin.staircase("h", **PA.STAIRCASE_HOME)], start_wall=2000.0)
+        receipts[f"{slot}.S8"] = tmp_path / slot / "r.json"
+        receipts[f"{slot}.S8"].write_text(json.dumps({"can_id": st.can_id, "verdict": "REBOOTED", "reboot_sent_utc": PA._iso(1500.0),
+                                                      "before_session": str(before), "after_session": str(after)}))
+    assert PA.driver("one-dof-test-rack", "rack", sessions=receipts).run_gate("R2")["status"] == "pass"
+    one = {k: v for k, v in receipts.items() if k.startswith("wrist")}
+    assert PA.driver("one-dof-test-rack", "rack", sessions=one).run_gate("R2")["status"] == "fail"  # one station left unhomed
+
+
+def test_p11_on_the_rack_reads_robot_activity_and_never_claims_remote_control(tmp_path, monkeypatch):
+    """P11's own computer and fleet presence come from Robot Activity (its sampler heartbeat; the deployed registry's brain), no new
+    viewer; remote control has no mechanism for a pendulum station, so P11 is partial at best. A stopped heartbeat (P11's fault) is red."""
+    import os
+    import time as clock
+
+    registry = tmp_path / "robots.py"
+    registry.write_text('def _pendulum(name, can, joint, station):\n    return Robot(name=name, brain="%s workstation")\n'
+                        'RACK_WRIST_PENDULUM = _pendulum("rack_wrist_pendulum", 15, "wrist", "can15")\n' % os.uname().nodename)
+    monkeypatch.setattr(PA, "ACTIVITY_REGISTRY", registry)
+    monkeypatch.setattr(PA, "ACTIVITY", tmp_path / "activity")
+    beat = tmp_path / "activity" / "rack_wrist_pendulum" / "latest.json"
+    beat.parent.mkdir(parents=True)
+
+    def p11(age_s):
+        beat.write_text(json.dumps({"robot": "rack_wrist_pendulum", "t": clock.time() - age_s}))
+        return PA.driver("pendulum_can15", "rack").run_gate("P11")
+
+    fresh = p11(5.0)
+    outcome = {m["name"].split(":")[0]: m["outcome"] for m in fresh["measurements"]}
+    assert fresh["status"] == "partial" and outcome["own computer"] == "pass" and outcome["in the fleet view"] == "pass"
+    assert outcome["remote control"] == "not_run"
+    assert p11(600.0)["status"] == "fail"  # the heartbeat stopped
+
+
+def _track(can_id, plumb_deg, gain=0.97, noise=0.05, seed=0):
+    rng = np.random.default_rng(seed)
+    q = np.radians(np.linspace(-20.0, 50.0, 60))
+    return {"can_id": can_id, "session": "synthetic", "rows": [
+        {"wall": float(i), "q_rad": float(x), "qd_rad_s": 0.0, "strip_deg": float(gain * (np.degrees(x) - plumb_deg) + rng.normal(0, noise))}
+        for i, x in enumerate(q)]}
+
+
+def test_s3_and_p3_on_the_rack_read_a_camera_track(tmp_path):
+    """camera_track.py's rows (CAN 11's tag strip vs the encoder): S3 = the encoder tracks the camera (partial: no camera-to-description
+    sign of record); P3 = where the strip hangs plumb vs the stored hanging zero, within 1 deg; the 2 deg stored-zero fault is red."""
+    st = PA.station("pendulum_can11")
+    good, off = tmp_path / "good.json", tmp_path / "off.json"
+    good.write_text(json.dumps(_track(11, math.degrees(st.bottom_rad) + 0.3)))
+    off.write_text(json.dumps(_track(11, math.degrees(st.bottom_rad) + 2.0)))
+    rack = PA.driver("pendulum_can11", "rack", sessions={"S3": good, "P3": good})
+    assert rack.run_gate("servo.S3")["status"] == "partial" and rack.run_gate("P3")["status"] == "pass"
+    assert PA.driver("pendulum_can11", "rack", sessions={"P3": off}).run_gate("P3")["status"] == "fail"
+    assert PA.judge_camera_sign(st, _track(11, 14.9), description_sign=-1)["status"] == "fail"  # the flipped-motor fault
+    assert PA.judge_camera_sign(st, _track(11, 14.9), description_sign=1)["status"] == "pass"
+    assert PA.judge_camera_zero(st, {"rows": []})["status"] == "fail"  # no frames: fail closed
+    single = dict(_track(11, 14.9), reference="none (a single tag: no plumb)")
+    assert PA.judge_camera_zero(st, single)["status"] == "not_run"  # no vertical reference: never a P3 pass or fail
+
+
+def test_p9_on_the_rack_reads_a_crash_receipt_and_the_next_session(tmp_path):
+    """p9_crash.py: our own session SIGKILLed mid-hold, clear_faults, then the next session (the next preflight). Partial (the guard trip
+    is not injected on the rack); red when the recovery failed (P9's fault: recover_to_ready returns False) or the next session did not run."""
+    st = PA.station("pendulum_can15")
+    twin = PA.TwinStation(st)
+    crash = PA.write_session(tmp_path / "crash", 15, [twin.staircase("h", **PA.STAIRCASE_HOME)], start_wall=1000.0)
+    doc = json.loads((crash / "session.json").read_text())
+    doc["status"] = "interrupted"
+    (crash / "session.json").write_text(json.dumps(doc))
+    recover = PA.write_session(tmp_path / "recover", 15, [twin.staircase("h", **PA.STAIRCASE_HOME)], start_wall=3000.0)
+
+    def p9(returncode=0, mode=0, recover_session=recover):
+        receipt = tmp_path / f"r{returncode}{mode}.json"
+        receipt.write_text(json.dumps({"can_id": 15, "crash_session": str(crash), "recover_session": str(recover_session),
+                                       "crash_utc": PA._iso(1100.0), "recovered_utc": PA._iso(1200.0),
+                                       "recovery_act": {"returncode": returncode}, "after_recovery_q": [{"mode": mode, "fault": 0}]}))
+        return PA.driver("pendulum_can15", "rack", sessions={"P9": receipt}).run_gate("P9")
+
+    assert p9()["status"] == "partial"
+    assert p9(returncode=1)["status"] == "fail" and p9(mode=11)["status"] == "fail"
+    assert p9(recover_session=tmp_path / "never")["status"] == "fail"
+
+
+def test_s7_on_the_rack_reads_a_thermal_run_and_refuses_one_older_than_the_reassembly(tmp_path):
+    st = PA.station("pendulum_can15")
+
+    def s7(peak, residual, mtime):
+        run = tmp_path / f"can15_thermal_{peak}_{mtime}.json"
+        run.write_text(json.dumps({"kind": "thermal", "can_id": 15, "reason": "complete", "args": {"currents": "2.0"},
+                                   "estimates": [{"winding_c": 22.0, "board_c": 22.0}, {"winding_c": peak, "board_c": 30.0}]}))
+        run.with_name(run.stem + "_model.json").write_text(json.dumps({"kept_order": 2, "fits": {"2": {"residual_rms_c": residual}}}))
+        os.utime(run, (mtime, mtime))
+        return PA.driver("pendulum_can15", "rack", sessions={"S7": run}).run_gate("S7")
+
+    fresh = PA._utc(PA.REASSEMBLED_UTC[15]) + 86400.0
+    assert s7(70.0, 1.7, fresh)["status"] == "pass"
+    assert s7(st.winding_cap_c + 5.0, 1.7, fresh)["status"] == "fail"  # over the cap (S7's fault lowers the cap under the peak)
+    assert s7(70.0, 7.0, fresh)["status"] == "fail"  # the thermometer disagrees with its model
+    assert s7(70.0, 1.7, fresh - 2 * 86400.0)["status"] == "fail"  # measured before the rack was rebuilt: stale
+
+
+def test_s9_on_the_rack_reads_a_duty_session_and_needs_its_span(tmp_path):
+    """S9 from a duty-cycle session: clean faults, every step complete, a span >= 30 min, homing drift (first vs last home) within the
+    allocation; a fault code mid-sweep (S9's fault) or a short session is red."""
+    st = PA.station("pendulum_can11")
+    twin = PA.TwinStation(st)
+    runs = [twin.staircase("home start", **PA.STAIRCASE_HOME), twin.staircase("home end", **PA.STAIRCASE_HOME)]
+
+    def s9(span_s, fault=False):
+        folder = PA.write_session(tmp_path / f"s9_{span_s}_{fault}", 11, runs, start_wall=1000.0)
+        doc = json.loads((folder / "session.json").read_text())
+        doc["end_wall"] = 1000.0 + span_s
+        (folder / "session.json").write_text(json.dumps(doc))
+        if fault:
+            npz = sorted((folder / "runs").glob("*.npz"))[0]
+            data = dict(np.load(npz))
+            data["fault"][len(data["fault"]) // 2] = 33.0
+            np.savez(npz, **data)
+        return PA.driver("pendulum_can11", "rack", sessions={"S9": folder}).run_gate("servo.S9")
+
+    assert s9(1900.0)["status"] == "pass"
+    assert s9(600.0)["status"] == "fail" and s9(1900.0, fault=True)["status"] == "fail"
+
+
+def test_p8_on_the_rack_needs_the_update_and_the_rollback(tmp_path):
+    st = PA.station("pendulum_can15")
+    twin = PA.TwinStation(st)
+    upd = PA.write_session(tmp_path / "upd", 15, [twin.staircase("h", **PA.STAIRCASE_HOME)], start_wall=1000.0)
+    rb = PA.write_session(tmp_path / "rb", 15, [twin.staircase("h", **PA.STAIRCASE_HOME)], start_wall=2000.0)
+
+    def p8(**doc):
+        receipt = tmp_path / f"p8_{len(doc)}_{doc.get('rollback_session') is None}.json"
+        receipt.write_text(json.dumps({"previous_tree": "tree_a", "update_tree": "tree_b", "update_session": str(upd), **doc}))
+        return PA.driver("pendulum_can15", "rack", sessions={"P8": receipt}).run_gate("P8")
+
+    assert p8(rollback_session=str(rb))["status"] == "pass"
+    assert p8()["status"] == "partial"  # the rollback not run: never a pass
+    assert p8(rollback_session=str(rb), update_tree="tree_a")["status"] == "fail"  # no new tree
+    assert p8(rollback_session=str(tmp_path / "missing"))["status"] == "fail"
+
+
+def test_the_rack_preflight_is_ready_only_from_a_bring_up_after_the_last_reboot_and_the_same_boot(tmp_path, monkeypatch):
+    """Evidence mode (2026-12-02): the rack driver never moves, so its PreflightCheck answers Home / Calibrate / the warm-up only from a
+    real bring-up after the last reboot (the S8 receipt and its after-session), a ladder session after that reboot (P5), and a live boot
+    stamp that classifies SAME_BOOT against the receipt's (the boards kept power). A reboot since, or no ladder after it: refused."""
+    st = PA.station("pendulum_can15")
+    twin = PA.TwinStation(st)
+    before = PA.write_session(tmp_path / "before", 15, [twin.staircase("h", **PA.STAIRCASE_HOME)], start_wall=1000.0)
+    after = PA.write_session(tmp_path / "after", 15, [twin.staircase("h", **PA.STAIRCASE_HOME)], start_wall=2000.0)
+    ladder = _session(tmp_path / "ladder", 15, [0.4, 0.6], [36.5, 37.0], kind="waypoints")
+    for npz in (ladder / "runs").glob("*.npz"):
+        data = dict(np.load(npz))
+        data["wall"] = np.full_like(data["t"], 2500.0)
+        np.savez(npz, **data)
+    stamp = {"board_id": "3d5b7053", "uptime_ms": 2_147_200_000, "host_wall_s": 1600.0, "host_boottime_s": 1600.0, "host_boot_id": "h"}
+    receipt = tmp_path / "receipt.json"
+    receipt.write_text(json.dumps({"can_id": 15, "verdict": "REBOOTED", "reboot_sent_utc": PA._iso(1500.0), "before_session": str(before),
+                                   "after_session": str(after), "after": [stamp],
+                                   "q_before": [{"q_rev": 0.0224}], "q_after": [{"q_rev": 0.0224, "mode": 0}]}))
+
+    def rack(now_uptime_ms):
+        now = dict(stamp, uptime_ms=now_uptime_ms, host_wall_s=4600.0, host_boottime_s=4600.0)
+        monkeypatch.setattr(PA.RackSource, "boot_stamp_now", lambda self, s: now)
+        return PA.driver("pendulum_can15", "rack", sessions={"S8": receipt, "P5": ladder})
+
+    same = rack(stamp["uptime_ms"] + 3_000_000)
+    assert same.board_boot_verdict() == "SAME_BOOT" and same.home() is True and same.calibrate() is True
+    assert same.execute_joint_trajectory("warmup", 1.0)["ok"] is True
+    assert same.preflight({}) == "SUCCESS"
+    rebooted = rack(2_147_190_000)  # the counter dropped: rebooted since the READY evidence
+    assert rebooted.board_boot_verdict() == "REBOOTED" and rebooted.home() is False and "REBOOTED" in rebooted.motion_refused
+    no_ladder = PA.driver("pendulum_can15", "rack", sessions={"S8": receipt})
+    monkeypatch.setattr(PA.RackSource, "boot_stamp_now", lambda self, s: dict(stamp, uptime_ms=stamp["uptime_ms"] + 3_000_000,
+                                                                              host_wall_s=4600.0, host_boottime_s=4600.0))
+    assert no_ladder.execute_joint_trajectory("warmup", 0.1)["ok"] is False
+
+
+def test_a_bring_up_can_be_the_first_steps_of_a_session_whose_last_step_was_crashed(tmp_path):
+    folder = tmp_path / "s"
+    folder.mkdir()
+    (folder / "session.json").write_text(json.dumps({"status": "interrupted", "start_wall": 5.0, "steps": [
+        {"kind": "staircase", "status": "complete"}, {"kind": "pause"}, {"kind": "staircase", "status": "complete"},
+        {"kind": "pause"}, {"kind": "staircase", "status": "interrupted"}]}))
+    rack = PA.RackSource([PA.station("pendulum_can15")])
+    assert rack._session_status(folder) == (False, 5.0)
+    assert rack._session_status(folder, 3) == (True, 5.0) and rack._session_status(folder, 5) == (False, 5.0)
+    # a SIGKILLed session (P9's crash) never writes session.json: its finished runs' own records say which steps completed
+    twin = PA.TwinStation(PA.station("pendulum_can15"))
+    killed = PA.write_session(tmp_path / "killed", 15, [twin.staircase("h", **PA.STAIRCASE_HOME) for _ in range(3)])
+    for npz in (killed / "runs").glob("*.npz"):
+        data = dict(np.load(npz))
+        data["wall"] = np.full_like(data["t"], 7.0)
+        np.savez(npz, **data)
+    assert rack._session_status(killed) == (False, 7.0)
+    assert rack._session_status(killed, 5) == (True, 7.0) and rack._session_status(killed, 7) == (False, 7.0)
+
+
+def test_p7_on_the_rack_reads_a_power_cut_receipt(tmp_path):
+    """p7_power_cut.py (a person unplugs and replugs the rack; the agent only reads): REBOOTED, stopped and fault-free, the same position
+    (frame kept), READY within 120 s. A boot check that missed the cut (P7's fault: SAME_BOOT) or a slow read is red."""
+    def p7(verdict="REBOOTED", shift=0.0, ready_s=12.0):
+        receipt = tmp_path / f"p7_{verdict}_{shift}_{ready_s}.json"
+        receipt.write_text(json.dumps({"ready_read_s": ready_s, "boards": {"15": {
+            "verdict": verdict, "q_before": [{"q_rev": 0.0224}], "q_after": [{"q_rev": 0.0224 + shift, "mode": 0, "fault": 0}]}}}))
+        return PA.driver("pendulum_can15", "rack", sessions={"P7": receipt}).run_gate("P7")
+
+    assert p7()["status"] == "pass"
+    assert p7(verdict="SAME_BOOT")["status"] == "fail" and p7(shift=0.1)["status"] == "fail" and p7(ready_s=200.0)["status"] == "fail"
+
+
+@pytest.mark.skipif(not Path(PA.FIDELITY_RECORDS["pendulum_can11"]["twin_file"]).is_file(), reason="the twin of record is on this machine only")
+def test_p1_reference_is_the_units_twin_of_record():
+    """P1 compares against the unit's calibrated value of record (the dispatcher, 2026-12-02), never CAD: the twin of record's gravity."""
+    twin = json.loads(Path(PA.FIDELITY_RECORDS["pendulum_can11"]["twin_file"]).read_text())
+    assert PA.station("pendulum_can11").gravity_nm == pytest.approx(float(twin["overrides"]["gravity_nm"]))
+
+
+@pytest.mark.parametrize("deployment", ["pendulum_can11", "pendulum_can15"])
+def test_s4_sweep_homes_on_the_rack_proved_on_the_twin(tmp_path, deployment):
+    """S4 with homing_agent's winner (HomePendulumBottom's sweep, robot_msgs sweep_zero) from the runner's gravity runs; a creeping zero
+    is red. The rack reader prefers a session's sweep homes over its staircase homes."""
+    st = PA.station(deployment)
+    sweep = PA.SWEEP_HOME[st.can_id]
+
+    def session(name, faults=()):
+        twin = PA.TwinStation(st, faults)
+        runs = []
+        for _ in range(PA.HOMES):
+            if "S4" in faults:
+                twin.encoder_offset += 2 * st.stop_allocation_mrad / 1000
+            runs.append(twin.triangle("sweep", sweep["amplitude_rad"], sweep["speed_rad_s"], sweep["cap_nm"]))
+        return PA.driver(deployment, "rack", sessions={"S4": PA.write_session(tmp_path / name, st.can_id, runs)}).run_gate("S4")
+
+    good = session("good")
+    assert good["status"] == "pass" and "sweep_zero" in good["evidence"]["how"], good
+    assert session("creep", ("S4",))["status"] == "fail"
+
+
+def test_the_held_gravity_fit_needs_both_sides():
+    holds = [{"q_rad": q, "tau_nm": 2.0 * math.sin(q - 0.2), "side": 1.0} for q in (0.0, 0.3, 0.6, 0.9)]
+    assert PA.fit_held_gravity(holds) is None and PA.fit_held_gravity([]) is None
+    both = holds + [dict(h, side=-1.0) for h in holds]
+    fit = PA.fit_held_gravity(both)
+    assert fit["gravity_nm"] == pytest.approx(2.0) and fit["bottom_rad"] == pytest.approx(0.2)
 
 
 REAL_SWEEP = Path("/archive/datasets/bam_rig/rack_2026-11-30/can11_speed_sweep_v2/real/can11_speed_sweep_v2_1130")
@@ -264,6 +614,48 @@ def test_the_rack_reads_identity_health_and_the_slots_from_the_stock_diagnostics
     silent = PA.driver("pendulum_can11", "rack", evidence_dir=tmp_path / "evidence3")
     assert silent.run_gate("servo.S1")["status"] == "fail" and silent.run_gate("servo.S5")["status"] == "fail"
     assert silent.run_gate("servo.S2")["status"] == "not_run"  # no record given to diff against
+
+
+def test_a_rack_ladder_records_unmeasured_bringup_gates_as_not_run_never_fail(roots, monkeypatch):
+    """`run --ladder` on the rack (2026-12-02, the dispatcher's bug): the tree's PreflightCheck cannot home a rack this driver never
+    moves, and S3 read FAIL with nothing measured. Not measured is not_run: the servo is amber, never red."""
+    def fake_run(command, **kwargs):
+        if "config-check" in command:
+            return SimpleNamespace(stdout="CAN 11 config: OK\n", stderr="", returncode=0)
+        return SimpleNamespace(stdout=_diagnose_lines(), stderr="", returncode=0)
+
+    monkeypatch.setattr(PA.subprocess, "run", fake_run)
+    record = roots / "record.json"
+    record.write_text("{}")
+    servo, pendulum = run_ladder(("pendulum_can11", "pendulum"), robot=PA.driver("pendulum_can11", "rack", record=record,
+                                                                              evidence_dir=roots / "evidence"))
+    assert servo.gate("S3").status == "not_run" and "never moves" in servo.gate("S3").evidence["reason"]
+    assert servo.verdict == "amber" and pendulum.verdict == "amber"
+    assert not [g.id for r in (servo, pendulum) for g in r.gates if g.status == "fail"]
+
+
+def test_identity_prefers_the_boards_uuid_over_its_serial_form(tmp_path, monkeypatch):
+    """2026-12-03 00:17Z, CAN 15 after its reboot: the stock diagnose listed the board twice, as moteus:<uuid> and as moteus:sn:<serial>,
+    and S1 read the serial form against the uuid of record: FAIL. The board's uuid, when it is reported at all, is its identity."""
+    lines = _diagnose_lines().splitlines()
+    extra = json.dumps({"record": "entity", "path": "fdcanusb-272813EF/can/15", "hardware_id": "moteus:sn:AE4AJjgwUAUgOTdX",
+                        "identity": {"sw_version": "1.1.2"}})
+    text = "\n".join(lines + [extra]) + "\n"
+    monkeypatch.setattr(PA.subprocess, "run", lambda command, **kw: SimpleNamespace(stdout=text, stderr="", returncode=0))
+    assert PA.driver("pendulum_can15", "rack", evidence_dir=tmp_path).run_gate("servo.S1")["status"] == "pass"
+
+
+def test_a_busy_bus_is_not_measured_never_a_fail(tmp_path, monkeypatch):
+    """2026-12-02, a rack DAT during another lane's session: the stock diagnose answered PortBusy for every board and S1 / S5 read FAIL.
+    Another process holding the bus is "not checked" (as config-check's refusal already is): not_run, never a fail or a pass."""
+    busy = "\n".join(json.dumps({"record": "status", "path": f"fdcanusb-272813EF/can/{can}", "name": f"fdcanusb 272813EF CAN {can}: servo",
+                                  "level": "unknown", "code": "PortBusy", "message": "blocked: port held by 186014 python3"})
+                      for can in (11, 15)) + "\n"
+    monkeypatch.setattr(PA.subprocess, "run", lambda command, **kw: SimpleNamespace(stdout=busy, stderr="", returncode=2))
+    rack = PA.driver("one-dof-test-rack", "rack", evidence_dir=tmp_path)
+    for gate in ("wrist_pendulum.servo.S1", "wrist_pendulum.servo.S5", "R1"):
+        out = rack.run_gate(gate)
+        assert out["status"] == "not_run" and "busy" in out["evidence"]["reason"], (gate, out)
 
 
 def test_a_read_only_rack_pass_saves_a_real_partial_result(roots, monkeypatch):
