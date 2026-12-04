@@ -107,6 +107,18 @@ symbols = [
 # Added 2026-11-30 from the scanner's own rows: public API the code has that this file did not declare yet.
 
 [[consumes]]
+type = "robot_msgs.manipulation.CollisionScene"
+symbols = [
+  "sim2real.probe.arm.Ur5eProbeArm",
+]
+
+[[produces]]
+type = "robot_msgs.shape.Plane"
+symbols = [
+  "sim2real.fit.conveyor_model.BoardFit.plane",
+]
+
+[[consumes]]
 type = "robot_msgs.control.HardwareInterface"
 symbols = [
   "sim2real.hardware.tape.play",

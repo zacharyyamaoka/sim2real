@@ -11,14 +11,17 @@
 # an overlay (`uv run --isolated --no-project --with ...`: nothing is written into any checkout or venv), and the
 # house packages are read as source from the checkouts NEXT TO this repo:
 #
-#   robot_skills  robot_msgs  robot_reach  viser-3d-viewer
+#   robot_probe  robot_skills  robot_msgs  robot_reach  viser-3d-viewer
+#
+# (robot_probe holds the API since 2026-12-04: the plan, the fits, the sim executor, the viewer, the Rerun playback;
+# sim2real.probe keeps the UR5e and this demo.)
 #
 # "Next to" means, first match wins: $SIM2REAL_<NAME> when set; the folder beside this repo that carries this
 # repo's own suffix (a worktree /x/sim2real_probe_wt looks for /x/robot_skills_probe_wt); the folder beside this
 # repo; the folder beside the main checkout this worktree was cut from. A missing one stops the launch, by name.
 #
 # Environment:
-#   SIM2REAL_ROBOT_SKILLS  SIM2REAL_ROBOT_MSGS  SIM2REAL_ROBOT_REACH  SIM2REAL_VISER_3D_VIEWER
+#   SIM2REAL_ROBOT_PROBE  SIM2REAL_ROBOT_SKILLS  SIM2REAL_ROBOT_MSGS  SIM2REAL_ROBOT_REACH  SIM2REAL_VISER_3D_VIEWER
 #                          a checkout to use instead of the one found (the repo folder, not its src/)
 #   PROBE_SURFACES_PYTHON  an interpreter that already has the third-party packages: used as is, uv is not called
 #   PROBE_SURFACES_WITH    more packages for the overlay, space separated
@@ -29,8 +32,11 @@ say() { printf 'probe-surfaces: %s\n' "$*" >&2; }
 
 # The overlay. viser is pinned EXACTLY (viser drops the connection when client and server differ); yourdfpy is the
 # URDF loader under viser_3d_viewer.UrdfRobot; dataclass-values is robot_msgs' one dependency beside numpy.
+# rerun-sdk + matplotlib: robot_probe's Rerun playback (trace.rrd) is robot_msgs.viz.rerun's stock arm dashboard, and
+# "Open in Rerun" starts this environment's own viewer (`python -m rerun`), pinned like the SDK that wrote the file.
 PYTHON_VERSION="3.12"
-PACKAGES=("viser==1.1.1" "yourdfpy>=0.0.56" "trimesh>=4" "numpy>=1.26" "dataclass-values>=0.1.0")
+PACKAGES=("viser==1.1.1" "yourdfpy>=0.0.56" "trimesh>=4" "numpy>=1.26" "dataclass-values>=0.1.0" "rerun-sdk==0.40.0"
+          "matplotlib>=3.8")
 
 here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
 repo="$(dirname "$here")"
@@ -73,6 +79,8 @@ sibling() {
     missing+=("$folder: no $proof under ${candidates[*]} (set $variable to its checkout)")
 }
 
+sibling SIM2REAL_ROBOT_PROBE robot_probe src/robot_probe/__init__.py
+robot_probe="$found"
 sibling SIM2REAL_ROBOT_SKILLS robot_skills src/robot_skills/skills/calibrate/probe_surfaces/__init__.py
 robot_skills="$found"
 sibling SIM2REAL_ROBOT_MSGS robot_msgs src/robot_msgs/__init__.py
@@ -89,7 +97,7 @@ if [ "${#missing[@]}" -gt 0 ]; then
 fi
 
 # The worktrees first, so `import sim2real` and `import robot_skills` are THIS checkout's and its sibling's.
-export PYTHONPATH="$repo/src:$robot_skills/src:$robot_msgs/src:$robot_reach/src:$viser_3d_viewer/src${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$repo/src:$robot_probe/src:$robot_skills/src:$robot_msgs/src:$robot_reach/src:$viser_3d_viewer/src${PYTHONPATH:+:$PYTHONPATH}"
 
 if [ "${1:-}" = "python" ]; then
     shift

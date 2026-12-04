@@ -84,6 +84,7 @@ ROLL_STEP_DEG = 15.0
 # The URDF's base_link is the UR's DH base turned half a turn about z (ROS-Industrial's convention): the closed-form
 # IK works in the DH base, so targets cross this on the way in.
 _DH_FROM_BASE_LINK = np.diag([-1.0, -1.0, 1.0, 1.0])
+_UR5E_D6 = 0.0996             # the UR5e's DH d6: wrist 3's flange offset (UR's published DH table), for `branch`
 _AGREEMENT_M = 1e-8           # the closed form and the URDF must be the same arm to this, or the arm is refused
 _ON_TARGET_M = 1e-7           # what every answer is held to (the contract's tool_position bound)
 _FULL_TURN = 2.0 * math.pi
@@ -224,6 +225,7 @@ class Ur5eProbeArm:
         probe_in_tool = np.eye(4)
         probe_in_tool[:3, 3] = self._probe_offset
         tool_in_probe = np.linalg.inv(probe_in_tool)
+        self._tool_in_probe = tool_in_probe
         closed_form = closed_form_ur5e()
 
         def every_branch(probe_frames: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -253,6 +255,30 @@ class Ur5eProbeArm:
         of the URDF, the base pose and the probe offset. This is the function rederive_contacts takes."""
         centre = (self._scene_from_base @ self._arm.fk(self._row(joints))[0])[:3, 3]
         return float(centre[0]), float(centre[1]), float(centre[2])
+
+    def tool_positions(self, joints: np.ndarray) -> np.ndarray:
+        """tool_position for many postures at once: (N, 6) rad in `joint_names` order -> (N, 3) ball centres in the
+        scene frame. WHY: robot_probe.trace asks it for every control-rate sample of a run (260 000 for the demo)."""
+        rows = np.asarray(joints, float).reshape(-1, len(self.joint_names))
+        frames = self._scene_from_base @ self._arm.fk(rows)
+        return np.asarray(frames[:, :3, 3], float)
+
+    def branch(self, joints: Sequence[float]) -> str:
+        """Which of the UR5e's 8 closed-form IK branches `joints` (rad, `joint_names` order) is on, as three signs:
+        "S+ E+ W-" = shoulder, elbow, wrist. Elbow is the sign of the elbow joint (the two elbow solutions are +/- the
+        same angle), wrist the sign of wrist 2 (the two wrist solutions likewise), shoulder the side of the wrist
+        centre the shoulder pan puts the upper arm on (the two shoulder solutions are the pan +/- the same offset
+        about the wrist centre's azimuth, in the UR's DH base); each angle wrapped to (-180, 180] deg first. For robot_probe's plan.describe(branch=arm).
+        WHY signs and not "left / up / flip" words: the signs are exact and checkable against the closed form; a
+        word's meaning depends on the posture of the joints before it."""
+        q = np.asarray(joints, float).reshape(-1)
+        flange = self._arm.fk(q.reshape(1, -1))[0] @ self._tool_in_probe          # tool0 in base_link
+        wrist_centre = _DH_FROM_BASE_LINK @ (flange @ np.array([0.0, 0.0, -_UR5E_D6, 1.0]))
+        offset = math.remainder(q[0] - math.atan2(wrist_centre[1], wrist_centre[0]) - math.pi / 2, 2.0 * math.pi)
+        # WHY wrapped first: joints come as the whole turns nearest a seed, and q - 2 pi flips the sign of an angle
+        elbow, wrist = (math.remainder(float(q[index]), 2.0 * math.pi) for index in (2, 4))
+        signs = ("+" if offset >= 0.0 else "-", "+" if elbow >= 0.0 else "-", "+" if wrist >= 0.0 else "-")
+        return f"S{signs[0]} E{signs[1]} W{signs[2]}"
 
     def view(self) -> RobotView:
         """This arm as a RobotView (URDF path, joint_names, base pose, tool link, probe offset and radius) for a

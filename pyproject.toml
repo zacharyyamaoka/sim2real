@@ -59,11 +59,21 @@ trajectories = ["robot-trajectories"]
 # only module that imports gymnasium, so nothing else pulls it.
 gym = ["gymnasium>=1.0"]
 test = ["pytest>=8", "robot-models-lib[contact]", "scipy>=1.11"]
+# WHY its own extra (2026-12-04, the probe API moved to robot_probe): sim2real.fit's surface_planes / scene_model /
+# scene_objects / probed_surfaces / contact_records, sim2real.sim.probe_world and sim2real.probe forward to robot_probe
+# (a leaf), imported only when those modules are; robot_probe is not on PyPI yet, so CI (--no-sources) never asks for it.
+probe = ["robot-probe"]
 
 [tool.uv.sources]
 robot-msgs = { path = "/home/bam/robot_msgs", editable = true }
 robot-models-lib = { path = "/home/bam/robot_models", editable = true }
 robot-trajectories = { path = "/home/bam/robot_trajectories", editable = true }
+robot-probe = { path = "/home/bam/robot_probe", editable = true }
+
+[dependency-groups]
+# WHY a dev group: `uv run pytest` here (the forwarding modules' tests) needs robot_probe from its checkout; CI installs
+# with `uv pip install --no-sources ".[...]"`, which reads no groups, so the portable suite is unchanged.
+dev = ["robot-probe"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sim2real"]
