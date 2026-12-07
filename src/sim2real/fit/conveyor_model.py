@@ -453,8 +453,39 @@ def fit_conveyor(points, nominal: ConveyorNominal, labels=None, *, sigma_m=5e-4,
                           np.where(uvw[:, 1] < fitted.right_face_v_m, "rail_right_top", "belt"))
         out_lab[auto] = region[auto]
         out_lab[auto & ~use] = "outside"
+    determination = _determination(J, free, use)
     return ConveyorFit(fitted, frame, tuple(free), sigma, P, out_lab.astype(str), full_w, full_r, iterations,
-                       {"soft_edge_m": softs[-1], "huber_k": huber_k})
+                       {"soft_edge_m": softs[-1], "huber_k": huber_k, **determination})
+
+
+def _determination(J, free, use) -> dict:
+    """How well the points determine the free parameters, from the last weighted Jacobian (rows: the used points):
+
+    condition  the smallest over the largest singular value of J with each column scaled to unit length (1: independent
+               directions; ~0: some combination of the free parameters moves no residual - the points cannot see it);
+    weakest    that least-seen combination, {parameter: weight} for the weights over 0.1 (unit vector);
+    leverage   per input point (nan where unused), the hat matrix's diagonal: 1 means the fit passes through that point
+               whatever it reads, so an error in it is invisible to the residuals.
+
+    WHY (setup-routines-fixes, robot_skills' power-on sim seed 23, 2026-12-06): belt contacts at 3 stations along travel with
+    the sag freed returned tilt along 2.2 deg off at a stated sigma of 0.014 deg; `sigma` comes from a pseudo-inverse, which
+    drops the unseen direction instead of reporting it. A caller judges these and refuses."""
+    Jn = J / np.maximum(np.linalg.norm(J, axis=0), 1e-300)
+    U, s, Vt = np.linalg.svd(Jn, full_matrices=False)
+    condition = float(s[-1] / s[0]) if len(s) and s[0] > 0 else 0.0
+    weakest = {k: round(float(v), 3) for k, v in zip(free, Vt[-1]) if abs(v) > 0.1} if len(s) else {}
+    rank = int(np.sum(s > 1e-9 * (s[0] if len(s) else 1.0)))
+    lev = np.sum(U[:, :rank] ** 2, axis=1)
+    full = np.full(len(use), np.nan)
+    full[use] = lev
+    # each parameter's 1-sigma from the points' STATED sigma alone (J is already residual / sigma), through the full inverse:
+    # infinite along a direction the points cannot see, where `sigma` (pseudo-inverse, residual-scaled) reports it small
+    norms = np.maximum(np.linalg.norm(J, axis=0), 1e-300)
+    with np.errstate(divide="ignore"):
+        inv_s2 = np.where(s > 1e-12 * (s[0] if len(s) else 1.0), 1.0 / np.maximum(s, 1e-300) ** 2, np.inf)
+    var = (Vt.T ** 2) @ inv_s2 / norms ** 2
+    stated = {k: float(math.sqrt(v)) if np.isfinite(v) else math.inf for k, v in zip(free, var)}
+    return {"condition": condition, "weakest": weakest, "leverage": full, "sigma_stated": stated}
 
 
 # =====================================================================================================================

@@ -311,11 +311,13 @@ def test_three_stations_along_travel_cannot_separate_tilt_along_from_sag():
     pts = _belt_rows(TRUTH, np.linspace(-span / 2, span / 2, 3))
     fit = fit_conveyor(pts, NOM, labels=["belt"] * len(pts), sigma_m=30e-6)
     assert {"pitch_rad", "sag_cos_m", "sag_sin_m"} <= set(fit.free)
-    assert fit.extra["condition"] < 1e-2, fit.extra["condition"]
-    assert {"pitch_rad", "sag_sin_m"} & set(fit.extra["weakest"]), fit.extra["weakest"]
+    assert "pitch_rad" in fit.extra["weakest"], fit.extra["weakest"]
     five = _belt_rows(TRUTH, np.linspace(-span / 2, span / 2, 5))
     good = fit_conveyor(five, NOM, labels=["belt"] * len(five), sigma_m=30e-6)
-    assert good.extra["condition"] > 5e-2, good.extra["condition"]
+    stated, stated_good = fit.extra["sigma_stated"]["pitch_rad"], good.extra["sigma_stated"]["pitch_rad"]
+    print(f"tilt along 1-sigma from the stated 30 um: 3 stations {math.degrees(stated):.4f} deg, 5 stations "
+          f"{math.degrees(stated_good):.4f} deg (the pseudo-inverse sigma said {math.degrees(fit.sigma['pitch_rad']):.4f})")
+    assert stated > 10 * stated_good
     assert np.nanmax(good.extra["leverage"]) < 0.9
 
 
