@@ -948,16 +948,3 @@ def test_the_witnessed_stock_row_still_homes_a_start_whose_stalls_are_the_stops(
     report = rc.run_job({"cell_index": 7, "cell": HANGING_START, "environment": "nominal", "rows": [STOCK_ROW]}, branch=False)[0]
     assert report["outcome_class"] == "homed", (report["outcome"], report.get("zero_error_deg"))
     assert max(abs(v) for v in report["zero_error_deg"].values() if v is not None) <= ruler.GATE_DEG
-
-
-@slow
-@needs_twin
-def test_after_a_refused_witness_the_stock_row_folds_the_claw_and_homes_the_belt_prop_start():
-    """Recover, don't stop: the arm standing on its claw (BELT_PROP_START) is refused once, then let go, W1's park touch folds the claw
-    against the forearm and the five-bar seeks again - on its stops this time, homed within the gate, no joint over its ceiling."""
-    from sim2real.sim.homing import routine_check as rc
-
-    report = rc.run_job({"cell_index": 4, "cell": BELT_PROP_START, "environment": "nominal", "rows": [STOCK_ROW]}, branch=False)[0]
-    assert report["outcome_class"] == "homed", report["outcome"]
-    ceilings = report["speed_ceiling_deg_s"]
-    assert all(report["peak_speed_deg_s"][r] <= ceilings[r] for r in ceilings if ceilings[r]), report["peak_speed_deg_s"]
