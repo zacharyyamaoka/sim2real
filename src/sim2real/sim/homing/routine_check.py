@@ -133,8 +133,8 @@ def preplan(rows) -> dict:
         first = procedure.plan(prior, [])
         second = procedure.plan(prior, [None])  # WHY a placeholder: FullArmHome plans phase 1 from len(so_far) alone
         # a witnessed five-bar (fullarm_routine.FullArmRoutine.fivebar_witness) walks to READY as a phase of its own, between the two
-        sequences = [first, procedure._fivebar_walk, second] if getattr(procedure, "fivebar_witness", False) else [first, second]
-        out[row] = {"sequences": sequences, "evidence_plan": list(getattr(procedure, "evidence_plan", [])),
+        walk = procedure._fivebar_walk if getattr(procedure, "fivebar_witness", False) else None
+        out[row] = {"sequences": [first, second], "fivebar_walk": walk, "evidence_plan": list(getattr(procedure, "evidence_plan", [])),
                     "notes": copy.deepcopy(dict(procedure.notes))}
     return out
 
@@ -157,7 +157,8 @@ class Preplanned:
 
     def __init__(self, procedure, plan: dict):
         self.procedure = procedure
-        self.sequences = list(plan["sequences"])
+        self.sequences = list(plan["sequences"])  # phase 0 (the five-bar), phase 1 (the claw and the wrist)
+        self.walk = plan.get("fivebar_walk")  # a witnessed five-bar's walk to READY, between the two
         if hasattr(procedure, "evidence_plan"):
             procedure.evidence_plan = list(plan["evidence_plan"])
         procedure.notes.update(copy.deepcopy(plan["notes"]))
@@ -180,8 +181,11 @@ class Preplanned:
 
     def plan(self, prior, so_far):
         k = len(so_far)
-        if k == 1 and getattr(self.procedure, "fivebar_witness", False) and not self.procedure._fivebar_witness(prior, so_far[0]):
-            return None  # the five-bar witness refused: no walk on those stalls (observe says why)
+        if getattr(self.procedure, "fivebar_witness", False) and self.walk is not None and k >= 1:
+            # the witnessed five-bar walks to READY as a phase of its own, only when its witness passes (observe says why it did not)
+            if k == 1:
+                return self.walk if self.procedure._fivebar_witness(prior, so_far[0]) else None
+            k -= 1
         return self.sequences[k] if k < len(self.sequences) else None
 
     def observe(self, prior, phases):

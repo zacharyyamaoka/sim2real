@@ -593,11 +593,12 @@ ROWS = {
     # is what a single touch needs on a geared joint
     "zach_v1+table @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "needs_table": True},
     # added for Zach's J1 (ruler amendment 5): the recommended routine's two paths with J1 homed at READY before the claw and the wrist
-    "zach_v1+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "home_j1": True},
-    # the stock row (robot_skills' power-on): + the five-bar's stall witness before its walk to READY (FIVEBAR_WITNESS_TOL_DEG's WHY)
+    "zach_v1+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "home_j1": True, "fivebar_witness": True},
+    # the stock row (robot_skills' power-on). The four J1 rows read the five-bar's stall witness before its walk to READY
+    # (FIVEBAR_WITNESS_TOL_DEG's WHY): one five-bar phase for all four, so V1 and park_first still command the same until W1's first stall
     "park_first+witness+J1 @ READY": {"order": "park_first", "touch": "single", "home_j1": True, "fivebar_witness": True},
-    "zach_v1+table+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "needs_table": True, "home_j1": True},
-    "park_first+witness+table+J1 @ READY": {"order": "park_first", "touch": "single", "needs_table": True, "home_j1": True},
+    "zach_v1+table+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "needs_table": True, "home_j1": True, "fivebar_witness": True},
+    "park_first+witness+table+J1 @ READY": {"order": "park_first", "touch": "single", "needs_table": True, "home_j1": True, "fivebar_witness": True},
     # the adversarial J1 seeds (the dispatcher, 2026-11-14: "an FF-off or low-cap seed must refuse or flag, never record a stop"): the rack's
     # 22:54 gravity stall rebuilt - J1's feed-forward off, its cap under its load at the stop plus friction (5.5 < 5.2 + 0.74), or both - and
     # the same with the lead rule, which must record the gravity stall (the check that the seed bites: a silent wrong)
