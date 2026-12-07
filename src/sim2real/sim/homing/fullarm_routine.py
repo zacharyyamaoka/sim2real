@@ -42,7 +42,7 @@ from pathlib import Path
 from robot_models.homing.fit import fit
 from robot_models.homing.protocols import Phase
 from robot_models.homing.types import BacklashModel, BacklashTable, HomingResult, JointBacklash
-from robot_msgs.control import Elapsed, JointCommand, JointCommandSequence, Stall
+from robot_msgs.control import Elapsed, JointCommand, JointCommandSequence, JointCommandStep, Stall
 
 from ... import paths as _paths
 from . import procedures as five
@@ -55,6 +55,7 @@ from .fullarm_procedures import (
     PARK_BACK_RAD,
     PARK_BACK_SPEED,
     PARK_SEEK_SIDE,
+    STEP_TIMEOUT_S,
     J1_HOLD_CAP_NM,
     WITNESS_TOL_RAD,
     WRIST_CAP_NM,
@@ -208,6 +209,28 @@ _c1seek_ready_class()
 FIVEBAR_LIMP_SEEK_STEP = "J2 seeks (C1 unpowered)"
 FIVEBAR_C1_SEEK_STEP = "C1 seeks (J2 pushing)"
 FIVEBAR_WITNESS_TOL_DEG = 5.0  # 25x the six homed starts' spread around the comp (0.2 deg); 12 deg inside the nearest belt stall seen
+# -- the claw off the belt (homing-claw-down, 2026-12-07; FullArmRoutine.claw_fold) -----------------------------------------------------
+# CLAW_FOLD_WHY: power lost near READY lets the arm fall until the W2 / W3 housing or the claw rests on the belt (bench seed 20261206:
+# J2 -32..-22 with L2 plumb, or standing on the claw at J2 ~ -5). L1 hangs straight down at J2 0 (the twin's J2 axis at x 0.157, z 0.617,
+# L1 0.238 m), so J2's + seek first lowers the elbow ~24 mm into the belt: J2 sticks at its cap, its stall fires there and, when the wrist
+# frees in C1's seek, J2 lurches to 91-176 deg/s (or both stalls land on the belt: the five-bar witness's refusals). With unknown zeros only
+# relative moves and stalls are available, and W1's park touch is the one wrist move with a known end: whatever stops a +W1 sweep at its
+# cap - its stop or the gripper on the forearm - leaves the claw folded back along L2 (PEP 0047, 4). So the five-bar's first J2 seek runs
+# with the claw folded; J2 then backs off its stop a known amount and W1 parks the claw back 135 deg there, and the stock J2 seek runs
+# again - its end is the limp-crank reading the five-bar witness and J2's define take, the wrist unfolded as on every start the stock
+# routine homed.
+CLAW_FOLD_STEP = "W1 folds the claw off the belt (park touch, J2 held, C1 unpowered)"
+CLAW_FOLDED_LIFT_STEP = "J2 seeks with the claw folded (C1 unpowered)"
+CLAW_BACKOFF_STEP = "J2 backs off its stop with the claw folded (C1 unpowered)"
+CLAW_UNTUCK_STEP = "W1 untucks 135 deg (J2 held, C1 unpowered)"
+# WHY 45 deg back off the stop before the untuck (sim): untucking on the stop (125) pressed the claw on base_link (timed out); untucking
+# 75 deg above a fallen start left J2 at 31-48 and a claw sticking out (W3 ~90) met the belt and sprang W1 to 129-260 deg/s. At J2 ~80 the
+# elbow is 0.58 m up and the wrist behind the belt's near edge (x < 0.125).
+CLAW_BACKOFF_DEG = 45.0
+# WHY a phase boundary and a refusal after the folded seek (sim, starts 17 / 89: 0-3 deg): when the claw stays caught on the belt the
+# folded seek stalls where it began; driving W1 back over the belt from there sprang it to 190-260 deg/s. Fallen starts lie 110-160 deg
+# below J2's stop, so a folded seek that carried J2 less than this has met the belt, not the stop: hold, define nothing, refuse.
+CLAW_LIFT_MIN_DEG = 30.0
 
 
 def fivebar_witness_travel_deg(comp: str = DEFAULT_COMP) -> float:
@@ -280,6 +303,9 @@ class FullArmRoutine(FullArmHome):
     # the five-bar's stall witness (FIVEBAR_WITNESS_TOL_DEG's WHY): phase 0 ends at the five-bar's defines, the witness is read there, and
     # the walk to READY runs as its own phase only when it passes - else the routine refuses with the arm holding on its two stalls
     fivebar_witness: bool = False
+    # the claw off the belt while L1 passes straight down (CLAW_FOLD_WHY): W1 folds the claw onto the forearm before J2's first seek,
+    # J2 seeks with it folded, W1 untucks 135 deg with J2 on its stop, then J2's stock seek (the witness's limp reading) runs again
+    claw_fold: bool = False
     evidence_plan: list = field(default_factory=list)
 
     def __post_init__(self):
@@ -330,6 +356,9 @@ class FullArmRoutine(FullArmHome):
         (``_fivebar_witness``) - none when it refused; then phase 1."""
         if not so_far:
             sequence = super().plan(prior, [])
+            head = None
+            if self.claw_fold:
+                head, sequence = self._fold_claw(sequence)
             names = [s.name for s in sequence.steps]
             if FIVEBAR_C1_SEEK_STEP not in names:
                 raise RuntimeError(f"the five-bar sequence has no step {FIVEBAR_C1_SEEK_STEP!r} to end its first phase on")
@@ -337,17 +366,64 @@ class FullArmRoutine(FullArmHome):
             cut = next((i for i, n in enumerate(names) if i > names.index(FIVEBAR_C1_SEEK_STEP)
                         and not n.startswith(("J1 seeks", "J1 to home"))), len(names))
             self._fivebar_walk = replace(sequence, steps=sequence.steps[cut:], name=sequence.name + " - its walk")
-            return replace(sequence, steps=sequence.steps[:cut])
+            self._fivebar_first = replace(sequence, steps=sequence.steps[:cut])
+            return head if head is not None else self._fivebar_first
         if any(phase is None for phase in so_far):
             # a placeholder (routine_check.preplan, rack_plan): "phase 1 from the count alone" - the claw and the wrist
             return self._phase1_at_target(prior)
-        if len(so_far) == 1:
-            if not self._fivebar_witness(prior, so_far[0]):
+        fold = 1 if self.claw_fold else 0
+        if fold and len(so_far) == 1:
+            # the fold's own check (CLAW_LIFT_CHECK's WHY): the rest of the five-bar runs only once J2 has carried the folded arm
+            return self._fivebar_first if self._claw_lifted(so_far[0]) else None
+        k = len(so_far) - fold
+        if k == 1:
+            if not self._fivebar_witness(prior, so_far[fold]):
                 return None
             return self._fivebar_walk if self._fivebar_walk.steps else self._phase1_at_target(prior)
-        if len(so_far) == 2 and self._fivebar_walk.steps:
+        if k == 2 and self._fivebar_walk.steps:
             return self._phase1_at_target(prior)
         return None
+
+    def _claw_lifted(self, phase: Phase) -> bool:
+        """Did J2 carry the folded arm off the belt (CLAW_LIFT_MIN_DEG's WHY)? A note either way."""
+        ends = five.step_ends(project(phase, FIVEBAR))
+        travel = math.degrees(ends[CLAW_FOLDED_LIFT_STEP].raw[J2] - ends[CLAW_FOLD_STEP].raw[J2])
+        self.notes["claw_fold_lift_deg"] = round(travel, 2)
+        if travel < CLAW_LIFT_MIN_DEG:
+            self.notes["claw_fold_refused"] = round(travel, 2)
+            return False
+        return True
+
+    def _fold_claw(self, sequence: JointCommandSequence) -> tuple[JointCommandSequence, JointCommandSequence]:
+        """The five-bar's sequence with the claw folded off the belt (CLAW_FOLD_WHY), as two phases. The head, up to the stock J2 re-hold
+        and then: W1's park touch (J2 held, the crank limp); J2's own seek with W1 held on that fold. The rest, run only once the folded
+        seek carried J2 (``_claw_lifted``): J2 backs off CLAW_BACKOFF_DEG; W1 parks back 135 deg with J2 held; J2 re-held until still;
+        then the stock 'J2 seeks (C1 unpowered)' with the wrist braked, and everything after it as the stock routine has it."""
+        steps = list(sequence.steps)
+        names = [st.name for st in steps]
+        at = names.index(FIVEBAR_LIMP_SEEK_STEP)
+        if at == 0 or not names[at - 1].startswith("re-hold"):
+            raise RuntimeError(f"the five-bar sequence has no J2 re-hold right before {FIVEBAR_LIMP_SEEK_STEP!r}")
+        rehold, seek_step = steps[at - 1], steps[at]
+
+        def swap(step, name: str, done, **joints: JointCommand) -> JointCommandStep:
+            commands = tuple(joints.get(c.joint, c) for c in step.commands)
+            return replace(step, name=name, commands=commands, done_when=tuple(done), timeout=STEP_TIMEOUT_S, define_position={})
+
+        j2_seek = next(c for c in seek_step.commands if c.joint == J2)
+        back = math.radians(CLAW_BACKOFF_DEG)
+        fold = swap(rehold, CLAW_FOLD_STEP, [park_stall(W1, self._seek_speed, self._kp)],
+                    **{W1: self._seek_cmd(W1, PARK_SEEK_SIDE, self._seek_speed)})
+        # the stock seek's own command and done-when (sag_proof's sag-aware stall); a plain Stall(J2) fires while J2 still takes up its
+        # gravity load and read 0 deg of travel on starts 3 / 4 / 5 / 15 (sim). Nothing is defined on this stall.
+        folded = swap(seek_step, CLAW_FOLDED_LIFT_STEP, seek_step.done_when, **{W1: _hold(W1)})
+        backoff = swap(seek_step, CLAW_BACKOFF_STEP, [Elapsed(duration=back / float(j2_seek.speed) + 1.0)],
+                       **{W1: _hold(W1), J2: replace(j2_seek, distance=-back)})
+        untuck = swap(rehold, CLAW_UNTUCK_STEP, _reached(W1, WRIST_HOLD_CAP_NM),
+                      **{W1: _by(W1, -PARK_SEEK_SIDE * PARK_BACK_RAD, WRIST_HOLD_CAP_NM, PARK_BACK_SPEED)})
+        settle = replace(rehold, name=rehold.name.replace("before:", "after the untuck, before:"))
+        head = replace(sequence, steps=tuple(steps[:at] + [fold, folded]), name=sequence.name + " - the claw folded off the belt")
+        return head, replace(sequence, steps=tuple([backoff, untuck, settle] + steps[at:]))
 
     def _fivebar_witness(self, prior: ArmPrior, phase: Phase) -> bool:
         """The crank's travel from its limp rest to its stall against the stops' (FIVEBAR_WITNESS_TOL_DEG's WHY); a note either way."""
@@ -502,6 +578,9 @@ class FullArmRoutine(FullArmHome):
     def observe(self, prior: ArmPrior, phases: Sequence[Phase]) -> HomingResult:
         if self.wrist_only:
             raise NotImplementedError("FullArmRoutine runs both phases (the wrist-only replay is FullArmHome's)")
+        if "claw_fold_refused" in self.notes:
+            raise HomingRefused(f"claw fold: J2's folded seek carried the arm {self.notes['claw_fold_refused']:+.1f} deg (under "
+                                f"{CLAW_LIFT_MIN_DEG:g}) - the claw is caught on the belt; held there, nothing defined, W1 not driven back over it")
         if "fivebar_witness_refused" in self.notes:
             raise HomingRefused(f"five-bar witness: the crank travelled {self.notes['fivebar_witness_refused']:+.1f} deg off what its stops give "
                                 f"from its limp rest to its stall (tolerance {FIVEBAR_WITNESS_TOL_DEG:g}) - a stall short of the stops, "
@@ -511,8 +590,10 @@ class FullArmRoutine(FullArmHome):
         if not self.fivebar_table and prior.table is not None:
             kept = tuple(e for e in prior.table.entries if e.joint not in FIVEBAR)
             five_prior = replace(prior, table=BacklashTable(kept) if kept else None)
-        fivebar = self.fivebar.observe(five_prior, [project(phases[0], FIVEBAR)])
-        self.references = list(self.fivebar.references)
+        fold = 1 if self.claw_fold and not self.wrist_only else 0
+        fivebar = self.fivebar.observe(five_prior, [project(phases[fold], FIVEBAR)])
+        # the five-bar's stalls were read in its own phase (the second one when the claw was folded first)
+        self.references = [(fold + r[0], *r[1:]) for r in self.fivebar.references]
         ends = step_readings(phases[-1])
         evidence, locates = [], {}
         for step, joint, side, use in self.evidence_plan:
@@ -617,12 +698,17 @@ ROWS = {
     # is what a single touch needs on a geared joint
     "zach_v1+table @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "needs_table": True},
     # added for Zach's J1 (ruler amendment 5): the recommended routine's two paths with J1 homed at READY before the claw and the wrist
-    "zach_v1+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "home_j1": True, "fivebar_witness": True},
+    "zach_v1+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "home_j1": True, "fivebar_witness": True,
+                          "claw_fold": True},
     # the stock row (robot_skills' power-on). The four J1 rows read the five-bar's stall witness before its walk to READY
-    # (FIVEBAR_WITNESS_TOL_DEG's WHY): one five-bar phase for all four, so V1 and park_first still command the same until W1's first stall
-    "park_first+witness+J1 @ READY": {"order": "park_first", "touch": "single", "home_j1": True, "fivebar_witness": True},
-    "zach_v1+table+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "needs_table": True, "home_j1": True, "fivebar_witness": True},
-    "park_first+witness+table+J1 @ READY": {"order": "park_first", "touch": "single", "needs_table": True, "home_j1": True, "fivebar_witness": True},
+    # (FIVEBAR_WITNESS_TOL_DEG's WHY) and fold the claw off the belt before J2's first seek (CLAW_FOLD_WHY): one five-bar for all four,
+    # so V1 and park_first still command the same until W1's first stall
+    "park_first+witness+J1 @ READY": {"order": "park_first", "touch": "single", "home_j1": True, "fivebar_witness": True,
+                                     "claw_fold": True},
+    "zach_v1+table+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "needs_table": True, "home_j1": True, "fivebar_witness": True,
+                                "claw_fold": True},
+    "park_first+witness+table+J1 @ READY": {"order": "park_first", "touch": "single", "needs_table": True, "home_j1": True, "fivebar_witness": True,
+                                           "claw_fold": True},
     # the adversarial J1 seeds (the dispatcher, 2026-11-14: "an FF-off or low-cap seed must refuse or flag, never record a stop"): the rack's
     # 22:54 gravity stall rebuilt - J1's feed-forward off, its cap under its load at the stop plus friction (5.5 < 5.2 + 0.74), or both - and
     # the same with the lead rule, which must record the gravity stall (the check that the seed bites: a silent wrong)

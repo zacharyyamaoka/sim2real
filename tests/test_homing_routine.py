@@ -995,9 +995,9 @@ def test_a_claw_down_start_homes_without_defining_anything_on_the_belt():
 
 
 def test_the_stock_rows_fold_the_claw_off_the_belt_before_l1_passes_straight_down():
-    """CLAW_FOLD_WHY: the four J1 rows' five-bar starts with W1's park touch (the five-bar limp, J2 held), J2 lifts the folded arm by a
-    relative move with W1 held, and that is a phase of its own - the rest (W1 back 135 deg with J2 held, J2's stock seek with the wrist
-    braked, C1's seek) runs only after the lift's check. Nothing is defined before C1's seek, and the stock seek and its witness are
+    """CLAW_FOLD_WHY: the four J1 rows' five-bar starts with W1's park touch (J2 held, the crank limp), then J2's own seek with W1
+    held on the fold, and that is a phase of its own - the rest (J2 backs off its stop, W1 back 135 deg with J2 held, J2's stock seek with
+    the wrist braked, C1's seek) runs only after the folded seek's check. Nothing is defined before C1's seek, and the stock seek and its witness are
     unchanged."""
     from sim2real.sim.homing import fullarm_routine as fr
     from sim2real.sim.homing.fullarm_plant import C1, J2, W1, WRIST, arm_prior
@@ -1012,13 +1012,16 @@ def test_the_stock_rows_fold_the_claw_off_the_belt_before_l1_passes_straight_dow
         by = {s.name: {c.joint: c for c in s.commands} for s in head.steps}
         fold, lift = by[fr.CLAW_FOLD_STEP], by[fr.CLAW_FOLDED_LIFT_STEP]
         assert fold[W1].mode == "move_by" and float(fold[W1].distance) > 0 and fold[J2].mode == "hold" and fold[C1].mode == "limp"
-        assert lift[J2].mode == "move_by" and math.degrees(float(lift[J2].distance)) == pytest.approx(fr.CLAW_LIFT_DEG)
+        stock_seek = next(s for s in procedure._fivebar_first.steps if s.name == fr.FIVEBAR_LIMP_SEEK_STEP)
+        assert lift[J2].to_dict() == {c.joint: c for c in stock_seek.commands}[J2].to_dict()  # the stock seek, the claw folded
         assert lift[W1].mode == "hold" and lift[C1].mode == "limp"
         assert not any(s.define_position for s in head.steps)
         rest = procedure._fivebar_first
         rest_names = [s.name for s in rest.steps]
-        assert rest_names[0] == fr.CLAW_UNTUCK_STEP
-        untuck = {c.joint: c for c in rest.steps[0].commands}
+        assert rest_names[:2] == [fr.CLAW_BACKOFF_STEP, fr.CLAW_UNTUCK_STEP]
+        backoff = {c.joint: c for c in rest.steps[0].commands}
+        assert math.degrees(float(backoff[J2].distance)) == pytest.approx(-fr.CLAW_BACKOFF_DEG) and backoff[W1].mode == "hold"
+        untuck = {c.joint: c for c in rest.steps[1].commands}
         assert math.degrees(float(untuck[W1].distance)) == pytest.approx(-135.0) and untuck[J2].mode == "hold"
         seek = rest.steps[rest_names.index(fr.FIVEBAR_LIMP_SEEK_STEP)]
         assert all(c.mode == "limp" for c in seek.commands if c.joint in (*WRIST, C1))

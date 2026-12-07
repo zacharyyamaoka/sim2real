@@ -134,7 +134,10 @@ def preplan(rows) -> dict:
         second = procedure.plan(prior, [None])  # WHY a placeholder: FullArmHome plans phase 1 from len(so_far) alone
         # a witnessed five-bar (fullarm_routine.FullArmRoutine.fivebar_witness) walks to READY as a phase of its own, between the two
         walk = procedure._fivebar_walk if getattr(procedure, "fivebar_witness", False) else None
-        out[row] = {"sequences": [first, second], "fivebar_walk": walk, "evidence_plan": list(getattr(procedure, "evidence_plan", [])),
+        # a folded-claw five-bar (fullarm_routine.FullArmRoutine.claw_fold) runs the rest of its five-bar as a phase of its own after the fold
+        fold_rest = procedure._fivebar_first if getattr(procedure, "claw_fold", False) else None
+        out[row] = {"sequences": [first, second], "fivebar_walk": walk, "fivebar_after_fold": fold_rest,
+                    "evidence_plan": list(getattr(procedure, "evidence_plan", [])),
                     "notes": copy.deepcopy(dict(procedure.notes))}
     return out
 
@@ -159,6 +162,7 @@ class Preplanned:
         self.procedure = procedure
         self.sequences = list(plan["sequences"])  # phase 0 (the five-bar), phase 1 (the claw and the wrist)
         self.walk = plan.get("fivebar_walk")  # a witnessed five-bar's walk to READY, between the two
+        self.plan_dict_rest = plan.get("fivebar_after_fold")  # a folded claw's five-bar after its fold, between the head and the walk
         if hasattr(procedure, "evidence_plan"):
             procedure.evidence_plan = list(plan["evidence_plan"])
         procedure.notes.update(copy.deepcopy(plan["notes"]))
@@ -181,6 +185,12 @@ class Preplanned:
 
     def plan(self, prior, so_far):
         k = len(so_far)
+        rest = self.plan_dict_rest
+        if rest is not None and k >= 1:
+            # the folded claw's head ran first: the rest of the five-bar only once J2 carried the folded arm (the procedure's own check)
+            if k == 1:
+                return rest if self.procedure._claw_lifted(so_far[0]) else None
+            k, so_far = k - 1, so_far[1:]
         if getattr(self.procedure, "fivebar_witness", False) and self.walk is not None and k >= 1:
             # the witnessed five-bar walks to READY as a phase of its own, only when its witness passes (observe says why it did not)
             if k == 1:
