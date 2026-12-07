@@ -496,7 +496,7 @@ class FullArmRoutine(FullArmHome):
             if use == "locate":
                 locates[joint] = (side, reading.raw[joint])
                 continue
-            evidence.append(self._evidence(1, reading, joint, side))
+            evidence.append(self._evidence(len(phases) - 1, reading, joint, side))  # the wrist phase is the last (two or three)
         self._witness(prior, evidence, locates)
         if self.touch == "multi":
             self._consistency(evidence, locates)
