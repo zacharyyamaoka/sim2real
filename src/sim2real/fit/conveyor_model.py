@@ -483,7 +483,9 @@ def _determination(J, free, use) -> dict:
     norms = np.maximum(np.linalg.norm(J, axis=0), 1e-300)
     with np.errstate(divide="ignore"):
         inv_s2 = np.where(s > 1e-12 * (s[0] if len(s) else 1.0), 1.0 / np.maximum(s, 1e-300) ** 2, np.inf)
-    var = (Vt.T ** 2) @ inv_s2 / norms ** 2
+    weights = Vt.T ** 2
+    with np.errstate(invalid="ignore"):
+        var = np.sum(np.where(weights > 0.0, weights * inv_s2, 0.0), axis=1) / norms ** 2   # 0 x inf: a direction this one is not in
     stated = {k: float(math.sqrt(v)) if np.isfinite(v) else math.inf for k, v in zip(free, var)}
     return {"condition": condition, "weakest": weakest, "leverage": full, "sigma_stated": stated}
 

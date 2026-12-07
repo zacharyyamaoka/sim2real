@@ -329,3 +329,12 @@ def test_a_lone_contact_that_alone_fixes_the_fit_has_leverage_one():
     fit = fit_conveyor(pts, NOM, labels=["belt"] * len(pts), sigma_m=30e-6)
     lev = fit.extra["leverage"]
     assert len(lev) == len(pts) and lev[-1] > 0.9, lev[-1]
+
+
+def test_a_parameter_no_point_sees_is_infinitely_uncertain_and_the_rest_stay_finite():
+    pts = _belt_rows(TRUTH, np.linspace(-0.2, 0.2, 5))
+    fit = fit_conveyor(pts, NOM, labels=["belt"] * len(pts), sigma_m=30e-6,
+                       free=("height_m", "roll_rad", "pitch_rad", "left_face_v_m"))
+    stated = fit.extra["sigma_stated"]
+    assert math.isinf(stated["left_face_v_m"]), stated
+    assert all(math.isfinite(stated[k]) for k in ("height_m", "roll_rad", "pitch_rad")), stated
