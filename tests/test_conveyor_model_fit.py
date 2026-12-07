@@ -292,3 +292,38 @@ if __name__ == "__main__":
     print(f"{'parameter':22s} {'depth':>10s} {'touch':>10s} {'charuco':>10s}   (max |error| over 5 seeds)")
     for k, by in rows.items():
         print(f"{k:22s} " + " ".join(f"{max(by[s]):10.4f}" if s in by else f"{'-':>10s}" for s in ("depth", "touch", "charuco")))
+
+
+# ---- setup-routines-fixes (2026-12-06): a touch set the fit cannot resolve must say so ----
+# robot_skills' power-on sim, seed 23: the belt contacts sat at 3 stations along travel (a row of press timeouts), the default
+# rule freed the idler sag anyway (span 0.24 m > 0.6 x the pitch, 11 >= 9 contacts), and the fit returned tilt along 2.2 deg off
+# with a stated 1-sigma of 0.014 deg: the pseudo-inverse covariance drops the direction the points cannot see. The fit now hands
+# back how well its points determine it (extra["condition"], the weakest direction, each point's leverage) so a caller can
+# refuse instead of trusting it.
+
+def _belt_rows(truth, stations_u):
+    """Belt contacts at the given stations along travel (u), four across each."""
+    return np.array([truth.from_uvw([u, v, float(truth.belt_w(u, v))]) for u in stations_u for v in (-0.15, -0.05, 0.05, 0.15)])
+
+
+def test_three_stations_along_travel_cannot_separate_tilt_along_from_sag():
+    span = 0.8 * NOM.idler_pitch_m                    # past the default rule's 0.6 x pitch: sag is freed
+    pts = _belt_rows(TRUTH, np.linspace(-span / 2, span / 2, 3))
+    fit = fit_conveyor(pts, NOM, labels=["belt"] * len(pts), sigma_m=30e-6)
+    assert {"pitch_rad", "sag_cos_m", "sag_sin_m"} <= set(fit.free)
+    assert fit.extra["condition"] < 1e-2, fit.extra["condition"]
+    assert {"pitch_rad", "sag_sin_m"} & set(fit.extra["weakest"]), fit.extra["weakest"]
+    five = _belt_rows(TRUTH, np.linspace(-span / 2, span / 2, 5))
+    good = fit_conveyor(five, NOM, labels=["belt"] * len(five), sigma_m=30e-6)
+    assert good.extra["condition"] > 5e-2, good.extra["condition"]
+    assert np.nanmax(good.extra["leverage"]) < 0.9
+
+
+def test_a_lone_contact_that_alone_fixes_the_fit_has_leverage_one():
+    span = 0.8 * NOM.idler_pitch_m
+    pts = _belt_rows(TRUTH, np.linspace(-span / 2, span / 2, 3))
+    lone = TRUTH.from_uvw([0.30, 0.0, float(TRUTH.belt_w(0.30, 0.0))])
+    pts = np.vstack([pts, lone])
+    fit = fit_conveyor(pts, NOM, labels=["belt"] * len(pts), sigma_m=30e-6)
+    lev = fit.extra["leverage"]
+    assert len(lev) == len(pts) and lev[-1] > 0.9, lev[-1]
