@@ -932,3 +932,19 @@ def test_a_five_bar_stall_on_the_belt_is_refused_before_the_walk_not_tripped():
         assert "five-bar witness" in report["outcome"], report["outcome"]
     ceilings = report["speed_ceiling_deg_s"]
     assert all(report["peak_speed_deg_s"][r] <= ceilings[r] for r in ceilings if ceilings[r]), report["peak_speed_deg_s"]
+
+
+HANGING_START = {"name": "READY nbhd 7 (hangs onto the belt, homes)", "j2_deg": 62.68120500643775, "c1_deg": 122.65162397368046,
+                 "wrist_deg": (71.1, 43.47, 39.86), "claw_deg": 43.32, "knee": -1, "j1_deg": 4.65, "family": "READY nbhd"}
+
+
+@slow
+@needs_twin
+def test_the_witnessed_stock_row_still_homes_a_start_whose_stalls_are_the_stops():
+    """The witness adds a phase (the walk to READY); every stall the result relies on must still be found in the phase it was read in
+    (the wrist's are in the LAST phase now), so a start the stock row homed stays homed - within the gate, no stall off its stop."""
+    from sim2real.sim.homing import routine_check as rc
+
+    report = rc.run_job({"cell_index": 7, "cell": HANGING_START, "environment": "nominal", "rows": [STOCK_ROW]}, branch=False)[0]
+    assert report["outcome_class"] == "homed", (report["outcome"], report.get("zero_error_deg"))
+    assert max(abs(v) for v in report["zero_error_deg"].values() if v is not None) <= ruler.GATE_DEG
