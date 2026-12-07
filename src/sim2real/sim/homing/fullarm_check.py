@@ -287,7 +287,16 @@ def trace_of(plant: FullArmHomingPlant, phases, every: int = 3) -> dict:
             "link_deg": [[round(math.degrees(v), 3) for v in log["link"][k]] for k in keep],
             "effort_nm": [[round(v, 4) for v in log["effort"][k]] for k in keep],
             "self_contact": [log["self_contact"][k] for k in keep], "step": [step_at.get(k, "") for k in keep], "joints": list(JOINTS),
-            "belt": [list((log.get("belt_contact") or [[]] * len(log["t"]))[k]) for k in keep]}
+            "belt": [list((log.get("belt_contact") or [[]] * len(log["t"]))[k]) for k in keep],
+            # the replays' extra columns (docs/homing_replay.py): commanded vs measured motor angle, speed, the torque cap in force
+            "setpoint_deg": [[_deg(v) for v in log["setpoint"][k]] for k in keep],
+            "motor_deg": [[round(math.degrees(v), 3) for v in log["motor"][k]] for k in keep],
+            "velocity_deg_s": [[_deg(v) for v in log["velocity"][k]] for k in keep] if log.get("velocity") else None,
+            "cap_nm": [[None if math.isnan(v) else round(v, 4) for v in log["cap"][k]] for k in keep] if log.get("cap") else None}
+
+
+def _deg(value: float) -> float | None:
+    return None if math.isnan(value) else round(math.degrees(value), 3)
 
 
 # ---------------------------------------------------------------------------------------------------------------- starts

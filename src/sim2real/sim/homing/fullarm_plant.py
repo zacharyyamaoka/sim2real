@@ -591,7 +591,7 @@ class FullArmHomingPlant:
         self.peak_powered_rad_s = {j: 0.0 for j in JOINTS}
         self.peak_torque_nm = {j: 0.0 for j in JOINTS}
         self.log = {"t": [], "link": [], "motor": [], "position": [], "effort": [], "setpoint": [], "self_contact": [], "belt_contact": [],
-                    "qpos": []}
+                    "qpos": [], "velocity": [], "cap": []}
         self._record(None)
         return self.state()
 
@@ -670,6 +670,7 @@ class FullArmHomingPlant:
         feedforward = np.zeros(size) if command.feedforward_effort is None else np.asarray(command.feedforward_effort, dtype=float)
         velocity = np.zeros(size) if command.velocity is None else np.asarray(command.velocity, dtype=float)
         targets: dict = {}
+        caps: dict = {}  # each powered joint's torque cap this tick (N.m, the command's under the board's), for the replays
         before = {j: self._motor(j) for j in JOINTS}
         for joint in JOINTS:
             i = index.get(joint)
@@ -677,6 +678,8 @@ class FullArmHomingPlant:
             powered = i is not None and cap[i] > 0.0 and math.isfinite(position)
             target = position - self.frame[joint] + self.hidden[joint] if powered else None  # the true motor angle (URDF)
             targets[joint] = target
+            if powered:
+                caps[joint] = float(min(cap[i], BOARD_MAX_NM[joint]))
             if joint in WRIST or joint == CLAW:
                 role = ROLE[joint]
                 if not powered and self.limp_brakes:
@@ -709,7 +712,7 @@ class FullArmHomingPlant:
         self.time += dt
         for joint in JOINTS:
             self._velocity[joint] = (self._motor(joint) - before[joint]) / dt
-        self._record(targets)
+        self._record(targets, caps)
         self._check_runaway(targets)
         return self.state()
 
@@ -739,7 +742,7 @@ class FullArmHomingPlant:
         contacts = self.rig.stop_contacts(self.sim.data)
         return sorted(key for key, force in contacts.items() if force > 0.0)
 
-    def _record(self, targets) -> None:
+    def _record(self, targets, caps: Mapping[str, float] | None = None) -> None:
         for joint in JOINTS:
             self.peak_torque_nm[joint] = max(self.peak_torque_nm[joint], abs(self._torque(joint)))
         log = self.log
@@ -749,6 +752,10 @@ class FullArmHomingPlant:
         log["position"].append([self.raw(j) + self.frame[j] for j in JOINTS])
         log["effort"].append([self._torque(j) for j in JOINTS])
         log["setpoint"].append([math.nan if not targets or targets.get(j) is None else targets[j] for j in JOINTS])
+        # WHY speed and cap too (homing replays, 2026-12-07): a replay draws each joint's speed against its ceiling and its torque against
+        # the cap it was commanded with; NaN = unpowered (limp or braked)
+        log["velocity"].append([self._velocity[j] for j in JOINTS])
+        log["cap"].append([(caps or {}).get(j, math.nan) for j in JOINTS])
         if self.log_qpos:
             log["qpos"].append(self.sim.data.qpos.copy())  # the whole pose, for a video of the run (fullarm_check.trace_of)
         tick = len(log["t"]) - 1
