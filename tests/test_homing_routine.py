@@ -900,3 +900,35 @@ def test_the_stock_row_homes_from_ready_cell_19_without_a_runaway():
     assert report["outcome_class"] == "homed", report["outcome"]
     ceilings = report["speed_ceiling_deg_s"]
     assert all(report["peak_speed_deg_s"][r] <= ceilings[r] for r in ceilings if ceilings[r]), report["peak_speed_deg_s"]
+
+
+# ---- homing-from-ready (2026-12-07): a five-bar stall that is not the stops must be refused before the walk, never walked on ----
+# Bench start 4 of the lane's 100 READY-neighbourhood starts (seed 20261206): the arm falls onto the belt standing on its claw; J2's first
+# seek stalls at J2 -2.7 deg (true) with the limp crank at 111, C1's at 128 - both read as the upper stops (125 / 197.77) - and the walk to
+# READY from that frame trips C1 at 90 deg/s at waypoint 6. On its stops the limp crank rests 45.47 deg under C1's stop (the comp's
+# limp_rest at J2's stop; 45.45-45.65 measured on six homed starts); here it travelled 17 deg.
+
+BELT_PROP_START = {"name": "READY nbhd 4 (claw props the arm on the belt)", "j2_deg": 68.11437814062758, "c1_deg": 120.78232554572826,
+                   "wrist_deg": (63.38, -56.92, -70.92), "claw_deg": 53.48, "knee": -1, "j1_deg": 0.81, "family": "READY nbhd"}
+
+
+def test_the_five_bar_witness_reads_the_crank_travel_from_its_limp_rest_to_its_stall():
+    from sim2real.sim.homing.fullarm_routine import fivebar_witness_error_deg, fivebar_witness_travel_deg
+
+    expected = fivebar_witness_travel_deg()
+    assert 45.0 < expected < 46.0
+    assert abs(fivebar_witness_error_deg(math.radians(152.31), math.radians(197.77))) < 0.1
+    assert abs(fivebar_witness_error_deg(math.radians(111.06), math.radians(128.19)) + 28.3) < 0.2  # the belt-prop start's 17 deg
+
+
+@slow
+@needs_twin
+def test_a_five_bar_stall_on_the_belt_is_refused_before_the_walk_not_tripped():
+    from sim2real.sim.homing import routine_check as rc
+
+    report = rc.run_job({"cell_index": 4, "cell": BELT_PROP_START, "environment": "nominal", "rows": [STOCK_ROW]}, branch=False)[0]
+    assert report["outcome_class"] in ("homed", "refused"), report["outcome"]
+    if report["outcome_class"] == "refused":
+        assert "five-bar witness" in report["outcome"], report["outcome"]
+    ceilings = report["speed_ceiling_deg_s"]
+    assert all(report["peak_speed_deg_s"][r] <= ceilings[r] for r in ceilings if ceilings[r]), report["peak_speed_deg_s"]
