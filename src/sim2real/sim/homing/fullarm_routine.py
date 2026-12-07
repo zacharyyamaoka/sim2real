@@ -198,6 +198,35 @@ def _c1seek_ready_class():
 _c1seek_ready_class()
 
 
+# -- the five-bar's stall witness (homing-from-ready, 2026-12-07) --------------------------------------------------------------------
+# WHY a witness on the five-bar's two stalls: from a READY-neighbourhood start the unpowered arm falls onto the belt, and on 7 of the lane's
+# 100 seeded starts (seed 20261206) it stands on its claw there: J2's first seek stalls a few degrees off its hanging rest and C1's seek
+# 15-20 deg later, both on the belt, and both were labelled the upper stops - the walk to READY from that frame then tripped C1 (87-97
+# deg/s at waypoint 6) or timed out. The two stalls carry a check that needs no zero: J2 on its stop with the crank LIMP leaves the crank
+# at its gravity rest (recovery_ff.limp_rest: 152.31 deg on the comp, J1's tilt does not move it), so C1's own seek then travels from that
+# rest to its stop - 45.47 deg - a relative reading. Measured on six homed starts: 45.45-45.65; on the belt: 17, 9 and 0.6 deg.
+FIVEBAR_LIMP_SEEK_STEP = "J2 seeks (C1 unpowered)"
+FIVEBAR_C1_SEEK_STEP = "C1 seeks (J2 pushing)"
+FIVEBAR_WITNESS_TOL_DEG = 5.0  # 25x the six homed starts' spread around the comp (0.2 deg); 12 deg inside the nearest belt stall seen
+
+
+def fivebar_witness_travel_deg(comp: str = DEFAULT_COMP) -> float:
+    """What C1's seek travels from the limp crank's rest (J2 on its upper stop) to C1's upper stop, on ``comp`` (deg)."""
+    from .fullarm_plant import arm_prior  # noqa: PLC0415
+    from .recovery_ff import limp_rest  # noqa: PLC0415
+
+    prior = arm_prior()
+    rest = limp_rest(arm_comp(comp), {J1: 0.0, J2: prior.stops.q_rad(J2, +1)}, near=prior.stops.q_rad(C1, +1))
+    if rest is None:
+        raise RuntimeError(f"the comp {comp!r} has no limp-crank rest at J2's upper stop")
+    return math.degrees(prior.stops.q_rad(C1, +1) - rest)
+
+
+def fivebar_witness_error_deg(c1_at_j2_stall_rad: float, c1_at_c1_stall_rad: float, comp: str = DEFAULT_COMP) -> float:
+    """The crank's measured travel (its reading at C1's stall minus at J2's, the crank limp in between) minus what the stops give (deg)."""
+    return math.degrees(c1_at_c1_stall_rad - c1_at_j2_stall_rad) - fivebar_witness_travel_deg(comp)
+
+
 def fivebar_hold_at(target: dict, comp: str = DEFAULT_COMP, ff_scale: float = 1.0, j1_rad: float = 0.0) -> dict:
     """The five-bar held at ``target`` (CAD rad) on the comp's gravity there with J1 at ``j1_rad`` (the plane's tilt turns gravity onto
     the joint axes), J1 held: what phase 1 sends J1 / J2 / C1 every step."""
@@ -237,6 +266,9 @@ class FullArmRoutine(FullArmHome):
     j1_stop_side: int = J1_STOP_SIDE
     # "effort" (the rack's rule) or "lead" (robot_msgs Stall - the trap the adversarial row shows: a gravity stall read as the stop)
     j1_stall_rule: str = "effort"
+    # the five-bar's stall witness (FIVEBAR_WITNESS_TOL_DEG's WHY): phase 0 ends at the five-bar's defines, the witness is read there, and
+    # the walk to READY runs as its own phase only when it passes - else the routine refuses with the arm holding on its two stalls
+    fivebar_witness: bool = False
     evidence_plan: list = field(default_factory=list)
 
     def __post_init__(self):
@@ -272,10 +304,53 @@ class FullArmRoutine(FullArmHome):
     # -- plan ------------------------------------------------------------------------------------------------------------------------
 
     def plan(self, prior: ArmPrior, so_far: Sequence[Phase]):
+        if self.fivebar_witness and not self.wrist_only:
+            return self._plan_witnessed(prior, so_far)
         if self.wrist_only or len(so_far) != 1:
             return super().plan(prior, so_far)
+        return self._phase1_at_target(prior)
+
+    def _phase1_at_target(self, prior: ArmPrior) -> JointCommandSequence:
         target = ready_cad() if self.wrist_pose == "ready" else {j: v for j, v in five.home_cad(prior).items() if j in (J2, C1)}
         return self._phase1(prior, fivebar_holds=fivebar_hold_at(target, self.comp, self.ff_scale), fivebar_target=target)
+
+    def _plan_witnessed(self, prior: ArmPrior, so_far: Sequence[Phase]):
+        """Three phases (``fivebar_witness``): the five-bar up to its defines; its walk to READY, planned only once the witness has passed
+        (``_fivebar_witness``) - none when it refused; then phase 1."""
+        if not so_far:
+            sequence = super().plan(prior, [])
+            names = [s.name for s in sequence.steps]
+            if FIVEBAR_C1_SEEK_STEP not in names:
+                raise RuntimeError(f"the five-bar sequence has no step {FIVEBAR_C1_SEEK_STEP!r} to end its first phase on")
+            # the first phase keeps every step up to the walk's first move (the define, and single_touch's J1 steps its observe reads)
+            cut = next((i for i, n in enumerate(names) if i > names.index(FIVEBAR_C1_SEEK_STEP)
+                        and not n.startswith(("J1 seeks", "J1 to home"))), len(names))
+            self._fivebar_walk = replace(sequence, steps=sequence.steps[cut:], name=sequence.name + " - its walk")
+            return replace(sequence, steps=sequence.steps[:cut])
+        if any(phase is None for phase in so_far):
+            # a placeholder (routine_check.preplan, rack_plan): "phase 1 from the count alone" - the claw and the wrist
+            return self._phase1_at_target(prior)
+        if len(so_far) == 1:
+            if not self._fivebar_witness(prior, so_far[0]):
+                return None
+            return self._fivebar_walk if self._fivebar_walk.steps else self._phase1_at_target(prior)
+        if len(so_far) == 2 and self._fivebar_walk.steps:
+            return self._phase1_at_target(prior)
+        return None
+
+    def _fivebar_witness(self, prior: ArmPrior, phase: Phase) -> bool:
+        """The crank's travel from its limp rest to its stall against the stops' (FIVEBAR_WITNESS_TOL_DEG's WHY); a note either way."""
+        ends = five.step_ends(project(phase, FIVEBAR))
+        if FIVEBAR_LIMP_SEEK_STEP not in ends or FIVEBAR_C1_SEEK_STEP not in ends:
+            self.notes["fivebar_witness"] = {"applies": False, "why": "no limp-crank J2 seek in this five-bar procedure"}
+            return True
+        error = fivebar_witness_error_deg(ends[FIVEBAR_LIMP_SEEK_STEP].raw[C1], ends[FIVEBAR_C1_SEEK_STEP].raw[C1], self.comp)
+        self.notes["fivebar_witness"] = {"applies": True, "crank_travel_minus_stops_deg": round(error, 3),
+                                         "tolerance_deg": FIVEBAR_WITNESS_TOL_DEG}
+        if abs(error) > FIVEBAR_WITNESS_TOL_DEG:
+            self.notes["fivebar_witness_refused"] = round(error, 3)
+            return False
+        return True
 
     def _phase1(self, prior: ArmPrior, fivebar_holds: dict | None = None, fivebar_target: dict | None = None) -> JointCommandSequence:
         self.evidence_plan = []
@@ -403,6 +478,10 @@ class FullArmRoutine(FullArmHome):
     def observe(self, prior: ArmPrior, phases: Sequence[Phase]) -> HomingResult:
         if self.wrist_only:
             raise NotImplementedError("FullArmRoutine runs both phases (the wrist-only replay is FullArmHome's)")
+        if "fivebar_witness_refused" in self.notes:
+            raise HomingRefused(f"five-bar witness: the crank travelled {self.notes['fivebar_witness_refused']:+.1f} deg off what its stops give "
+                                f"from its limp rest to its stall (tolerance {FIVEBAR_WITNESS_TOL_DEG:g}) - a stall short of the stops, "
+                                "held there, not walked on")
         self.references = []
         five_prior = prior
         if not self.fivebar_table and prior.table is not None:
@@ -410,7 +489,7 @@ class FullArmRoutine(FullArmHome):
             five_prior = replace(prior, table=BacklashTable(kept) if kept else None)
         fivebar = self.fivebar.observe(five_prior, [project(phases[0], FIVEBAR)])
         self.references = list(self.fivebar.references)
-        ends = step_readings(phases[1])
+        ends = step_readings(phases[-1])
         evidence, locates = [], {}
         for step, joint, side, use in self.evidence_plan:
             reading = ends[step]  # a KeyError is the harness's "no reading for step": the step never ended
@@ -515,7 +594,8 @@ ROWS = {
     "zach_v1+table @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "needs_table": True},
     # added for Zach's J1 (ruler amendment 5): the recommended routine's two paths with J1 homed at READY before the claw and the wrist
     "zach_v1+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "home_j1": True},
-    "park_first+witness+J1 @ READY": {"order": "park_first", "touch": "single", "home_j1": True},
+    # the stock row (robot_skills' power-on): + the five-bar's stall witness before its walk to READY (FIVEBAR_WITNESS_TOL_DEG's WHY)
+    "park_first+witness+J1 @ READY": {"order": "park_first", "touch": "single", "home_j1": True, "fivebar_witness": True},
     "zach_v1+table+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "needs_table": True, "home_j1": True},
     "park_first+witness+table+J1 @ READY": {"order": "park_first", "touch": "single", "needs_table": True, "home_j1": True},
     # the adversarial J1 seeds (the dispatcher, 2026-11-14: "an FF-off or low-cap seed must refuse or flag, never record a stop"): the rack's

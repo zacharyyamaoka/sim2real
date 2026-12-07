@@ -132,7 +132,9 @@ def preplan(rows) -> dict:
         procedure = make_row(row)
         first = procedure.plan(prior, [])
         second = procedure.plan(prior, [None])  # WHY a placeholder: FullArmHome plans phase 1 from len(so_far) alone
-        out[row] = {"sequences": [first, second], "evidence_plan": list(getattr(procedure, "evidence_plan", [])),
+        # a witnessed five-bar (fullarm_routine.FullArmRoutine.fivebar_witness) walks to READY as a phase of its own, between the two
+        sequences = [first, procedure._fivebar_walk, second] if getattr(procedure, "fivebar_witness", False) else [first, second]
+        out[row] = {"sequences": sequences, "evidence_plan": list(getattr(procedure, "evidence_plan", [])),
                     "notes": copy.deepcopy(dict(procedure.notes))}
     return out
 
@@ -178,6 +180,8 @@ class Preplanned:
 
     def plan(self, prior, so_far):
         k = len(so_far)
+        if k == 1 and getattr(self.procedure, "fivebar_witness", False) and not self.procedure._fivebar_witness(prior, so_far[0]):
+            return None  # the five-bar witness refused: no walk on those stalls (observe says why)
         return self.sequences[k] if k < len(self.sequences) else None
 
     def observe(self, prior, phases):
