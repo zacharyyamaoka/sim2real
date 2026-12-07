@@ -330,7 +330,13 @@ class ConveyorFit:
         rec["points_sample"] = {"xyz_m": np.round(self.points[idx], 6).tolist(), "label": self.labels[idx].tolist(),
                                 "residual_m": [None if not np.isfinite(v) else round(float(v), 7) for v in res],
                                 "weight": np.round(self.weights[idx], 4).tolist()}
-        rec.update({k: v for k, v in self.extra.items() if k not in rec})
+        rec.update({k: v for k, v in self.extra.items() if k not in rec and k not in DETERMINATION})
+        if "condition" in self.extra:
+            # WHY not the per-point leverage: a depth cloud's is 100k numbers; the record keeps the judgement, not the evidence
+            rec["determination"] = {"condition": float(self.extra["condition"]), "weakest": dict(self.extra["weakest"]),
+                                    "sigma_stated": {k: (float(v) if math.isfinite(v) else None)
+                                                     for k, v in self.extra["sigma_stated"].items()},
+                                    "max_leverage": float(np.nanmax(self.extra["leverage"])) if np.isfinite(self.extra["leverage"]).any() else None}
         return rec
 
 
@@ -456,6 +462,9 @@ def fit_conveyor(points, nominal: ConveyorNominal, labels=None, *, sigma_m=5e-4,
     determination = _determination(J, free, use)
     return ConveyorFit(fitted, frame, tuple(free), sigma, P, out_lab.astype(str), full_w, full_r, iterations,
                        {"soft_edge_m": softs[-1], "huber_k": huber_k, **determination})
+
+
+DETERMINATION = ("condition", "weakest", "leverage", "sigma_stated")
 
 
 def _determination(J, free, use) -> dict:
