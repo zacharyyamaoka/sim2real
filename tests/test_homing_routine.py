@@ -992,3 +992,45 @@ def test_a_claw_down_start_homes_without_defining_anything_on_the_belt():
     _no_joint_over_its_ceiling(report)
     assert report["outcome_class"] == "homed", (report["outcome"], report.get("zero_error_deg"))
     assert max(abs(v) for v in report["zero_error_deg"].values() if v is not None) <= ruler.GATE_DEG
+
+
+def test_the_stock_rows_fold_the_claw_off_the_belt_before_l1_passes_straight_down():
+    """CLAW_FOLD_WHY: the four J1 rows' five-bar starts with W1's park touch (the five-bar limp, J2 held), J2 lifts the folded arm by a
+    relative move with W1 held, and that is a phase of its own - the rest (W1 back 135 deg with J2 held, J2's stock seek with the wrist
+    braked, C1's seek) runs only after the lift's check. Nothing is defined before C1's seek, and the stock seek and its witness are
+    unchanged."""
+    from sim2real.sim.homing import fullarm_routine as fr
+    from sim2real.sim.homing.fullarm_plant import C1, J2, W1, WRIST, arm_prior
+
+    prior = arm_prior()
+    for row in ("park_first+witness+J1 @ READY", "zach_v1+J1 @ READY", "zach_v1+table+J1 @ READY", "park_first+witness+table+J1 @ READY"):
+        procedure = fr.make_row(row)
+        assert procedure.claw_fold, row
+        head = procedure.plan(prior, [])
+        names = [s.name for s in head.steps]
+        assert names[-2:] == [fr.CLAW_FOLD_STEP, fr.CLAW_FOLDED_LIFT_STEP], names
+        by = {s.name: {c.joint: c for c in s.commands} for s in head.steps}
+        fold, lift = by[fr.CLAW_FOLD_STEP], by[fr.CLAW_FOLDED_LIFT_STEP]
+        assert fold[W1].mode == "move_by" and float(fold[W1].distance) > 0 and fold[J2].mode == "hold" and fold[C1].mode == "limp"
+        assert lift[J2].mode == "move_by" and math.degrees(float(lift[J2].distance)) == pytest.approx(fr.CLAW_LIFT_DEG)
+        assert lift[W1].mode == "hold" and lift[C1].mode == "limp"
+        assert not any(s.define_position for s in head.steps)
+        rest = procedure._fivebar_first
+        rest_names = [s.name for s in rest.steps]
+        assert rest_names[0] == fr.CLAW_UNTUCK_STEP
+        untuck = {c.joint: c for c in rest.steps[0].commands}
+        assert math.degrees(float(untuck[W1].distance)) == pytest.approx(-135.0) and untuck[J2].mode == "hold"
+        seek = rest.steps[rest_names.index(fr.FIVEBAR_LIMP_SEEK_STEP)]
+        assert all(c.mode == "limp" for c in seek.commands if c.joint in (*WRIST, C1))
+        first_define = next(k for k, s in enumerate(rest.steps) if s.define_position)
+        assert rest_names[first_define] == fr.FIVEBAR_C1_SEEK_STEP
+
+
+def test_a_lift_the_claw_holds_back_is_a_named_refusal():
+    from sim2real.sim.homing import fullarm_routine as fr
+    from sim2real.sim.homing.procedures import HomingRefused
+
+    procedure = fr.make_row("park_first+witness+J1 @ READY")
+    procedure.notes["claw_fold_refused"] = 1.5
+    with pytest.raises(HomingRefused, match="claw fold"):
+        procedure.observe(None, [])
