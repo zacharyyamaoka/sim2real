@@ -880,3 +880,23 @@ def test_the_rack_entry_point_runs_the_twins_j1_steps_byte_for_byte(plans):
         assert [c.to_dict() for c in mine.commands] == [c.to_dict() for c in theirs.commands if c.joint == J1]
         assert [d.to_dict() for d in mine.done_when] == [d.to_dict() for d in theirs.done_when]
         assert dict(mine.define_position) == dict(theirs.define_position) and mine.timeout == theirs.timeout
+
+
+# ---- setup-routines-fixes (2026-12-06): the stock row from READY must not run away ----
+# robot_skills' power-on sim, seed 11 (setup-routines-sim run3): from grid cell 19 (READY, W1 +30, W2 -90, W3 0, claw 75, J1 0) the
+# stock row tripped the plant's runaway stop - J2 at 91 deg/s in "C1 seeks (J2 pushing)" - with the plant's own offsets too.
+
+STOCK_ROW = "park_first+witness+J1 @ READY"
+
+
+@slow
+@needs_twin
+def test_the_stock_row_homes_from_ready_cell_19_without_a_runaway():
+    from sim2real.sim.homing import routine_check as rc
+
+    report = rc.run_job({"cell_index": 19, "cell": ruler.grid_cells()[19], "environment": "nominal", "rows": [STOCK_ROW]},
+                        branch=False)[0]
+    assert report["outcome_class"] != "tripped", report["outcome"]
+    assert report["outcome_class"] == "homed", report["outcome"]
+    ceilings = report["speed_ceiling_deg_s"]
+    assert all(report["peak_speed_deg_s"][r] <= ceilings[r] for r in ceilings if ceilings[r]), report["peak_speed_deg_s"]
