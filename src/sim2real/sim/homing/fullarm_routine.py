@@ -227,6 +227,17 @@ def fivebar_witness_error_deg(c1_at_j2_stall_rad: float, c1_at_c1_stall_rad: flo
     return math.degrees(c1_at_c1_stall_rad - c1_at_j2_stall_rad) - fivebar_witness_travel_deg(comp)
 
 
+def park_stall(joint: str, seek_speed: float, kp_nm_per_rad: float) -> Stall:
+    """A parking touch's done-when: the setpoint leads past the PD's sag under the cap (``stall_lead``: the board presses at its cap) while
+    the joint moves slower than HALF its seek's own speed. WHY not the defining seeks' 0.01 rad/s (homing-claw-down, 2026-12-07): a park
+    touch that meets the forearm with the claw's moving finger pries the 0.3 N.m claw open and keeps creeping at 6-30 deg/s under W1's
+    1 N.m cap - never 'stopped' - until the finger slips off L2 and W1 springs from its wound-up lead to 247 deg/s (verifier start 10,
+    seed 8675309). A joint at its cap that cannot keep half its setpoint's pace is held by something; the park touch is never a reference,
+    only a parking move (fullarm_procedures' docstring), so ending it there is all it needs. In free motion the board tracks at the seek
+    speed with a lead of its gravity sag only (< cap / kp), so this never fires there."""
+    return Stall(joint=joint, lead=stall_lead(joint, WRIST_CAP_NM, kp_nm_per_rad), speed=0.5 * seek_speed)
+
+
 def fivebar_hold_at(target: dict, comp: str = DEFAULT_COMP, ff_scale: float = 1.0, j1_rad: float = 0.0) -> dict:
     """The five-bar held at ``target`` (CAD rad) on the comp's gravity there with J1 at ``j1_rad`` (the plane's tilt turns gravity onto
     the joint axes), J1 held: what phase 1 sends J1 / J2 / C1 every step."""
@@ -375,21 +386,29 @@ class FullArmRoutine(FullArmHome):
             if not defines:
                 # park_first's parking touch (PEP 0047, 4): never a reference; it ends on the stop or on the forearm, 135 deg back is clear
                 steps.append(full_step(f"{role} park touch", [self._seek_cmd(joint, PARK_SEEK_SIDE, self._seek_speed)],
-                                       [_stall(joint, WRIST_CAP_NM, self._kp)], holds=holds))
-                recaptured = [_recapture(j) for j in WRIST if j != joint]
+                                       [park_stall(joint, self._seek_speed, self._kp)], holds=holds))
+                # WHY the claw goes limp (braked) for the park back (homing-claw-down, 2026-12-07): a park touch on L2 with the moving
+                # finger pries the 0.3 N.m claw ~7 deg open (park_stall's WHY); backing W1 off with the claw held at its eased-off angle
+                # let its board snap it shut at its cap, 166 deg/s (ceiling 86) - re-capturing it where it is did the same, the board's
+                # ramp still on its old setpoint. Braked, the unloaded finger settles on the brake's drag; the next step walks the claw
+                # back to its rest at CLAW_SEEK_SPEED from wherever it is.
+                recaptured = [_recapture(j) for j in WRIST if j != joint] + [JointCommand.limp(CLAW)]
                 if self._fast:
                     # WHY two parts: the slow start is what unloads the contact (PARK_BACK_SPEED's WHY); the other 130 deg need not crawl
                     unload = math.radians(PARK_UNLOAD_DEG)
                     steps.append(full_step(f"{role} unloads its park", [_by(joint, -PARK_SEEK_SIDE * unload, WRIST_HOLD_CAP_NM, PARK_BACK_SPEED),
                                                                        *recaptured], _reached(joint, WRIST_HOLD_CAP_NM), holds=holds))
                     steps.append(full_step(f"{role} parks back 135 deg", [_by(joint, -PARK_SEEK_SIDE * (PARK_BACK_RAD - unload),
-                                                                            WRIST_HOLD_CAP_NM, self._move_speed)],
+                                                                            WRIST_HOLD_CAP_NM, self._move_speed), JointCommand.limp(CLAW)],
                                            _reached(joint, WRIST_HOLD_CAP_NM), holds=holds))
                 else:
                     steps.append(full_step(f"{role} parks back 135 deg", [_by(joint, -PARK_SEEK_SIDE * PARK_BACK_RAD, WRIST_HOLD_CAP_NM,
                                                                             PARK_BACK_SPEED), *recaptured],
                                            _reached(joint, WRIST_HOLD_CAP_NM), holds=holds))
                 holds = {**holds, joint: _hold(joint)}
+                # the claw, braked through the park back, walks back to its rest on its own (one joint at a time)
+                steps.append(full_step("claw back to its rest", [_to(CLAW, claw_rest, CLAW_HOLD_CAP_NM, CLAW_SEEK_SPEED)],
+                                       _reached(CLAW, CLAW_HOLD_CAP_NM), holds=holds))
                 continue
             steps += self._wrist_touch(prior, joint, side[joint], holds)
             steps.append(full_step(f"{role} to 0", [_to(joint, 0.0, WRIST_HOLD_CAP_NM, self._move_speed)], _reached(joint, WRIST_HOLD_CAP_NM),
@@ -439,7 +458,12 @@ class FullArmRoutine(FullArmHome):
         near = prior.stops.q_rad(joint, side)
         if self.touch == "single":
             self.evidence_plan.append((f"{role} seeks", joint, side, "define"))
-            return [full_step(f"{role} seeks", [self._seek_cmd(joint, side, self._seek_speed)], [_stall(joint, WRIST_CAP_NM, self._kp)],
+            # WHY V1's W1 seek ends on park_stall too (homing-claw-down, 2026-12-07): it is the step routine_check.FALLBACK branches on, so
+            # it must command exactly what park_first's park touch does (test_v1_and_park_first_move_identically_until_w1s_first_stall).
+            # On a true stop both rules fire on the same pressed reading (the joint is stopped); on the pried-claw contact V1 now stalls
+            # where the finger meets L2 - the rotor-phase witness the rack branches on refuses that stall - instead of springing off it.
+            stall = park_stall(joint, self._seek_speed, self._kp) if self.order == "zach_v1" and joint == W1 else _stall(joint, WRIST_CAP_NM, self._kp)
+            return [full_step(f"{role} seeks", [self._seek_cmd(joint, side, self._seek_speed)], [stall],
                               holds=holds, define={joint: near})]
         if self.touch == "multi":
             back = math.radians(self.backoff_deg)
