@@ -338,3 +338,15 @@ def test_a_parameter_no_point_sees_is_infinitely_uncertain_and_the_rest_stay_fin
     stated = fit.extra["sigma_stated"]
     assert math.isinf(stated["left_face_v_m"]), stated
     assert all(math.isfinite(stated[k]) for k in ("height_m", "roll_rad", "pitch_rad")), stated
+
+
+def test_the_record_stays_plain_json_with_the_determination_in_it():
+    """The determination rides in fit.extra, and record() copies extra: the per-point leverage must not land in the record (a depth
+    cloud's is 100k numbers; json.dumps(default=float) raised on it in robot_skills' FitConveyor, seed 23, 2026-12-06)."""
+    import json
+
+    pts = _belt_rows(TRUTH, np.linspace(-0.2, 0.2, 5))
+    fit = fit_conveyor(pts, NOM, labels=["belt"] * len(pts), sigma_m=30e-6, free=("height_m", "roll_rad", "pitch_rad", "left_face_v_m"))
+    rec = json.loads(json.dumps(fit.record("touch"), default=float, allow_nan=False))
+    assert "leverage" not in rec and rec["determination"]["sigma_stated"]["left_face_v_m"] is None
+    assert rec["determination"]["condition"] < 1e-6
