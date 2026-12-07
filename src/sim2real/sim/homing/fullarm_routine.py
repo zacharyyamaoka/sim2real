@@ -698,17 +698,12 @@ ROWS = {
     # is what a single touch needs on a geared joint
     "zach_v1+table @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "needs_table": True},
     # added for Zach's J1 (ruler amendment 5): the recommended routine's two paths with J1 homed at READY before the claw and the wrist
-    "zach_v1+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "home_j1": True, "fivebar_witness": True,
-                          "claw_fold": True},
+    "zach_v1+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "home_j1": True, "fivebar_witness": True},
     # the stock row (robot_skills' power-on). The four J1 rows read the five-bar's stall witness before its walk to READY
-    # (FIVEBAR_WITNESS_TOL_DEG's WHY) and fold the claw off the belt before J2's first seek (CLAW_FOLD_WHY): one five-bar for all four,
-    # so V1 and park_first still command the same until W1's first stall
-    "park_first+witness+J1 @ READY": {"order": "park_first", "touch": "single", "home_j1": True, "fivebar_witness": True,
-                                     "claw_fold": True},
-    "zach_v1+table+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "needs_table": True, "home_j1": True, "fivebar_witness": True,
-                                "claw_fold": True},
-    "park_first+witness+table+J1 @ READY": {"order": "park_first", "touch": "single", "needs_table": True, "home_j1": True, "fivebar_witness": True,
-                                           "claw_fold": True},
+    # (FIVEBAR_WITNESS_TOL_DEG's WHY): one five-bar phase for all four, so V1 and park_first still command the same until W1's first stall
+    "park_first+witness+J1 @ READY": {"order": "park_first", "touch": "single", "home_j1": True, "fivebar_witness": True},
+    "zach_v1+table+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "needs_table": True, "home_j1": True, "fivebar_witness": True},
+    "park_first+witness+table+J1 @ READY": {"order": "park_first", "touch": "single", "needs_table": True, "home_j1": True, "fivebar_witness": True},
     # the adversarial J1 seeds (the dispatcher, 2026-11-14: "an FF-off or low-cap seed must refuse or flag, never record a stop"): the rack's
     # 22:54 gravity stall rebuilt - J1's feed-forward off, its cap under its load at the stop plus friction (5.5 < 5.2 + 0.74), or both - and
     # the same with the lead rule, which must record the gravity stall (the check that the seed bites: a silent wrong)
@@ -796,6 +791,11 @@ EXPERIMENTAL_ROWS = {
                                                        "fivebar_name": "single_touch_c1seek_ready+gff"},
     "park_first+witness @ READY, C1 beside J2, 0.025": {"order": "park_first", "touch": "single",
                                                         "fivebar_name": "single_touch_c1seek_ready+gff", "j2_first_seek_rev_s": 0.025},
+    # homing-claw-down (2026-12-07), NOT the stock row: the stock row with the claw folded off the belt first (CLAW_FOLD_WHY). On the
+    # lane's 100 seeded starts it homed 13 of the stock row's 17 failures but its W1 sweeps over the belt sprang W1 past its 86 deg/s
+    # ceiling on 12 of the first 40 starts (5 of them starts the stock row homes cleanly) and lost start 13 - kept to reproduce that
+    "park_first+witness+J1 @ READY, claw folded": {"order": "park_first", "touch": "single", "home_j1": True, "fivebar_witness": True,
+                                                   "claw_fold": True},
 }
 
 

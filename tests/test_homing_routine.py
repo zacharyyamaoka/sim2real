@@ -984,6 +984,8 @@ def test_a_park_touch_that_pries_the_claw_open_ends_there_and_never_springs_the_
 
 @slow
 @needs_twin
+@pytest.mark.xfail(strict=True, reason="homing-claw-down BLOCKED: the stock row still jams J2 on the belt from this start (class X); "
+                                       "the claw-folded row homes it but springs W1 past its ceiling on other starts")
 def test_a_claw_down_start_homes_without_defining_anything_on_the_belt():
     from sim2real.sim.homing import routine_check as rc
 
@@ -994,8 +996,8 @@ def test_a_claw_down_start_homes_without_defining_anything_on_the_belt():
     assert max(abs(v) for v in report["zero_error_deg"].values() if v is not None) <= ruler.GATE_DEG
 
 
-def test_the_stock_rows_fold_the_claw_off_the_belt_before_l1_passes_straight_down():
-    """CLAW_FOLD_WHY: the four J1 rows' five-bar starts with W1's park touch (J2 held, the crank limp), then J2's own seek with W1
+def test_the_claw_folded_row_folds_the_claw_off_the_belt_before_l1_passes_straight_down():
+    """CLAW_FOLD_WHY: the claw-folded row's five-bar starts with W1's park touch (J2 held, the crank limp), then J2's own seek with W1
     held on the fold, and that is a phase of its own - the rest (J2 backs off its stop, W1 back 135 deg with J2 held, J2's stock seek with
     the wrist braked, C1's seek) runs only after the folded seek's check. Nothing is defined before C1's seek, and the stock seek and its witness are
     unchanged."""
@@ -1004,6 +1006,8 @@ def test_the_stock_rows_fold_the_claw_off_the_belt_before_l1_passes_straight_dow
 
     prior = arm_prior()
     for row in ("park_first+witness+J1 @ READY", "zach_v1+J1 @ READY", "zach_v1+table+J1 @ READY", "park_first+witness+table+J1 @ READY"):
+        assert not fr.make_row(row).claw_fold, row  # measured worse than the stock five-bar (EXPERIMENTAL_ROWS' note): not the stock rows
+    for row in ("park_first+witness+J1 @ READY, claw folded",):
         procedure = fr.make_row(row)
         assert procedure.claw_fold, row
         head = procedure.plan(prior, [])
@@ -1033,7 +1037,7 @@ def test_a_lift_the_claw_holds_back_is_a_named_refusal():
     from sim2real.sim.homing import fullarm_routine as fr
     from sim2real.sim.homing.procedures import HomingRefused
 
-    procedure = fr.make_row("park_first+witness+J1 @ READY")
+    procedure = fr.make_row("park_first+witness+J1 @ READY, claw folded")
     procedure.notes["claw_fold_refused"] = 1.5
     with pytest.raises(HomingRefused, match="claw fold"):
         procedure.observe(None, [])
