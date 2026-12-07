@@ -948,3 +948,47 @@ def test_the_witnessed_stock_row_still_homes_a_start_whose_stalls_are_the_stops(
     report = rc.run_job({"cell_index": 7, "cell": HANGING_START, "environment": "nominal", "rows": [STOCK_ROW]}, branch=False)[0]
     assert report["outcome_class"] == "homed", (report["outcome"], report.get("zero_error_deg"))
     assert max(abs(v) for v in report["zero_error_deg"].values() if v is not None) <= ruler.GATE_DEG
+
+
+# ---- homing-claw-down (2026-12-07): the wrist's park touch and the claw-down starts ----
+# The verifier's fresh start 10 (seed 8675309): the arm falls to J2 11 / C1 75, the five-bar homes and walks to READY, then W1's park
+# touch (W2 -100, W3 -41) brings the moving finger onto L2 at W1 +121; W1 presses at its 1 N.m cap and pries the 0.3 N.m claw open, so
+# it keeps creeping (6-30 deg/s, never under the stall's 0.01 rad/s) until the finger slips off L2 at +143 and W1 springs to 247 deg/s
+# (the claw 173, W3 127), past the controller's 3 rad/s guard: an abort, three times the wrist's 86 deg/s ceiling.
+PRIED_PARK_START = {"name": "nbhd 10 seed 8675309 (W1's park touch pries the claw open on L2)", "j2_deg": 63.5821251301136,
+                    "c1_deg": 123.32787626948613, "wrist_deg": (-60.61, -99.94, -45.91), "claw_deg": 19.89, "knee": -1, "j1_deg": 5.71,
+                    "family": "READY nbhd"}
+# Bench start 2 (seed 20261206), class X: the arm falls to J2 -26 / C1 43 with L2 hanging plumb and the W2 housing on the belt (claw
+# down). J2's + seek swings L1 through straight down, lowering the elbow ~28 mm into the belt: J2 sticks at its cap and the stall fires
+# there (J2 -24.6), and in C1's seek the wrist frees and J2 lurches to 176 deg/s.
+CLAW_DOWN_START = {"name": "nbhd 2 seed 20261206 (claw down on the belt, class X)", "j2_deg": 67.15803917450272,
+                   "c1_deg": 120.14394363496885, "wrist_deg": (-33.58, -76.44, -10.98), "claw_deg": 39.99, "knee": -1, "j1_deg": 1.93,
+                   "family": "READY nbhd"}
+
+
+def _no_joint_over_its_ceiling(report) -> None:
+    ceilings = report["speed_ceiling_deg_s"]
+    assert all((report["peak_speed_deg_s"][r] or 0.0) <= ceilings[r] for r in ceilings if ceilings[r]), report["peak_speed_deg_s"]
+
+
+@slow
+@needs_twin
+def test_a_park_touch_that_pries_the_claw_open_ends_there_and_never_springs_the_wrist():
+    from sim2real.sim.homing import routine_check as rc
+
+    report = rc.run_job({"cell_index": 10, "cell": PRIED_PARK_START, "environment": "nominal", "rows": [STOCK_ROW]}, branch=False)[0]
+    assert report["outcome_class"] != "tripped", report["outcome"]
+    _no_joint_over_its_ceiling(report)
+    assert report["outcome_class"] == "homed", report["outcome"]
+
+
+@slow
+@needs_twin
+def test_a_claw_down_start_homes_without_defining_anything_on_the_belt():
+    from sim2real.sim.homing import routine_check as rc
+
+    report = rc.run_job({"cell_index": 2, "cell": CLAW_DOWN_START, "environment": "nominal", "rows": [STOCK_ROW]}, branch=False)[0]
+    assert report["outcome_class"] != "tripped", report["outcome"]
+    _no_joint_over_its_ceiling(report)
+    assert report["outcome_class"] == "homed", (report["outcome"], report.get("zero_error_deg"))
+    assert max(abs(v) for v in report["zero_error_deg"].values() if v is not None) <= ruler.GATE_DEG
