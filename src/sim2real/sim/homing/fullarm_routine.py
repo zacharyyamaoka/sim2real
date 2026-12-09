@@ -42,7 +42,7 @@ from pathlib import Path
 from robot_models.homing.fit import fit
 from robot_models.homing.protocols import Phase
 from robot_models.homing.types import BacklashModel, BacklashTable, HomingResult, JointBacklash
-from robot_msgs.control import Elapsed, JointCommand, JointCommandSequence, JointCommandStep, Reached, Stall
+from robot_msgs.control import Elapsed, JointCommand, JointCommandSequence, JointCommandStep, Stall
 
 from ... import paths as _paths
 from . import procedures as five
@@ -227,10 +227,6 @@ CLAW_UNTUCK_STEP = "W1 untucks 135 deg (J2 held, C1 unpowered)"
 # 75 deg above a fallen start left J2 at 31-48 and a claw sticking out (W3 ~90) met the belt and sprang W1 to 129-260 deg/s. At J2 ~80 the
 # elbow is 0.58 m up and the wrist behind the belt's near edge (x < 0.125).
 CLAW_BACKOFF_DEG = 45.0
-BELT_LIFT_TILT_STEP = "C1 tilts L2 off the belt (J2 held)"
-BELT_LIFT_SWING_STEP = "J2 swings L1 past straight down (C1 held)"
-BELT_LIFT_LOWER_STEP = "C1 lowers L2 back (J2 held)"
-BELT_LIFT_RAISE_STEP = "J2 raises the elbow (C1 unpowered)"
 # WHY a phase boundary and a refusal after the folded seek (sim, starts 17 / 89: 0-3 deg): when the claw stays caught on the belt the
 # folded seek stalls where it began; driving W1 back over the belt from there sprang it to 190-260 deg/s. Fallen starts lie 110-160 deg
 # below J2's stop, so a folded seek that carried J2 less than this has met the belt, not the stop: hold, define nothing, refuse.
@@ -310,8 +306,6 @@ class FullArmRoutine(FullArmHome):
     # the claw off the belt while L1 passes straight down (CLAW_FOLD_WHY): W1 folds the claw onto the forearm before J2's first seek,
     # J2 seeks with it folded, W1 untucks 135 deg with J2 on its stop, then J2's stock seek (the witness's limp reading) runs again
     claw_fold: bool = False
-    belt_lift: bool = False
-    jam_safe: bool = False
     evidence_plan: list = field(default_factory=list)
 
     def __post_init__(self):
@@ -363,10 +357,6 @@ class FullArmRoutine(FullArmHome):
         if not so_far:
             sequence = super().plan(prior, [])
             head = None
-            if self.belt_lift:
-                sequence = self._lift_off_belt(sequence)
-            if self.jam_safe:
-                sequence = self._jam_safe(sequence)
             if self.claw_fold:
                 head, sequence = self._fold_claw(sequence)
             names = [s.name for s in sequence.steps]
@@ -422,10 +412,8 @@ class FullArmRoutine(FullArmHome):
 
         j2_seek = next(c for c in seek_step.commands if c.joint == J2)
         back = math.radians(CLAW_BACKOFF_DEG)
-        import os  # noqa: PLC0415 - EXPERIMENT knob
-        fold_extra = {C1: JointCommand.hold(C1, max_effort=10.0)} if (self.belt_lift or os.environ.get("CLAW_FOLD_C1") == "hold") else {}
         fold = swap(rehold, CLAW_FOLD_STEP, [park_stall(W1, self._seek_speed, self._kp)],
-                    **{W1: self._seek_cmd(W1, PARK_SEEK_SIDE, self._seek_speed)}, **fold_extra)
+                    **{W1: self._seek_cmd(W1, PARK_SEEK_SIDE, self._seek_speed)})
         # the stock seek's own command and done-when (sag_proof's sag-aware stall); a plain Stall(J2) fires while J2 still takes up its
         # gravity load and read 0 deg of travel on starts 3 / 4 / 5 / 15 (sim). Nothing is defined on this stall.
         folded = swap(seek_step, CLAW_FOLDED_LIFT_STEP, seek_step.done_when, **{W1: _hold(W1)})
@@ -436,59 +424,6 @@ class FullArmRoutine(FullArmHome):
         settle = replace(rehold, name=rehold.name.replace("before:", "after the untuck, before:"))
         head = replace(sequence, steps=tuple(steps[:at] + [fold, folded]), name=sequence.name + " - the claw folded off the belt")
         return head, replace(sequence, steps=tuple([backoff, untuck, settle] + steps[at:]))
-
-    def _lift_off_belt(self, sequence: JointCommandSequence) -> JointCommandSequence:
-        import json  # noqa: PLC0415 - EXPERIMENT knobs
-        import os  # noqa: PLC0415
-        spec = json.loads(os.environ.get("LIFT_STEPS", "[]"))
-        steps = list(sequence.steps)
-        names = [st.name for st in steps]
-        at = names.index(FIVEBAR_LIMP_SEEK_STEP)
-        rehold = steps[at - 1]
-        role = {"J1": J1, "J2": J2, "C1": C1, "W1": W1, "W2": W2, "W3": W3}
-        extra = []
-        for k, item in enumerate(spec):
-            joints = {}
-            longest = 0.0
-            for r, (mode, deg, deg_s, cap) in item["joints"].items():
-                j = role[r]
-                if mode == "by":
-                    joints[j] = JointCommand.move_by(j, math.radians(deg), speed=math.radians(deg_s), max_effort=cap)
-                    longest = max(longest, abs(deg / deg_s))
-                elif mode == "hold":
-                    joints[j] = JointCommand.hold(j, max_effort=cap)
-                else:
-                    joints[j] = JointCommand.limp(j)
-            duration = longest + float(item.get("extra_s", 1.0))
-            commands = tuple(joints.get(c.joint, c) for c in rehold.commands)
-            done = [Elapsed(duration=duration)]
-            for r, (lead_deg, speed_deg_s) in item.get("stall", {}).items():
-                done.append(Stall(joint=role[r], lead=math.radians(lead_deg), speed=math.radians(speed_deg_s), dwell=0.05))
-            extra.append(replace(rehold, name=f"belt lift {k}: {item.get('name', '')}", commands=commands,
-                                 done_when=tuple(done), timeout=duration + 2.0, define_position={}))
-        held = replace(rehold, commands=tuple(JointCommand.hold(C1, max_effort=10.0) if c.joint == C1 else c for c in rehold.commands))
-        return replace(sequence, steps=tuple(steps[:at - 1] + extra + [held] + steps[at:]))
-
-    def _jam_safe(self, sequence: JointCommandSequence) -> JointCommandSequence:
-        import os  # noqa: PLC0415 - EXPERIMENT knobs
-        frac = float(os.environ.get("JAM_STALL_FRAC", "0.5"))
-        pin_lead = float(os.environ.get("JAM_PIN_RAD", "0.524"))
-        steps = list(sequence.steps)
-        out = []
-        for st in steps:
-            if st.name == FIVEBAR_LIMP_SEEK_STEP and frac > 0:
-                seek = next(c for c in st.commands if c.joint == J2)
-                rule = next(d for d in st.done_when if isinstance(d, Stall) and d.joint == J2)
-                st = replace(st, done_when=tuple(st.done_when) + (replace(rule, speed=frac * float(seek.speed)),))
-            if st.name == FIVEBAR_C1_SEEK_STEP and pin_lead > 0:
-                commands = []
-                for c in st.commands:
-                    if c.joint == J2:
-                        c = replace(c, distance=pin_lead, speed=five.PIN_SPEED)
-                    commands.append(c)
-                st = replace(st, commands=tuple(commands))
-            out.append(st)
-        return replace(sequence, steps=tuple(out))
 
     def _fivebar_witness(self, prior: ArmPrior, phase: Phase) -> bool:
         """The crank's travel from its limp rest to its stall against the stops' (FIVEBAR_WITNESS_TOL_DEG's WHY); a note either way."""
@@ -861,12 +796,6 @@ EXPERIMENTAL_ROWS = {
     # ceiling on 12 of the first 40 starts (5 of them starts the stock row homes cleanly) and lost start 13 - kept to reproduce that
     "park_first+witness+J1 @ READY, claw folded": {"order": "park_first", "touch": "single", "home_j1": True, "fivebar_witness": True,
                                                    "claw_fold": True},
-    "park_first+witness+J1 @ READY, belt lift": {"order": "park_first", "touch": "single", "home_j1": True, "fivebar_witness": True,
-                                                 "belt_lift": True},
-    "park_first+witness+J1 @ READY, belt lift, claw folded": {"order": "park_first", "touch": "single", "home_j1": True,
-                                                              "fivebar_witness": True, "belt_lift": True, "claw_fold": True},
-    "park_first+witness+J1 @ READY, jam safe": {"order": "park_first", "touch": "single", "home_j1": True, "fivebar_witness": True,
-                                                "jam_safe": True},
 }
 
 

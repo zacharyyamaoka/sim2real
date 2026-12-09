@@ -984,8 +984,6 @@ def test_a_park_touch_that_pries_the_claw_open_ends_there_and_never_springs_the_
 
 @slow
 @needs_twin
-@pytest.mark.xfail(strict=True, reason="homing-claw-down BLOCKED: the stock row still jams J2 on the belt from this start (class X); "
-                                       "the claw-folded row homes it but springs W1 past its ceiling on other starts")
 def test_a_claw_down_start_homes_without_defining_anything_on_the_belt():
     from sim2real.sim.homing import routine_check as rc
 
@@ -1041,3 +1039,58 @@ def test_a_lift_the_claw_holds_back_is_a_named_refusal():
     procedure.notes["claw_fold_refused"] = 1.5
     with pytest.raises(HomingRefused, match="claw fold"):
         procedure.observe(None, [])
+
+
+# ---- homing (2026-12-08): the five-bar clears the belt before J2's first seek ----
+# Seed 20261206's last 17 failures are two rests: class X (claw down, J2 -32..-20, C1 30-46: the W2 housing flat on the belt, J2's seek
+# lowers the elbow into it and the jam springs J2 at 91-176 deg/s) and class Y (J2 -6..-3, C1 88-121: the wrist hooked on the belt's near
+# edge with the five-bar at its toggle; every five-bar move binds and the witness refuses). Bench start 3 is a class-Y rest.
+HOOKED_START = {"name": "nbhd 3 seed 20261206 (wrist hooked on the belt edge, class Y)", "j2_deg": 67.65575361914742,
+                "c1_deg": 125.69344076804548, "wrist_deg": (39.66, -104.57, -23.37), "claw_deg": 55.24, "knee": -1, "j1_deg": 3.05,
+                "family": "READY nbhd"}
+
+
+def test_the_stock_j1_rows_clear_the_belt_before_j2s_first_seek():
+    """BELT_CLEAR_WHY: phase 0 of the four J1 @ READY rows starts, after J1's hold, with J1 tilting the arm's plane toward its seek side
+    (a stall ends it where the belt holds it), J2 and C1 lifting the wrist together (J2 -20 deg at 4 N.m, C1 -50 deg), J1 tilting again
+    the same way; nothing is defined there, C1 is held through the re-hold, and the stock limp-crank J2 seek and C1 seek follow as before."""
+    from sim2real.sim.homing import fullarm_routine as fr
+    from sim2real.sim.homing.fullarm_plant import C1, J1, J2, arm_prior
+    from sim2real.sim.homing.j1_home import J1_STOP_SIDE
+    from robot_msgs.control import Stall
+
+    prior = arm_prior()
+    for row in ("park_first+witness+J1 @ READY", "zach_v1+J1 @ READY", "zach_v1+table+J1 @ READY", "park_first+witness+table+J1 @ READY"):
+        procedure = fr.make_row(row)
+        first = procedure.plan(prior, [])
+        names = [s.name for s in first.steps]
+        assert names[1:4] == [fr.BELT_CLEAR_TILT_STEP, fr.BELT_CLEAR_LIFT_STEP, fr.BELT_CLEAR_TILT_AGAIN_STEP], (row, names)
+        by = {s.name: {c.joint: c for c in s.commands} for s in first.steps}
+        for tilt in (fr.BELT_CLEAR_TILT_STEP, fr.BELT_CLEAR_TILT_AGAIN_STEP):
+            j1 = by[tilt][J1]
+            assert j1.mode == "move_by" and math.copysign(1, float(j1.distance)) == J1_STOP_SIDE, row
+            assert math.degrees(abs(float(j1.distance))) == pytest.approx(fr.BELT_CLEAR_TILT_DEG)
+            step = next(s for s in first.steps if s.name == tilt)
+            assert any(isinstance(d, Stall) and d.joint == J1 for d in step.done_when), "a J1 tilt the belt holds must end, never spring"
+        lift = by[fr.BELT_CLEAR_LIFT_STEP]
+        assert math.degrees(float(lift[J2].distance)) == pytest.approx(-fr.BELT_CLEAR_LIFT_J2_DEG)
+        assert math.degrees(float(lift[C1].distance)) == pytest.approx(-fr.BELT_CLEAR_LIFT_C1_DEG)
+        assert float(lift[J2].max_effort) == pytest.approx(fr.BELT_CLEAR_LIFT_J2_CAP_NM)
+        assert not any(s.define_position for s in first.steps[:names.index(fr.FIVEBAR_C1_SEEK_STEP)])
+        rehold = first.steps[names.index(fr.FIVEBAR_LIMP_SEEK_STEP) - 1]
+        assert {c.joint: c for c in rehold.commands}[C1].mode == "hold"
+        seek = by[fr.FIVEBAR_LIMP_SEEK_STEP]
+        assert seek[C1].mode == "limp"  # the witness's limp-crank reading is unchanged
+    assert not fr.make_row("park_first+witness+J1 @ READY, claw folded").belt_clear
+
+
+@slow
+@needs_twin
+def test_a_start_hooked_on_the_belt_edge_homes_and_nothing_springs():
+    from sim2real.sim.homing import routine_check as rc
+
+    report = rc.run_job({"cell_index": 3, "cell": HOOKED_START, "environment": "nominal", "rows": [STOCK_ROW]}, branch=False)[0]
+    assert report["outcome_class"] != "tripped", report["outcome"]
+    _no_joint_over_its_ceiling(report)
+    assert report["outcome_class"] == "homed", (report["outcome"], report.get("zero_error_deg"))
+    assert max(abs(v) for v in report["zero_error_deg"].values() if v is not None) <= ruler.GATE_DEG
