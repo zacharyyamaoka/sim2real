@@ -248,7 +248,10 @@ BELT_CLEAR_TILT_STEP = "J1 tilts the arm's plane off the belt (five-bar limp, wr
 BELT_CLEAR_LIFT_STEP = "J2 and C1 lift the wrist off the belt together (J1 held)"
 BELT_CLEAR_TILT_AGAIN_STEP = "J1 tilts the arm's plane again (five-bar limp, wrist braked)"
 BELT_CLEAR_TILT_DEG = 30.0
-BELT_CLEAR_TILT_DEG_S = 10.0
+# WHY 5 deg/s (twin, the first full bench at 10): the braked wrist swings with the tilting plane, and at 10 deg/s it was flung onto W2's
+# stop or into L2 on 3 starts the stock row homed (8, 23, 54), whose phase-1 W1 park touch then struck L2 (W3 195, W2 207 deg/s); at 5
+# deg/s 8 and 23 home. Holding the wrist powered through the moves instead was worse (W1 199 deg/s on start 0).
+BELT_CLEAR_TILT_DEG_S = 5.0
 # WHY a stall on the tilts (twin, bench start 3): a tilt whose wrist the belt holds creeps, then lets go with J1's setpoint 30 deg ahead
 # and J1 springs to 88-92 deg/s (its 86 deg/s runaway stop). J1's rack PD (kp 445 N.m/rad) presses its 7 N.m cap with ~1 deg of lead, so
 # 2 deg of lead at under 3 deg/s is the belt holding it: the tilt ends there, never springs.
@@ -262,6 +265,11 @@ BELT_CLEAR_LIFT_C1_DEG_S = 15.0
 # into its toggle and the second tilt then stuck and sprang J1
 BELT_CLEAR_LIFT_J2_CAP_NM = 4.0
 BELT_CLEAR_LIFT_C1_CAP_NM = 10.0
+# BELT_CLEAR_LIFT_STALL_WHY (twin, bench starts 21 / 59 at the full bench): a lift the tilted arm's wrist drags along the belt jams, its
+# setpoint runs on, and the release sprang J2 to 98 / C1 to 93 deg/s (start 59's C1 slid at ~10 deg/s at its cap first). The lift ends
+# where a joint lags its setpoint by half the PD's sag under its cap while slower than its own pace (C1 59 sprang with 17 deg of lead,
+# under cap / kp = 18: the board's PD presses the cap before its lead reaches that); nothing after it relies on how far it got.
+BELT_CLEAR_LIFT_STALL_SAG_FRACTION = 0.75
 BELT_CLEAR_SETTLE_S = 1.0
 
 
@@ -477,19 +485,27 @@ class FullArmRoutine(FullArmHome):
             return replace(rehold, name=name, commands=commands, done_when=(*done, Elapsed(duration=duration)), timeout=duration + 2.0,
                            define_position={})
 
+        def lift_stall(joint: str, cap: float, speed_deg_s: float) -> Stall:
+            # BELT_CLEAR_LIFT_STALL_WHY: half the PD's sag under its cap behind and slower than its own pace, the belt holds or drags it
+            lead = BELT_CLEAR_LIFT_STALL_SAG_FRACTION * cap / five.BOARD_KP_NM_PER_RAD[joint]
+            return Stall(joint=joint, lead=lead, speed=math.radians(speed_deg_s), dwell=0.05)
+
         tilt = math.radians(BELT_CLEAR_TILT_DEG)
         tilt_speed = math.radians(BELT_CLEAR_TILT_DEG_S)
         stall = Stall(joint=J1, lead=math.radians(BELT_CLEAR_TILT_STALL_LEAD_DEG), speed=math.radians(BELT_CLEAR_TILT_STALL_DEG_S), dwell=0.05)
         tilt_for = tilt / tilt_speed + BELT_CLEAR_SETTLE_S
         j1 = JointCommand.move_by(J1, self.j1_stop_side * tilt, speed=tilt_speed, max_effort=J1_HOLD_CAP_NM)
+        # WHY C1 held in the second tilt (twin, the first full bench): limp there, a crank the lift had raised dropped L2 while the plane
+        # tilted and yanked the held J2 past its runaway stop (89-119 deg/s on starts 12, 13, 30, 31, 81)
         j2_lift, c1_lift = math.radians(BELT_CLEAR_LIFT_J2_DEG), math.radians(BELT_CLEAR_LIFT_C1_DEG)
         lift_for = max(BELT_CLEAR_LIFT_J2_DEG / BELT_CLEAR_LIFT_J2_DEG_S, BELT_CLEAR_LIFT_C1_DEG / BELT_CLEAR_LIFT_C1_DEG_S) + BELT_CLEAR_SETTLE_S
         clear = [
             step(BELT_CLEAR_TILT_STEP, tilt_for, (stall,), **{J1: j1}),
-            step(BELT_CLEAR_LIFT_STEP, lift_for,
+            step(BELT_CLEAR_LIFT_STEP, lift_for, (lift_stall(J2, BELT_CLEAR_LIFT_J2_CAP_NM, BELT_CLEAR_LIFT_J2_DEG_S),
+                                            lift_stall(C1, BELT_CLEAR_LIFT_C1_CAP_NM, BELT_CLEAR_LIFT_C1_DEG_S)),
                  **{J2: JointCommand.move_by(J2, -j2_lift, speed=math.radians(BELT_CLEAR_LIFT_J2_DEG_S), max_effort=BELT_CLEAR_LIFT_J2_CAP_NM),
                     C1: JointCommand.move_by(C1, -c1_lift, speed=math.radians(BELT_CLEAR_LIFT_C1_DEG_S), max_effort=BELT_CLEAR_LIFT_C1_CAP_NM)}),
-            step(BELT_CLEAR_TILT_AGAIN_STEP, tilt_for, (stall,), **{J1: j1}),
+            step(BELT_CLEAR_TILT_AGAIN_STEP, tilt_for, (stall,), **{J1: j1, C1: JointCommand.hold(C1, max_effort=BELT_CLEAR_LIFT_C1_CAP_NM)}),
         ]
         held = replace(rehold, commands=tuple(JointCommand.hold(C1, max_effort=BELT_CLEAR_LIFT_C1_CAP_NM) if c.joint == C1 else c
                                               for c in rehold.commands))
