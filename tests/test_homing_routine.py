@@ -1076,12 +1076,16 @@ def test_the_stock_j1_rows_clear_the_belt_only_when_j2s_first_seek_jams():
         stock_seek = next(s for s in stock_first.steps if s.name == fr.FIVEBAR_LIMP_SEEK_STEP)
         stock_cmds = {c.joint: c.to_dict() for c in stock_seek.commands}
         probe_cmds = {c.joint: c.to_dict() for c in probe_seek.commands}
-        assert probe_cmds[J2] == {**stock_cmds[J2], "max_effort": fr.BELT_PROBE_CAP_NM}
+        assert probe_cmds[J2] == {**stock_cmds[J2], "max_effort": fr.BELT_PROBE_CAP_NM, "speed": pytest.approx(math.radians(fr.BELT_PROBE_DEG_S)),
+                                  "distance": pytest.approx(math.radians(fr.BELT_PROBE_DEG))}
         assert {j: v for j, v in probe_cmds.items() if j != J2} == {j: v for j, v in stock_cmds.items() if j != J2}
         jam = [d for d in probe_seek.done_when if isinstance(d, Stall) and d.joint == J2 and d.speed > 0.01]
-        assert jam and jam[0].speed == pytest.approx(0.5 * float({c.joint: c for c in stock_seek.commands}[J2].speed))
+        assert jam and jam[0].speed == pytest.approx(0.5 * math.radians(fr.BELT_PROBE_DEG_S))
         plain, cleared = procedure._fivebar_first, procedure._fivebar_clear
-        assert [s.name for s in cleared.steps][-1] == fr.BELT_PROBE_AGAIN_STEP
+        assert [s.name for s in cleared.steps][-2:] == [fr.BELT_PROBE_AGAIN_STEP, fr.BELT_J1_BACK_STEP]
+        again = {c.joint: c for c in cleared.steps[-2].commands}[J2]
+        assert math.degrees(float(again.distance)) == pytest.approx(fr.BELT_PROBE_AGAIN_DEG)  # bounded: past straight down, no further
+        assert {c.joint: c for c in cleared.steps[-1].commands}[J1].mode == "position"
         stock_names = [s.name for s in stock_first.steps]
         # not jammed: the stock five-bar from its J2 re-hold on ('J1 holds' lets J2 go limp: off the stop the probe reached)
         assert [s.name for s in plain.steps] == stock_names[stock_names.index(fr.FIVEBAR_LIMP_SEEK_STEP) - 1:]

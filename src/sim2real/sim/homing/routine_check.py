@@ -201,6 +201,8 @@ class Preplanned:
             # own checks, fullarm_routine.FullArmRoutine._belt_route)
             route, value = self.procedure._belt_route(so_far)
             if route == "plan":
+                if value == "clear":
+                    return self.procedure._clear_for(self.after_probe["clear"], so_far)
                 return self.after_probe.get(value) if value else None
             k, so_far = k - value, so_far[value:]
         if getattr(self.procedure, "fivebar_witness", False) and self.walk is not None and k >= 1:

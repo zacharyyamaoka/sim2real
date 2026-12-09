@@ -42,7 +42,7 @@ from pathlib import Path
 from robot_models.homing.fit import fit
 from robot_models.homing.protocols import Phase
 from robot_models.homing.types import BacklashModel, BacklashTable, HomingResult, JointBacklash
-from robot_msgs.control import Elapsed, JointCommand, JointCommandSequence, JointCommandStep, Stall
+from robot_msgs.control import Elapsed, JointCommand, JointCommandSequence, JointCommandStep, Reached, Stall
 
 from ... import paths as _paths
 from . import procedures as five
@@ -255,6 +255,12 @@ CLAW_LIFT_MIN_DEG = 30.0
 # clearing moves before it only after a jam. Nothing is defined in the probe.
 BELT_PROBE_STEP = "J2 seeks as a probe (C1 unpowered)"
 BELT_PROBE_AGAIN_STEP = "J2 seeks as a probe again, the belt cleared (C1 unpowered)"
+BELT_PROBE_AGAIN_DEG = 60.0
+BELT_J1_BACK_STEP = "J1 back to where it began (J2 held, C1 unpowered)"
+# BELT_J1_BACK_WHY (twin, seed 20261207 starts 65 / 90): with the plane still tilted up to 60 deg, the second probe and the stock seek
+# carried the wrist into base_link at J2 ~108 and the jam sprang J2 to 91-95 deg/s. The second probe now moves J2 a bounded 60 deg - past
+# straight down, the wrist up and behind the belt - and J1 then goes back to the reading it began the probe phase at (a J1 stall ends it
+# where something holds it), so the stock five-bar runs in the plane it would have.
 # WHY a second probe after the clearing moves, and a named refusal when it jams too (twin, bench start 60 of seed 20261206): a lift that
 # ended on its stall before the housing came free left the arm on the belt; the stock seek then jammed and the C1 seek sprang J2 to
 # 216 deg/s. Clearing is tried once; an arm the belt still holds is held there and refused, nothing defined.
@@ -264,6 +270,12 @@ BELT_JAM_TRAVEL_DEG = 30.0
 # feed-forward at the stop is 4.94); a probe the arm's weight slows past 30 deg of travel is read as free and the stock seek, at 10,
 # carries it on.
 BELT_PROBE_CAP_NM = 6.0
+# WHY a slow, bounded probe - 40 deg at 6 deg/s, not the stock seek's 18 deg/s to the stop (twin, seed 20261207 starts 38 / 52): there the
+# housing slipped off the belt a second into the seek and the arm fell toward straight down under gravity with J2's setpoint ahead of it -
+# 102 / 97 deg/s, the same as the stock row whatever the cap. A setpoint that crawls stays behind a falling arm, so the PD brakes the fall;
+# 40 deg is past the 30 that reads the arm as free, and the stock seek carries it on from there.
+BELT_PROBE_DEG = 40.0
+BELT_PROBE_DEG_S = 6.0
 BELT_CLEAR_TILT_STEP = "J1 tilts the arm's plane off the belt (five-bar limp, wrist braked)"
 BELT_CLEAR_LIFT_STEP = "J2 and C1 lift the wrist off the belt together (J1 held)"
 BELT_CLEAR_TILT_AGAIN_STEP = "J1 tilts the arm's plane again (five-bar limp, wrist braked)"
@@ -448,7 +460,9 @@ class FullArmRoutine(FullArmHome):
             # the probes' own checks (BELT_PROBE_WHY): the clearing moves only after a jam, the five-bar only once J2 runs free
             route, value = self._belt_route(so_far)
             if route == "plan":
-                return {"plain": self._fivebar_first, "clear": self._fivebar_clear}.get(value)
+                if value == "clear":
+                    return self._clear_for(self._fivebar_clear, so_far)
+                return self._fivebar_first if value == "plain" else None
             fold = value
         elif fold and len(so_far) == 1:
             # the fold's own check (CLAW_LIFT_CHECK's WHY): the rest of the five-bar runs only once J2 has carried the folded arm
@@ -477,8 +491,8 @@ class FullArmRoutine(FullArmHome):
         return replace(sequence, steps=sequence.steps[first:])
 
     def _belt_probe(self, sequence: JointCommandSequence) -> JointCommandSequence:
-        """The probe (BELT_PROBE_WHY): the five-bar's steps up to its stock limp-crank J2 seek, that seek renamed and also ending
-        where J2 presses its cap at under half its pace."""
+        """The probe (BELT_PROBE_WHY): the five-bar's steps up to its stock limp-crank J2 seek, that seek renamed, bounded, slower and
+        softer (BELT_PROBE_DEG, _DEG_S, _CAP_NM), also ending where J2 presses its cap at under half its pace."""
         steps = list(sequence.steps)
         names = [st.name for st in steps]
         at = names.index(FIVEBAR_LIMP_SEEK_STEP)
@@ -487,21 +501,44 @@ class FullArmRoutine(FullArmHome):
         # WHY the PD's sag under the cap, not the stock stall's lead, and a 0.05 s dwell (twin, seed 20261207 start 9): the jammed J2
         # reached its 10 N.m cap with 26 deg of lead (the stock stall needs 28.4), crept at 2-7 deg/s while the lead grew, and broke
         # loose to 189 deg/s before a 0.2 s dwell under half pace held
-        cap = BELT_PROBE_CAP_NM
-        j2p = replace(j2, max_effort=cap)
-        jam = Stall(joint=J2, lead=cap / five.BOARD_KP_NM_PER_RAD[J2], speed=0.5 * float(j2.speed), dwell=0.05)
+        cap, pace, dist = BELT_PROBE_CAP_NM, math.radians(BELT_PROBE_DEG_S), math.radians(BELT_PROBE_DEG)
+        j2p = replace(j2, max_effort=cap, speed=pace, distance=dist)
+        jam = Stall(joint=J2, lead=cap / five.BOARD_KP_NM_PER_RAD[J2], speed=0.5 * pace, dwell=0.05)
+        extra = (Elapsed(duration=dist / pace + BELT_CLEAR_SETTLE_S),)
         probe = replace(seek, name=BELT_PROBE_STEP, commands=tuple(j2p if c.joint == J2 else c for c in seek.commands),
-                        done_when=(*seek.done_when, jam), define_position={})
+                        done_when=(*seek.done_when, jam, *extra), define_position={})
         return replace(sequence, steps=tuple(steps[:at] + [probe]), name=sequence.name + " - its J2 probe")
 
     def _clear_phase(self, sequence: JointCommandSequence) -> JointCommandSequence:
-        """After a jam: the clearing moves, the J2 re-hold with C1 held, and the probe again (BELT_PROBE_AGAIN_STEP's WHY)."""
+        """After a jam: the clearing moves, the J2 re-hold with C1 held, the probe again - a bounded move, BELT_PROBE_AGAIN_DEG - and J1
+        back to where it began (BELT_J1_BACK_WHY; its target is the probe phase's own J1 reading, set by ``_clear_for``)."""
         cleared = self._after_probe(self._clear_belt(sequence))
         names = [st.name for st in cleared.steps]
         at = names.index(FIVEBAR_LIMP_SEEK_STEP)
         probe = self._belt_probe(replace(cleared, steps=cleared.steps[:at + 1])).steps[-1]
-        return replace(cleared, steps=tuple(cleared.steps[:at]) + (replace(probe, name=BELT_PROBE_AGAIN_STEP),),
-                       name=cleared.name + " - the belt cleared")
+        j2 = next(c for c in probe.commands if c.joint == J2)
+        again = math.radians(BELT_PROBE_AGAIN_DEG)
+        bounded = replace(j2, distance=again)
+        probe = replace(probe, name=BELT_PROBE_AGAIN_STEP, commands=tuple(bounded if c.joint == J2 else c for c in probe.commands),
+                        done_when=(*(d for d in probe.done_when if not isinstance(d, Elapsed)),
+                                   Elapsed(duration=again / float(j2.speed) + BELT_CLEAR_SETTLE_S)))
+        rehold = cleared.steps[at - 1]
+        speed = math.radians(BELT_CLEAR_TILT_DEG_S)
+        back_for = 2.0 * math.radians(BELT_CLEAR_TILT_DEG) / speed + BELT_CLEAR_SETTLE_S
+        stall = Stall(joint=J1, lead=math.radians(BELT_CLEAR_TILT_STALL_LEAD_DEG), speed=math.radians(BELT_CLEAR_TILT_STALL_DEG_S), dwell=0.05)
+        back = replace(rehold, name=BELT_J1_BACK_STEP, define_position={}, timeout=back_for + 2.0,
+                       commands=tuple(JointCommand.to(J1, 0.0, speed=speed, max_effort=J1_HOLD_CAP_NM) if c.joint == J1 else
+                                      JointCommand.hold(J2, max_effort=10.0) if c.joint == J2 else c for c in rehold.commands),
+                       done_when=(stall, Reached(joints=(J1,), tolerance=math.radians(1.0), speed=0.02, dwell=0.2),
+                                  Elapsed(duration=back_for)))
+        return replace(cleared, steps=tuple(cleared.steps[:at]) + (probe, back), name=cleared.name + " - the belt cleared")
+
+    def _clear_for(self, template: JointCommandSequence, so_far: Sequence[Phase]) -> JointCommandSequence:
+        """The clear phase with J1's way back aimed at J1's reading when the probe phase began (raw: nothing is defined yet)."""
+        start = float(so_far[0].log["position"][0][list(so_far[0].sequence.joint_names).index(J1)])
+        steps = tuple(replace(st, commands=tuple(replace(c, position=start) if c.joint == J1 else c for c in st.commands))
+                      if st.name == BELT_J1_BACK_STEP else st for st in template.steps)
+        return replace(template, steps=steps)
 
     def _belt_route(self, so_far: Sequence[Phase]) -> tuple[str, object]:
         """Where a belt-clearing five-bar is after ``so_far`` (BELT_PROBE_WHY): ("plan", "plain" | "clear" | None) while its probe
