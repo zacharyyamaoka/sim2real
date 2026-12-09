@@ -242,8 +242,28 @@ CLAW_LIFT_MIN_DEG = 30.0
 # then refuses. J1 tilting the arm's plane 30 deg lifts a wrist ~0.57 m under the shoulder by ~7 cm and slides it along the edge, off it.
 # Order: tilt (a hooked wrist comes off; a claw-down one is held by its 14 N of friction and the J1 stall ends the tilt), lift, tilt again
 # (the lifted claw-down arm now tilts; a hooked one tilts on, 60 deg total, both homed). Every move is relative (nothing is known before
-# the defines), nothing is defined, and the stock limp-crank J2 seek and the witness run after it as before. Measured on the twin: the
+# the defines), nothing is defined, and the stock limp-crank J2 seek and the witness run after it as before. Only after a jam
+# (BELT_PROBE_WHY): run on every start the moves flung the braked wrist into phase-1 strikes on starts the stock row homed cleanly. Measured on the twin: the
 # lift alone or the tilt alone leaves one class failing; lift first hooks Y harder; tilt first at J1's hold cap springs X (92 deg/s).
+# BELT_PROBE_WHY (the homing lane's review, 2026-12-09): clearing on every start (fc61048) flung the braked wrist with the tilting
+# plane on starts the stock row homed cleanly - 5 per seed then struck L2 in phase 1's W1 park touch past the wrist's 86 deg/s ceiling,
+# and one timed out. So the clearing runs only where it is needed: phase 0 first runs the stock limp-crank J2 seek alone as a probe,
+# with one more done-when - J2 presses its cap (the stock lead) at under half its pace: the belt holds it - so a jam ends there instead
+# of creeping until it springs. Fallen starts rest 110-160 deg under J2's upper stop (CLAW_LIFT_MIN_DEG's measurement, the same
+# READY-neighbourhood falls), and every jam seen stalled within 5 deg (class X at J2 -25, class Y at -3): a probe that carried J2 under
+# BELT_JAM_TRAVEL_DEG met the belt. Then the stock five-bar runs (its own J2 seek stalls at once on the stop the probe reached), with the
+# clearing moves before it only after a jam. Nothing is defined in the probe.
+BELT_PROBE_STEP = "J2 seeks as a probe (C1 unpowered)"
+BELT_PROBE_AGAIN_STEP = "J2 seeks as a probe again, the belt cleared (C1 unpowered)"
+# WHY a second probe after the clearing moves, and a named refusal when it jams too (twin, bench start 60 of seed 20261206): a lift that
+# ended on its stall before the housing came free left the arm on the belt; the stock seek then jammed and the C1 seek sprang J2 to
+# 216 deg/s. Clearing is tried once; an arm the belt still holds is held there and refused, nothing defined.
+BELT_JAM_TRAVEL_DEG = 30.0
+# WHY the probe presses at 6 N.m, not the stock seek's 10 (twin, bench start 84 of seed 20261206): a jam that slips before J2 reaches its
+# cap springs it from whatever it pressed with - 92 deg/s at 10 N.m; at 6 it homes. The free arm needs under ~5 N.m to rise (the comp's
+# feed-forward at the stop is 4.94); a probe the arm's weight slows past 30 deg of travel is read as free and the stock seek, at 10,
+# carries it on.
+BELT_PROBE_CAP_NM = 6.0
 BELT_CLEAR_TILT_STEP = "J1 tilts the arm's plane off the belt (five-bar limp, wrist braked)"
 BELT_CLEAR_LIFT_STEP = "J2 and C1 lift the wrist off the belt together (J1 held)"
 BELT_CLEAR_TILT_AGAIN_STEP = "J1 tilts the arm's plane again (five-bar limp, wrist braked)"
@@ -267,9 +287,11 @@ BELT_CLEAR_LIFT_J2_CAP_NM = 4.0
 BELT_CLEAR_LIFT_C1_CAP_NM = 10.0
 # BELT_CLEAR_LIFT_STALL_WHY (twin, bench starts 21 / 59 at the full bench): a lift the tilted arm's wrist drags along the belt jams, its
 # setpoint runs on, and the release sprang J2 to 98 / C1 to 93 deg/s (start 59's C1 slid at ~10 deg/s at its cap first). The lift ends
-# where a joint lags its setpoint by half the PD's sag under its cap while slower than its own pace (C1 59 sprang with 17 deg of lead,
-# under cap / kp = 18: the board's PD presses the cap before its lead reaches that); nothing after it relies on how far it got.
-BELT_CLEAR_LIFT_STALL_SAG_FRACTION = 0.75
+# where a joint lags its setpoint by 0.6 of the PD's sag under its cap while slower than its own pace (C1 59 sprang with 17 deg of
+# lead, under cap / kp = 18: the board's PD presses the cap before its lead reaches that; behind the J2 probe, start 2's C1 sprang to
+# 88 deg/s from 13.6 deg at 0.75); nothing after it relies on how far it got - a lift that stopped short leaves the second probe to
+# refuse (starts 2 and 60). Tried and dropped there: J2 backing off the probe's press first, and a second lift (neither freed 2 or 60).
+BELT_CLEAR_LIFT_STALL_SAG_FRACTION = 0.6
 BELT_CLEAR_SETTLE_S = 1.0
 
 
@@ -346,7 +368,8 @@ class FullArmRoutine(FullArmHome):
     # the claw off the belt while L1 passes straight down (CLAW_FOLD_WHY): W1 folds the claw onto the forearm before J2's first seek,
     # J2 seeks with it folded, W1 untucks 135 deg with J2 on its stop, then J2's stock seek (the witness's limp reading) runs again
     claw_fold: bool = False
-    # the five-bar clears the belt before J2's first seek (BELT_CLEAR_WHY): J1 tilts, J2 + C1 lift the wrist, J1 tilts again
+    # the five-bar probes with J2 first and clears the belt only after a jam (BELT_PROBE_WHY, BELT_CLEAR_WHY): J1 tilts, J2 + C1 lift
+    # the wrist, J1 tilts again, J2 probes again (an arm the belt still holds is refused)
     belt_clear: bool = False
     evidence_plan: list = field(default_factory=list)
 
@@ -400,7 +423,10 @@ class FullArmRoutine(FullArmHome):
             sequence = super().plan(prior, [])
             head = None
             if self.belt_clear:
-                sequence = self._clear_belt(sequence)
+                if self.claw_fold:
+                    raise ValueError("belt_clear and claw_fold are two answers to the same belt; a row takes one")
+                head = self._belt_probe(sequence)
+                self._fivebar_clear = self._clear_phase(sequence)
             if self.claw_fold:
                 head, sequence = self._fold_claw(sequence)
             names = [s.name for s in sequence.steps]
@@ -411,12 +437,20 @@ class FullArmRoutine(FullArmHome):
                         and not n.startswith(("J1 seeks", "J1 to home"))), len(names))
             self._fivebar_walk = replace(sequence, steps=sequence.steps[cut:], name=sequence.name + " - its walk")
             self._fivebar_first = replace(sequence, steps=sequence.steps[:cut])
+            if self.belt_clear:
+                self._fivebar_first = self._after_probe(self._fivebar_first)
             return head if head is not None else self._fivebar_first
         if any(phase is None for phase in so_far):
             # a placeholder (routine_check.preplan, rack_plan): "phase 1 from the count alone" - the claw and the wrist
             return self._phase1_at_target(prior)
         fold = 1 if self.claw_fold else 0
-        if fold and len(so_far) == 1:
+        if self.belt_clear:
+            # the probes' own checks (BELT_PROBE_WHY): the clearing moves only after a jam, the five-bar only once J2 runs free
+            route, value = self._belt_route(so_far)
+            if route == "plan":
+                return {"plain": self._fivebar_first, "clear": self._fivebar_clear}.get(value)
+            fold = value
+        elif fold and len(so_far) == 1:
             # the fold's own check (CLAW_LIFT_CHECK's WHY): the rest of the five-bar runs only once J2 has carried the folded arm
             return self._fivebar_first if self._claw_lifted(so_far[0]) else None
         k = len(so_far) - fold
@@ -427,6 +461,78 @@ class FullArmRoutine(FullArmHome):
         if k == 2 and self._fivebar_walk.steps:
             return self._phase1_at_target(prior)
         return None
+
+    def _first_phase(self, sequence: JointCommandSequence) -> JointCommandSequence:
+        names = [st.name for st in sequence.steps]
+        cut = next((i for i, n in enumerate(names) if i > names.index(FIVEBAR_C1_SEEK_STEP)
+                    and not n.startswith(("J1 seeks", "J1 to home"))), len(names))
+        return replace(sequence, steps=sequence.steps[:cut])
+
+    def _after_probe(self, sequence: JointCommandSequence) -> JointCommandSequence:
+        """A five-bar phase that follows the probe: its steps from the clearing moves or the J2 re-hold on. WHY (twin, the probe's
+        first subset): the stock phase opens with 'J1 holds', J2 and C1 limp for 0.3 s - behind a probe that left J2 pressing its upper
+        stop the arm fell from it and the re-hold caught it at 510 deg/s."""
+        names = [st.name for st in sequence.steps]
+        first = next(i for i, n in enumerate(names) if n == BELT_CLEAR_TILT_STEP or n.startswith("re-hold"))
+        return replace(sequence, steps=sequence.steps[first:])
+
+    def _belt_probe(self, sequence: JointCommandSequence) -> JointCommandSequence:
+        """The probe (BELT_PROBE_WHY): the five-bar's steps up to its stock limp-crank J2 seek, that seek renamed and also ending
+        where J2 presses its cap at under half its pace."""
+        steps = list(sequence.steps)
+        names = [st.name for st in steps]
+        at = names.index(FIVEBAR_LIMP_SEEK_STEP)
+        seek = steps[at]
+        j2 = next(c for c in seek.commands if c.joint == J2)
+        # WHY the PD's sag under the cap, not the stock stall's lead, and a 0.05 s dwell (twin, seed 20261207 start 9): the jammed J2
+        # reached its 10 N.m cap with 26 deg of lead (the stock stall needs 28.4), crept at 2-7 deg/s while the lead grew, and broke
+        # loose to 189 deg/s before a 0.2 s dwell under half pace held
+        cap = BELT_PROBE_CAP_NM
+        j2p = replace(j2, max_effort=cap)
+        jam = Stall(joint=J2, lead=cap / five.BOARD_KP_NM_PER_RAD[J2], speed=0.5 * float(j2.speed), dwell=0.05)
+        probe = replace(seek, name=BELT_PROBE_STEP, commands=tuple(j2p if c.joint == J2 else c for c in seek.commands),
+                        done_when=(*seek.done_when, jam), define_position={})
+        return replace(sequence, steps=tuple(steps[:at] + [probe]), name=sequence.name + " - its J2 probe")
+
+    def _clear_phase(self, sequence: JointCommandSequence) -> JointCommandSequence:
+        """After a jam: the clearing moves, the J2 re-hold with C1 held, and the probe again (BELT_PROBE_AGAIN_STEP's WHY)."""
+        cleared = self._after_probe(self._clear_belt(sequence))
+        names = [st.name for st in cleared.steps]
+        at = names.index(FIVEBAR_LIMP_SEEK_STEP)
+        probe = self._belt_probe(replace(cleared, steps=cleared.steps[:at + 1])).steps[-1]
+        return replace(cleared, steps=tuple(cleared.steps[:at]) + (replace(probe, name=BELT_PROBE_AGAIN_STEP),),
+                       name=cleared.name + " - the belt cleared")
+
+    def _belt_route(self, so_far: Sequence[Phase]) -> tuple[str, object]:
+        """Where a belt-clearing five-bar is after ``so_far`` (BELT_PROBE_WHY): ("plan", "plain" | "clear" | None) while its probe
+        phases decide what runs next (None: refused, the belt still holds it), else ("past", how many probe phases ran)."""
+        n = len(so_far)
+        if n == 1:
+            jammed = self._belt_jammed(so_far[0], BELT_PROBE_STEP)
+            self._belt_pre = 2 if jammed else 1
+            self.notes["belt_cleared"] = jammed
+            return "plan", "clear" if jammed else "plain"
+        if n == 2 and getattr(self, "_belt_pre", 1) == 2:
+            if self._belt_jammed(so_far[1], BELT_PROBE_AGAIN_STEP):
+                self.notes["belt_still_jammed"] = self.notes.get("belt_probe_again_travel_deg")
+                return "plan", None
+            return "plan", "plain"
+        return "past", getattr(self, "_belt_pre", 1)
+
+    def _jammed_travel(self, travel_rad: float) -> bool:
+        return math.degrees(travel_rad) < BELT_JAM_TRAVEL_DEG
+
+    def _belt_jammed(self, phase: Phase, step: str) -> bool:
+        """Did the probe ``step`` carry J2 under BELT_JAM_TRAVEL_DEG (BELT_PROBE_WHY)? A note either way."""
+        ends = five.step_ends(project(phase, FIVEBAR))
+        names = list(ends)
+        if step not in ends:
+            return True  # the probe never ended (the phase aborted): nothing to read a free J2 from
+        before = names[names.index(step) - 1]
+        travel = ends[step].raw[J2] - ends[before].raw[J2]
+        key = "belt_probe_travel_deg" if step == BELT_PROBE_STEP else "belt_probe_again_travel_deg"
+        self.notes[key] = round(math.degrees(travel), 2)
+        return self._jammed_travel(travel)
 
     def _claw_lifted(self, phase: Phase) -> bool:
         """Did J2 carry the folded arm off the belt (CLAW_LIFT_MIN_DEG's WHY)? A note either way."""
@@ -667,6 +773,9 @@ class FullArmRoutine(FullArmHome):
         if "claw_fold_refused" in self.notes:
             raise HomingRefused(f"claw fold: J2's folded seek carried the arm {self.notes['claw_fold_refused']:+.1f} deg (under "
                                 f"{CLAW_LIFT_MIN_DEG:g}) - the claw is caught on the belt; held there, nothing defined, W1 not driven back over it")
+        if "belt_still_jammed" in self.notes:
+            raise HomingRefused(f"belt clear: after the clearing moves J2's probe still carried the arm {self.notes['belt_still_jammed']:+.1f} deg "
+                                f"(under {BELT_JAM_TRAVEL_DEG:g}) - the belt holds it; held there, nothing defined")
         if "fivebar_witness_refused" in self.notes:
             raise HomingRefused(f"five-bar witness: the crank travelled {self.notes['fivebar_witness_refused']:+.1f} deg off what its stops give "
                                 f"from its limp rest to its stall (tolerance {FIVEBAR_WITNESS_TOL_DEG:g}) - a stall short of the stops, "
@@ -676,7 +785,7 @@ class FullArmRoutine(FullArmHome):
         if not self.fivebar_table and prior.table is not None:
             kept = tuple(e for e in prior.table.entries if e.joint not in FIVEBAR)
             five_prior = replace(prior, table=BacklashTable(kept) if kept else None)
-        fold = 1 if self.claw_fold and not self.wrist_only else 0
+        fold = (getattr(self, "_belt_pre", 1) if self.belt_clear else 1 if self.claw_fold else 0) if not self.wrist_only else 0
         fivebar = self.fivebar.observe(five_prior, [project(phases[fold], FIVEBAR)])
         # the five-bar's stalls were read in its own phase (the second one when the claw was folded first)
         self.references = [(fold + r[0], *r[1:]) for r in self.fivebar.references]

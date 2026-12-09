@@ -136,7 +136,11 @@ def preplan(rows) -> dict:
         walk = procedure._fivebar_walk if getattr(procedure, "fivebar_witness", False) else None
         # a folded-claw five-bar (fullarm_routine.FullArmRoutine.claw_fold) runs the rest of its five-bar as a phase of its own after the fold
         fold_rest = procedure._fivebar_first if getattr(procedure, "claw_fold", False) else None
-        out[row] = {"sequences": [first, second], "fivebar_walk": walk, "fivebar_after_fold": fold_rest,
+        # a belt-clearing five-bar (fullarm_routine.FullArmRoutine.belt_clear) probes with J2 first, then runs its five-bar plain or
+        # with the clearing moves (BELT_PROBE_WHY)
+        after_probe = ({"plain": procedure._fivebar_first, "clear": procedure._fivebar_clear} if getattr(procedure, "belt_clear", False)
+                       else None)
+        out[row] = {"sequences": [first, second], "fivebar_walk": walk, "fivebar_after_fold": fold_rest, "fivebar_after_probe": after_probe,
                     "evidence_plan": list(getattr(procedure, "evidence_plan", [])),
                     "notes": copy.deepcopy(dict(procedure.notes))}
     return out
@@ -163,6 +167,7 @@ class Preplanned:
         self.sequences = list(plan["sequences"])  # phase 0 (the five-bar), phase 1 (the claw and the wrist)
         self.walk = plan.get("fivebar_walk")  # a witnessed five-bar's walk to READY, between the two
         self.plan_dict_rest = plan.get("fivebar_after_fold")  # a folded claw's five-bar after its fold, between the head and the walk
+        self.after_probe = plan.get("fivebar_after_probe")  # {"plain", "clear"}: a belt-clearing five-bar's phases after its J2 probe
         if hasattr(procedure, "evidence_plan"):
             procedure.evidence_plan = list(plan["evidence_plan"])
         procedure.notes.update(copy.deepcopy(plan["notes"]))
@@ -191,6 +196,13 @@ class Preplanned:
             if k == 1:
                 return rest if self.procedure._claw_lifted(so_far[0]) else None
             k, so_far = k - 1, so_far[1:]
+        if self.after_probe is not None and k >= 1:
+            # the J2 probe ran first: the five-bar plain, or the belt-clearing moves and a second probe after a jam (the procedure's
+            # own checks, fullarm_routine.FullArmRoutine._belt_route)
+            route, value = self.procedure._belt_route(so_far)
+            if route == "plan":
+                return self.after_probe.get(value) if value else None
+            k, so_far = k - value, so_far[value:]
         if getattr(self.procedure, "fivebar_witness", False) and self.walk is not None and k >= 1:
             # the witnessed five-bar walks to READY as a phase of its own, only when its witness passes (observe says why it did not)
             if k == 1:

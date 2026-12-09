@@ -1074,11 +1074,18 @@ def test_the_stock_j1_rows_clear_the_belt_only_when_j2s_first_seek_jams():
         assert not any(s.define_position for s in probe.steps)
         probe_seek = probe.steps[-1]
         stock_seek = next(s for s in stock_first.steps if s.name == fr.FIVEBAR_LIMP_SEEK_STEP)
-        assert [c.to_dict() for c in probe_seek.commands] == [c.to_dict() for c in stock_seek.commands]
+        stock_cmds = {c.joint: c.to_dict() for c in stock_seek.commands}
+        probe_cmds = {c.joint: c.to_dict() for c in probe_seek.commands}
+        assert probe_cmds[J2] == {**stock_cmds[J2], "max_effort": fr.BELT_PROBE_CAP_NM}
+        assert {j: v for j, v in probe_cmds.items() if j != J2} == {j: v for j, v in stock_cmds.items() if j != J2}
         jam = [d for d in probe_seek.done_when if isinstance(d, Stall) and d.joint == J2 and d.speed > 0.01]
         assert jam and jam[0].speed == pytest.approx(0.5 * float({c.joint: c for c in stock_seek.commands}[J2].speed))
-        plain, cleared = procedure._fivebar_first, procedure._fivebar_first_cleared
-        assert [s.name for s in plain.steps] == [s.name for s in stock_first.steps], "not jammed: the stock five-bar, unchanged"
+        plain, cleared = procedure._fivebar_first, procedure._fivebar_clear
+        assert [s.name for s in cleared.steps][-1] == fr.BELT_PROBE_AGAIN_STEP
+        stock_names = [s.name for s in stock_first.steps]
+        # not jammed: the stock five-bar from its J2 re-hold on ('J1 holds' lets J2 go limp: off the stop the probe reached)
+        assert [s.name for s in plain.steps] == stock_names[stock_names.index(fr.FIVEBAR_LIMP_SEEK_STEP) - 1:]
+        assert all(c.mode != "limp" for s in (plain.steps[0], cleared.steps[0]) for c in s.commands if c.joint == J2)
         cnames = [s.name for s in cleared.steps]
         at = cnames.index(fr.BELT_CLEAR_TILT_STEP)
         assert cnames[at:at + 3] == [fr.BELT_CLEAR_TILT_STEP, fr.BELT_CLEAR_LIFT_STEP, fr.BELT_CLEAR_TILT_AGAIN_STEP], cnames
@@ -1093,10 +1100,10 @@ def test_the_stock_j1_rows_clear_the_belt_only_when_j2s_first_seek_jams():
         assert math.degrees(float(lift[J2].distance)) == pytest.approx(-fr.BELT_CLEAR_LIFT_J2_DEG)
         assert math.degrees(float(lift[C1].distance)) == pytest.approx(-fr.BELT_CLEAR_LIFT_C1_DEG)
         assert float(lift[J2].max_effort) == pytest.approx(fr.BELT_CLEAR_LIFT_J2_CAP_NM)
-        for seq in (plain, cleared):
-            seq_names = [s.name for s in seq.steps]
-            assert not any(s.define_position for s in seq.steps[:seq_names.index(fr.FIVEBAR_C1_SEEK_STEP)])
-            assert {c.joint: c for c in seq.steps[seq_names.index(fr.FIVEBAR_LIMP_SEEK_STEP)].commands}[C1].mode == "limp"
+        assert not any(s.define_position for s in cleared.steps)
+        plain_names = [s.name for s in plain.steps]
+        assert not any(s.define_position for s in plain.steps[:plain_names.index(fr.FIVEBAR_C1_SEEK_STEP)])
+        assert {c.joint: c for c in plain.steps[plain_names.index(fr.FIVEBAR_LIMP_SEEK_STEP)].commands}[C1].mode == "limp"
     assert not fr.make_row("park_first+witness+J1 @ READY, claw folded").belt_clear
 
 
@@ -1118,3 +1125,13 @@ def test_a_start_hooked_on_the_belt_edge_homes_and_nothing_springs():
     _no_joint_over_its_ceiling(report)
     assert report["outcome_class"] == "homed", (report["outcome"], report.get("zero_error_deg"))
     assert max(abs(v) for v in report["zero_error_deg"].values() if v is not None) <= ruler.GATE_DEG
+
+
+def test_an_arm_the_belt_still_holds_after_the_clearing_moves_is_a_named_refusal():
+    from sim2real.sim.homing import fullarm_routine as fr
+    from sim2real.sim.homing.procedures import HomingRefused
+
+    procedure = fr.make_row("park_first+witness+J1 @ READY")
+    procedure.notes["belt_still_jammed"] = 2.5
+    with pytest.raises(HomingRefused, match="belt clear"):
+        procedure.observe(None, [])
