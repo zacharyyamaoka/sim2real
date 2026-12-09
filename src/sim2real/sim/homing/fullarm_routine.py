@@ -231,6 +231,38 @@ CLAW_BACKOFF_DEG = 45.0
 # folded seek stalls where it began; driving W1 back over the belt from there sprang it to 190-260 deg/s. Fallen starts lie 110-160 deg
 # below J2's stop, so a folded seek that carried J2 less than this has met the belt, not the stop: hold, define nothing, refuse.
 CLAW_LIFT_MIN_DEG = 30.0
+# -- the five-bar clears the belt before J2's first seek (homing, 2026-12-08; FullArmRoutine.belt_clear) ----------------------------------
+# BELT_CLEAR_WHY: after power is lost near READY the stock row failed 17 of seed 20261206's 94 placeable starts, all from two rests.
+# Class X (10): the claw down, J2 -32..-20, the W2 housing flat on the belt (mu 1, ~14 N of the arm's 20 N on it). J2's seek lowers the
+# elbow 24 mm through L1's straight-down; the housing jams, J2 presses at its cap with its lead winding up and springs at 91-176 deg/s
+# when the housing slips. No single joint moves the jammed arm (J2 or C1 alone stall at their caps both ways: any one motion drags the
+# housing along the belt), but J2 -20 with C1 -50 together (C1 2.5x faster) raises the elbow while L2 swings the housing back under it -
+# the contact moves up, so it opens instead of sliding (twin: off the belt 1.2 s in, J2 <= 2.8 N.m, C1 <= 10). Class Y (7): J2 -6..-3,
+# the wrist hooked over the belt's near edge with the five-bar at its toggle: J2 and C1 bind at their caps whatever the mix, the witness
+# then refuses. J1 tilting the arm's plane 30 deg lifts a wrist ~0.57 m under the shoulder by ~7 cm and slides it along the edge, off it.
+# Order: tilt (a hooked wrist comes off; a claw-down one is held by its 14 N of friction and the J1 stall ends the tilt), lift, tilt again
+# (the lifted claw-down arm now tilts; a hooked one tilts on, 60 deg total, both homed). Every move is relative (nothing is known before
+# the defines), nothing is defined, and the stock limp-crank J2 seek and the witness run after it as before. Measured on the twin: the
+# lift alone or the tilt alone leaves one class failing; lift first hooks Y harder; tilt first at J1's hold cap springs X (92 deg/s).
+BELT_CLEAR_TILT_STEP = "J1 tilts the arm's plane off the belt (five-bar limp, wrist braked)"
+BELT_CLEAR_LIFT_STEP = "J2 and C1 lift the wrist off the belt together (J1 held)"
+BELT_CLEAR_TILT_AGAIN_STEP = "J1 tilts the arm's plane again (five-bar limp, wrist braked)"
+BELT_CLEAR_TILT_DEG = 30.0
+BELT_CLEAR_TILT_DEG_S = 10.0
+# WHY a stall on the tilts (twin, bench start 3): a tilt whose wrist the belt holds creeps, then lets go with J1's setpoint 30 deg ahead
+# and J1 springs to 88-92 deg/s (its 86 deg/s runaway stop). J1's rack PD (kp 445 N.m/rad) presses its 7 N.m cap with ~1 deg of lead, so
+# 2 deg of lead at under 3 deg/s is the belt holding it: the tilt ends there, never springs.
+BELT_CLEAR_TILT_STALL_LEAD_DEG = 2.0
+BELT_CLEAR_TILT_STALL_DEG_S = 3.0
+BELT_CLEAR_LIFT_J2_DEG = 20.0
+BELT_CLEAR_LIFT_C1_DEG = 50.0
+BELT_CLEAR_LIFT_J2_DEG_S = 6.0
+BELT_CLEAR_LIFT_C1_DEG_S = 15.0
+# WHY J2 at 4 N.m in the lift (twin): the claw-down lift needs <= 2.8 N.m on J2; at the stock 10 the lift drove a hooked (Y) arm deeper
+# into its toggle and the second tilt then stuck and sprang J1
+BELT_CLEAR_LIFT_J2_CAP_NM = 4.0
+BELT_CLEAR_LIFT_C1_CAP_NM = 10.0
+BELT_CLEAR_SETTLE_S = 1.0
 
 
 def fivebar_witness_travel_deg(comp: str = DEFAULT_COMP) -> float:
@@ -306,6 +338,8 @@ class FullArmRoutine(FullArmHome):
     # the claw off the belt while L1 passes straight down (CLAW_FOLD_WHY): W1 folds the claw onto the forearm before J2's first seek,
     # J2 seeks with it folded, W1 untucks 135 deg with J2 on its stop, then J2's stock seek (the witness's limp reading) runs again
     claw_fold: bool = False
+    # the five-bar clears the belt before J2's first seek (BELT_CLEAR_WHY): J1 tilts, J2 + C1 lift the wrist, J1 tilts again
+    belt_clear: bool = False
     evidence_plan: list = field(default_factory=list)
 
     def __post_init__(self):
@@ -357,6 +391,8 @@ class FullArmRoutine(FullArmHome):
         if not so_far:
             sequence = super().plan(prior, [])
             head = None
+            if self.belt_clear:
+                sequence = self._clear_belt(sequence)
             if self.claw_fold:
                 head, sequence = self._fold_claw(sequence)
             names = [s.name for s in sequence.steps]
@@ -424,6 +460,40 @@ class FullArmRoutine(FullArmHome):
         settle = replace(rehold, name=rehold.name.replace("before:", "after the untuck, before:"))
         head = replace(sequence, steps=tuple(steps[:at] + [fold, folded]), name=sequence.name + " - the claw folded off the belt")
         return head, replace(sequence, steps=tuple([backoff, untuck, settle] + steps[at:]))
+
+    def _clear_belt(self, sequence: JointCommandSequence) -> JointCommandSequence:
+        """The five-bar's sequence with the belt-clearing moves (BELT_CLEAR_WHY) right before the stock J2 re-hold, built on that
+        re-hold's commands (J1 held, J2 held, C1 limp, the wrist and the claw braked), and C1 held through the re-hold that follows so
+        the lifted L2 is set down only by the stock limp-crank seek."""
+        steps = list(sequence.steps)
+        names = [st.name for st in steps]
+        at = names.index(FIVEBAR_LIMP_SEEK_STEP)
+        if at == 0 or not names[at - 1].startswith("re-hold"):
+            raise RuntimeError(f"the five-bar sequence has no J2 re-hold right before {FIVEBAR_LIMP_SEEK_STEP!r}")
+        rehold = steps[at - 1]
+
+        def step(name: str, duration: float, done=(), **joints: JointCommand) -> JointCommandStep:
+            commands = tuple(joints.get(c.joint, c) for c in rehold.commands)
+            return replace(rehold, name=name, commands=commands, done_when=(*done, Elapsed(duration=duration)), timeout=duration + 2.0,
+                           define_position={})
+
+        tilt = math.radians(BELT_CLEAR_TILT_DEG)
+        tilt_speed = math.radians(BELT_CLEAR_TILT_DEG_S)
+        stall = Stall(joint=J1, lead=math.radians(BELT_CLEAR_TILT_STALL_LEAD_DEG), speed=math.radians(BELT_CLEAR_TILT_STALL_DEG_S), dwell=0.05)
+        tilt_for = tilt / tilt_speed + BELT_CLEAR_SETTLE_S
+        j1 = JointCommand.move_by(J1, self.j1_stop_side * tilt, speed=tilt_speed, max_effort=J1_HOLD_CAP_NM)
+        j2_lift, c1_lift = math.radians(BELT_CLEAR_LIFT_J2_DEG), math.radians(BELT_CLEAR_LIFT_C1_DEG)
+        lift_for = max(BELT_CLEAR_LIFT_J2_DEG / BELT_CLEAR_LIFT_J2_DEG_S, BELT_CLEAR_LIFT_C1_DEG / BELT_CLEAR_LIFT_C1_DEG_S) + BELT_CLEAR_SETTLE_S
+        clear = [
+            step(BELT_CLEAR_TILT_STEP, tilt_for, (stall,), **{J1: j1}),
+            step(BELT_CLEAR_LIFT_STEP, lift_for,
+                 **{J2: JointCommand.move_by(J2, -j2_lift, speed=math.radians(BELT_CLEAR_LIFT_J2_DEG_S), max_effort=BELT_CLEAR_LIFT_J2_CAP_NM),
+                    C1: JointCommand.move_by(C1, -c1_lift, speed=math.radians(BELT_CLEAR_LIFT_C1_DEG_S), max_effort=BELT_CLEAR_LIFT_C1_CAP_NM)}),
+            step(BELT_CLEAR_TILT_AGAIN_STEP, tilt_for, (stall,), **{J1: j1}),
+        ]
+        held = replace(rehold, commands=tuple(JointCommand.hold(C1, max_effort=BELT_CLEAR_LIFT_C1_CAP_NM) if c.joint == C1 else c
+                                              for c in rehold.commands))
+        return replace(sequence, steps=tuple(steps[:at - 1] + clear + [held] + steps[at:]))
 
     def _fivebar_witness(self, prior: ArmPrior, phase: Phase) -> bool:
         """The crank's travel from its limp rest to its stall against the stops' (FIVEBAR_WITNESS_TOL_DEG's WHY); a note either way."""
@@ -698,12 +768,12 @@ ROWS = {
     # is what a single touch needs on a geared joint
     "zach_v1+table @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "needs_table": True},
     # added for Zach's J1 (ruler amendment 5): the recommended routine's two paths with J1 homed at READY before the claw and the wrist
-    "zach_v1+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "home_j1": True, "fivebar_witness": True},
+    "zach_v1+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "home_j1": True, "fivebar_witness": True, "belt_clear": True},
     # the stock row (robot_skills' power-on). The four J1 rows read the five-bar's stall witness before its walk to READY
     # (FIVEBAR_WITNESS_TOL_DEG's WHY): one five-bar phase for all four, so V1 and park_first still command the same until W1's first stall
-    "park_first+witness+J1 @ READY": {"order": "park_first", "touch": "single", "home_j1": True, "fivebar_witness": True},
-    "zach_v1+table+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "needs_table": True, "home_j1": True, "fivebar_witness": True},
-    "park_first+witness+table+J1 @ READY": {"order": "park_first", "touch": "single", "needs_table": True, "home_j1": True, "fivebar_witness": True},
+    "park_first+witness+J1 @ READY": {"order": "park_first", "touch": "single", "home_j1": True, "fivebar_witness": True, "belt_clear": True},
+    "zach_v1+table+J1 @ READY": {"order": "zach_v1", "witness": False, "touch": "single", "needs_table": True, "home_j1": True, "fivebar_witness": True, "belt_clear": True},
+    "park_first+witness+table+J1 @ READY": {"order": "park_first", "touch": "single", "needs_table": True, "home_j1": True, "fivebar_witness": True, "belt_clear": True},
     # the adversarial J1 seeds (the dispatcher, 2026-11-14: "an FF-off or low-cap seed must refuse or flag, never record a stop"): the rack's
     # 22:54 gravity stall rebuilt - J1's feed-forward off, its cap under its load at the stop plus friction (5.5 < 5.2 + 0.74), or both - and
     # the same with the lead rule, which must record the gravity stall (the check that the seed bites: a silent wrong)
