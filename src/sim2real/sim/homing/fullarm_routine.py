@@ -270,12 +270,9 @@ BELT_JAM_TRAVEL_DEG = 30.0
 # feed-forward at the stop is 4.94); a probe the arm's weight slows past 30 deg of travel is read as free and the stock seek, at 10,
 # carries it on.
 BELT_PROBE_CAP_NM = 6.0
-# WHY a slow, bounded probe - 40 deg at 6 deg/s, not the stock seek's 18 deg/s to the stop (twin, seed 20261207 starts 38 / 52): there the
-# housing slipped off the belt a second into the seek and the arm fell toward straight down under gravity with J2's setpoint ahead of it -
-# 102 / 97 deg/s, the same as the stock row whatever the cap. A setpoint that crawls stays behind a falling arm, so the PD brakes the fall;
-# 40 deg is past the 30 that reads the arm as free, and the stock seek carries it on from there.
-BELT_PROBE_DEG = 40.0
-BELT_PROBE_DEG_S = 6.0
+# Tried and dropped (twin, full benches of 92409b9): a probe that crawls 40 deg at 6 deg/s homed seed 20261207's 38 / 52 (the housing
+# slipping off the belt with the stock seek's setpoint ahead: 102 / 97 deg/s) but tripped 4 others mid-probe (91-127 deg/s): the probe
+# keeps the stock seek's pace and distance.
 BELT_CLEAR_TILT_STEP = "J1 tilts the arm's plane off the belt (five-bar limp, wrist braked)"
 BELT_CLEAR_LIFT_STEP = "J2 and C1 lift the wrist off the belt together (J1 held)"
 BELT_CLEAR_TILT_AGAIN_STEP = "J1 tilts the arm's plane again (five-bar limp, wrist braked)"
@@ -491,8 +488,8 @@ class FullArmRoutine(FullArmHome):
         return replace(sequence, steps=sequence.steps[first:])
 
     def _belt_probe(self, sequence: JointCommandSequence) -> JointCommandSequence:
-        """The probe (BELT_PROBE_WHY): the five-bar's steps up to its stock limp-crank J2 seek, that seek renamed, bounded, slower and
-        softer (BELT_PROBE_DEG, _DEG_S, _CAP_NM), also ending where J2 presses its cap at under half its pace."""
+        """The probe (BELT_PROBE_WHY): the five-bar's steps up to its stock limp-crank J2 seek, that seek renamed, at BELT_PROBE_CAP_NM,
+        also ending where J2 presses its cap at under half its pace."""
         steps = list(sequence.steps)
         names = [st.name for st in steps]
         at = names.index(FIVEBAR_LIMP_SEEK_STEP)
@@ -501,10 +498,10 @@ class FullArmRoutine(FullArmHome):
         # WHY the PD's sag under the cap, not the stock stall's lead, and a 0.05 s dwell (twin, seed 20261207 start 9): the jammed J2
         # reached its 10 N.m cap with 26 deg of lead (the stock stall needs 28.4), crept at 2-7 deg/s while the lead grew, and broke
         # loose to 189 deg/s before a 0.2 s dwell under half pace held
-        cap, pace, dist = BELT_PROBE_CAP_NM, math.radians(BELT_PROBE_DEG_S), math.radians(BELT_PROBE_DEG)
-        j2p = replace(j2, max_effort=cap, speed=pace, distance=dist)
+        cap, pace = BELT_PROBE_CAP_NM, float(j2.speed)
+        j2p = replace(j2, max_effort=cap)
         jam = Stall(joint=J2, lead=cap / five.BOARD_KP_NM_PER_RAD[J2], speed=0.5 * pace, dwell=0.05)
-        extra = (Elapsed(duration=dist / pace + BELT_CLEAR_SETTLE_S),)
+        extra = ()
         probe = replace(seek, name=BELT_PROBE_STEP, commands=tuple(j2p if c.joint == J2 else c for c in seek.commands),
                         done_when=(*seek.done_when, jam, *extra), define_position={})
         return replace(sequence, steps=tuple(steps[:at] + [probe]), name=sequence.name + " - its J2 probe")
