@@ -642,7 +642,7 @@ def _diagnose_lines(uuid15: str = "3d5b7053-3d4b-4ec5-82a6-5e78b8e27973", fault:
                   {"record": "status", "path": where, "name": f"fdcanusb 272813EF CAN {can_id}: servo", "level": "ok",
                    "message": "stopped, no fault, 20/20 replies", "values": [{"key": "mode", "value": "stopped (0)"},
                                                                              {"key": "fault", "value": fault}],
-                   "measurements": [{"key": "voltage", "value": 36.5}, {"key": "reply_loss", "value": 0.0}, {"key": "queries", "value": 20}]},
+                   "measurements": [{"key": "voltage", "value": 24.3}, {"key": "reply_loss", "value": 0.0}, {"key": "queries", "value": 20}]},
                   {"record": "status", "path": where, "name": f"fdcanusb 272813EF CAN {can_id}: id", "level": "ok",
                    "message": f"one board answers CAN {can_id}"}]
     return "\n".join(json.dumps(line) for line in lines) + "\n"

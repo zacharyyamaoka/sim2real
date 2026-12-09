@@ -56,12 +56,15 @@ RACK_BUS_LOCK = Path(os.environ.get("RACK_BUS_LOCK", "/home/bam/.cache/rack-comm
 BUS_BUSY_CODES = ("PortBusy", "BusLocked", "LockHeld", "ActionBlocked")  # moteus_servo.diagnostics' refusals: another process holds it
 MOTEUS_SERVO = Path(os.environ.get("MOTEUS_SERVO_DIR", "/home/bam/bam_ws/src/core/mdp/agent/actuators/moteus_servo"))
 RACK_TWIN = Path(os.environ.get("BAM_RACK_TWIN_DIR", "/home/bam/bam_ws/src/dev/bam_rack_twin"))
-# moteus_servo.boot_stamp (bam_ws origin/main; the main checkout here predates it): pinned beside the rack's acceptance evidence, run with a
-# rack runner tree's python (moteus 1.1)
+# moteus_servo.boot_stamp (bam_ws origin/main; the main checkout here predates it): pinned beside the rack's acceptance evidence, read
+# through rack_board_io.py under the rack runner tree's python (moteus 1.1, bam_rack_twin's usb_wake)
 BOOT_STAMP_PIN = Path(os.environ.get("RACK_BOOT_STAMP_PIN", "/archive/datasets/bam_rig/rack_2026-12-02/acceptance_laned/"
                                      "pinned_moteus_servo_*/src/core/mdp/agent/actuators/moteus_servo"))
-BOOT_STAMP_PYTHON = Path(os.environ.get("RACK_BOOT_STAMP_PYTHON", "/archive/datasets/bam_rig/rack_2026-12-02/can15/tree_99c6d3c84/src/dev/"
-                                        "bam_rack_twin/.venv/bin/python"))
+# the rack runner tree (a git archive of bam_ws claude/rack-own-24v-1202 98de9ed7d: the rack's own 24 V supply, the -if01 adapter path and
+# the usb wake; built by lane_e_rt/build_tree.sh): its python runs every rack exchange here
+RACK_TREE = Path(os.environ.get("RACK_RUNNER_TREE", "/archive/datasets/bam_rig/rack_2026-12-09/tree_can11_98de9ed7d"))
+BOOT_STAMP_PYTHON = Path(os.environ.get("RACK_BOOT_STAMP_PYTHON", str(RACK_TREE / "src/dev/bam_rack_twin/.venv/bin/python")))
+BOARD_IO = Path(__file__).with_name("rack_board_io.py")
 EVIDENCE = Path(os.environ.get("RACK_ACCEPTANCE_EVIDENCE", "/archive/datasets/bam_rig/rack_acceptance"))
 # WHY separate roots for the twin: a twin run is not the robot, so it never becomes the deployment's latest.json (which Deployment DB
 # reads as the robot's) nor touches the robot's stamped robot_bt state
@@ -72,6 +75,53 @@ ACTIVITY_REGISTRY = Path(os.environ.get("ROBOT_ACTIVITY_REGISTRY", "/home/bam/.l
                                                                    "bam_robot_activity/bam_robot_activity/robots.py"))
 TWIN_RESULTS = Path(os.environ.get("ROBOT_ACCEPTANCE_TWIN", "~/.local/share/robot_acceptance_twin")).expanduser()
 TWIN_STATE = Path(os.environ.get("ROBOT_BT_STATE_TWIN", "~/.local/share/robot_bt/twin")).expanduser()
+BY_ID_DIR = Path("/dev/serial/by-id")
+
+
+def adapter_path(serial: str, by_id: Path | None = None) -> str:
+    """The rack adapter's tty: ``usb-mjbots_fdcanusb_<serial>-if<NN>``, whichever interface exists, else the legacy ``-if00``.
+
+    WHY (2026-12-09, the pendulum short suite): the rack's fdcanusb 272813EF re-enumerated on 2026-12-04 with gs_usb on interface 0 and
+    its CDC tty on interface 1 (firmware 0.1-20260108+; moteus_servo.fdcanusb_path's rule), so every hard-coded ``-if00`` here pointed
+    at a path that no longer exists (the boot stamp read, so PreflightCheck's READY evidence, could never be read)."""
+    folder = BY_ID_DIR if by_id is None else by_id
+    found = sorted(folder.glob(f"usb-mjbots_fdcanusb_{serial}-if[0-9]*")) if folder.is_dir() else []
+    return str(found[0]) if found else str(folder / f"usb-mjbots_fdcanusb_{serial}-if00")
+
+
+def _pinned_servo() -> Path | None:
+    """The pinned moteus_servo (BOOT_STAMP_PIN, a glob anywhere in its path), the newest pin last; None when absent.
+
+    WHY the whole path (2026-12-09): the old read globbed only the last component, but the wildcard sits in the middle
+    (pinned_moteus_servo_*/src/...), so it always returned the literal pattern, never a folder: every live boot stamp read None and
+    PreflightCheck on the rack refused with "the boards' boot since the READY evidence: unread (bus busy or silent)" (2026-12-03)."""
+    if "*" not in str(BOOT_STAMP_PIN):
+        return BOOT_STAMP_PIN if BOOT_STAMP_PIN.is_dir() else None
+    found = [p for p in sorted(Path(BOOT_STAMP_PIN.anchor).glob(str(BOOT_STAMP_PIN.relative_to(BOOT_STAMP_PIN.anchor)))) if p.is_dir()]
+    return found[-1] if found else None
+
+
+def board_io(verb: str, st: "Station", *, count: int = 1, tries: int = 5, timeout_s: float = 60.0) -> Any:
+    """rack_board_io.py's answer for one board ("stamp": boot stamps; "q": five position reads; "reboot": d reset of a stopped board), or
+    None when the bus stays busy or the board is silent. Reads retry `tries` times; a reboot is sent once."""
+    servo = _pinned_servo()
+    if servo is None or not BOOT_STAMP_PYTHON.exists():
+        return None
+    env = {**{k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"},
+           "PYTHONPATH": f"{servo}/src:{servo}/utils:{RACK_TREE}/src/dev/bam_rack_twin"}
+    command = [str(BOOT_STAMP_PYTHON), str(BOARD_IO), verb, "--port", adapter_path(st.adapter), "--lock", str(RACK_BUS_LOCK),
+               "--can-id", str(st.can_id), "--count", str(count)]
+    for _ in range(1 if verb == "reboot" else tries):
+        try:
+            done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=timeout_s)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        lines = [line for line in done.stdout.splitlines() if line.startswith(("[", "{"))]
+        answer_ = json.loads(lines[-1]) if lines else None
+        if done.returncode == 0 or verb == "reboot":
+            return answer_
+        time.sleep(3)
+    return None
 
 
 # =========================================================================== stations (what is unique to each copy)
@@ -102,7 +152,11 @@ class Station:
     winding_ohm: float
     torque_noise_nm: float
     bus_supply_v: float = 36.0
-    max_bus_voltage_v: float = 44.0
+    max_bus_voltage_v: float = 44.0  # the board's rating (P5's regen ceiling)
+    # the bus at rest (S5): the deployment record's bus_voltage_window_v. WHY (2026-12-09): S5 read low=30 V, the presence check of the
+    # arm's 36 V supply the rack shared 11-28 .. 12-02; since Zach's own 24 V / 600 W supply for the rack (12-02) a healthy board reads
+    # 23.5 V and failed it. The record (bam_ws main records/one-dof-test-rack/deployment.json) is [20, 28]; the high side got tighter.
+    bus_window_v: tuple[float, float] = (20.0, 28.0)
     max_tracking_error_deg: float = 2.0
     winding_cap_c: float = 120.0
     stop_allocation_mrad: float = 3.6
@@ -150,7 +204,7 @@ def _can11() -> Station:
         config={"servo.pid_position.kp": 800.0, "servo.pid_position.ki": 16000.0, "servo.pid_position.kd": 12.0,
                 "servo.max_current_A": 20.0, "motor_position.rotor_to_output_ratio": 0.1, "servo.max_voltage": 46.0},
         tape_rad=-math.pi, tape_leg_s=0.5, kt_nm_a=0.73, winding_ohm=0.2, torque_noise_nm=0.02,
-        bus_supply_v=36.0, max_bus_voltage_v=44.0, max_tracking_error_deg=1.5, winding_cap_c=120.0,
+        bus_supply_v=24.0, max_bus_voltage_v=44.0, max_tracking_error_deg=1.5, winding_cap_c=120.0,
         stop_allocation_mrad=_allocation(module.CAN_ID),
         camera_sign_of_record=1, camera_plumb_offset_deg=-3.2586,
         sources={
@@ -180,7 +234,9 @@ def _can11() -> Station:
             "kt_nm_a": "the 11-30 twin: 8.07 N.m at 11.0 A (REAL_COMMAND.txt)",
             "winding_ohm/winding_cap_c": "agent defaults: no JMC60 winding resistance or cap of record (class B 130 C less 10 C)",
             "torque_noise_nm": "sysid examples/pendulum_can11 world.json noise.torque_nm",
-            "max_bus_voltage_v": "the record's bus window 30-44 V (bam_ws origin/main da8a8bc9e, from the board's rating)",
+            "max_bus_voltage_v": "44 V: the board's rating (moteus r4.11 'Voltage Input: 10-44V'), P5's regen ceiling",
+            "bus_supply_v/bus_window_v": "the rack's own 24 V / 600 W supply (Zach, 2026-12-02); bus at rest [20, 28] V = the record's "
+                                         "bus_voltage_window_v (bam_ws main records/one-dof-test-rack/deployment.json); read 23.5 V 2026-12-09",
             "max_tracking_error_deg": "1.5 deg peak: the rack's frozen pendulum contract (bam_ws src/deployments/pendulum_can11/success.py: 0.5 deg RMS / 1.5 deg peak, ruler v1 2026-11-30). WHY not looser: a DAT gate never sits above the deployment's own ruler",
             "stop_allocation_mrad": "sim2real.cards.servo_gates.STOP_ALLOCATION_MRAD[11]",
         })
@@ -1238,7 +1294,7 @@ def _robot_config(st: Station):
 
     bus = f"fdcanusb:{st.adapter}"
     return RobotConfig.for_hardware(st.deployment, JointTable(bus=bus, joints={st.joint: Servo(can_id=st.can_id)}),
-                                    {bus: f"/dev/serial/by-id/usb-mjbots_fdcanusb_{st.adapter}-if00"})
+                                    {bus: adapter_path(st.adapter)})
 
 
 SPEEDS = (0.1, 0.25, 0.5, 0.75, 1.0)  # robot_skills WarmUpSpeedRamp's rungs
@@ -1605,7 +1661,8 @@ class RackSource:
                                                          else {})})
 
     def diagnostics(self, st: Station) -> dict:
-        """S5: mode stopped, no fault, every reply over `queries` queries, the bus error-active (the stock moteus diagnostics)."""
+        """S5: mode stopped, no fault, every reply over `queries` queries, the bus error-active (the stock moteus diagnostics); and, when
+        motion sessions were given, every run's fault channel clean over them (stock fault_codes: the gate's "over the run")."""
         diag = self.diagnose("health", self.queries)
         board = diag["boards"].get(st.can_id)
         if board is not None and board.get("busy"):
@@ -1613,13 +1670,23 @@ class RackSource:
         servo = (board or {}).get("status", {}).get("servo") or {}
         values, measured = servo.get("values") or {}, servo.get("measurements") or {}
         fault = str(values.get("fault", ""))
-        return answer([measurement("board status level", servo.get("level") == "ok"),
-                       measurement("fault code", 0 if fault.startswith("0 ") or fault == "0" else (None if not fault else 1), "1", high=0),
-                       measurement("reply loss", measured.get("reply_loss"), "%", high=0.0),
-                       measurement("bus voltage", measured.get("voltage"), "V", low=30.0, high=st.max_bus_voltage_v)],
-                      {"message": servo.get("message"), "mode": values.get("mode"), "queries": measured.get("queries"),
-                       "temperature_c": measured.get("temperature"), "bus": (diag.get("bus") or {}).get("message"),
-                       "diagnose": diag.get("evidence"), "check": "moteus_servo.diagnostics diagnose (robot_diagnostics io plugin)"})
+        low, high = st.bus_window_v
+        out = [measurement("board status level", servo.get("level") == "ok"),
+               measurement("fault code", 0 if fault.startswith("0 ") or fault == "0" else (None if not fault else 1), "1", high=0),
+               measurement("reply loss", measured.get("reply_loss"), "%", high=0.0),
+               measurement("bus voltage at rest", measured.get("voltage"), "V", low=low, high=high)]
+        evidence = {"message": servo.get("message"), "mode": values.get("mode"), "queries": measured.get("queries"),
+                    "temperature_c": measured.get("temperature"), "bus": (diag.get("bus") or {}).get("message"),
+                    "diagnose": diag.get("evidence"), "check": "moteus_servo.diagnostics diagnose (robot_diagnostics io plugin)"}
+        # WHY the sessions too (2026-12-09, the short suite): the twin's S5 judges the fault channel of every run it made; the rack's read
+        # only a snapshot at rest, so a fault mid-ladder that cleared by the read passed. Every distinct session given is read once.
+        folders = {str(path): gate for gate, path in self.sessions.items() if Path(path).is_dir() and not gate.startswith("_")}
+        runs = [run for gate in folders.values() for run in (self.session(gate, st) or [])]
+        if folders:
+            faults = judge_faults(runs)
+            out += [dict(m, name=f"over the run: {m['name']}") for m in faults["measurements"]]
+            evidence.update(over_the_run={"sessions": sorted(folders), "runs": len(runs), **faults["evidence"]})
+        return answer(out, evidence)
 
     def session(self, gate: str, st: Station) -> list[dict] | None:
         """A rack_launch --out dir's runs for this station: each runs/s*_can<id>_<kind>.npz with its .json (the runner's own log).
@@ -1823,25 +1890,9 @@ class RackSource:
                       {**receipt, "receipt": str(path)})
 
     def boot_stamp_now(self, st: Station) -> dict | None:
-        """One live boot stamp (moteus_servo.boot_stamp from bam_ws origin/main, pinned beside the rack's evidence: query only, the rack
-        lock shared and non-blocking); None when the bus stays busy or the board is silent."""
-        servo = next(iter(sorted(BOOT_STAMP_PIN.parent.glob(BOOT_STAMP_PIN.name))), None) if "*" in BOOT_STAMP_PIN.name else BOOT_STAMP_PIN
-        if servo is None or not Path(servo).is_dir():
-            return None
-        servo = Path(servo)
-        env = {**{k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}, "PYTHONPATH": f"{servo}/src:{servo}/utils"}
-        for _ in range(5):
-            try:
-                done = subprocess.run([str(BOOT_STAMP_PYTHON), "-m", "moteus_servo.boot_stamp", "--port",
-                                       f"/dev/serial/by-id/usb-mjbots_fdcanusb_{st.adapter}-if00", "--can-id", str(st.can_id),
-                                       "--bus-lock", str(RACK_BUS_LOCK)], cwd=servo, env=env, capture_output=True, text=True, timeout=60)
-            except (OSError, subprocess.TimeoutExpired):
-                return None
-            rows = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
-            if done.returncode == 0 and rows:
-                return rows[-1]
-            time.sleep(3)
-        return None
+        """One live boot stamp (query only, the rack lock shared and non-blocking); None when the bus stays busy or the board is silent."""
+        rows = board_io("stamp", st)
+        return rows[-1] if isinstance(rows, list) and rows else None
 
     def ready_evidence(self, st: Station) -> dict:
         """Is the station READY now without moving it? Only from a real bring-up after its last reboot (the S8 receipt and the session
