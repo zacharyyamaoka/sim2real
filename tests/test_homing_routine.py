@@ -1050,38 +1050,62 @@ HOOKED_START = {"name": "nbhd 3 seed 20261206 (wrist hooked on the belt edge, cl
                 "family": "READY nbhd"}
 
 
-def test_the_stock_j1_rows_clear_the_belt_before_j2s_first_seek():
-    """BELT_CLEAR_WHY: phase 0 of the four J1 @ READY rows starts, after J1's hold, with J1 tilting the arm's plane toward its seek side
-    (a stall ends it where the belt holds it), J2 and C1 lifting the wrist together (J2 -20 deg at 4 N.m, C1 -50 deg), J1 tilting again
-    the same way; nothing is defined there, C1 is held through the re-hold, and the stock limp-crank J2 seek and C1 seek follow as before."""
+def test_the_stock_j1_rows_clear_the_belt_only_when_j2s_first_seek_jams():
+    """BELT_CLEAR_WHY / BELT_PROBE_WHY (review 2026-12-09: clearing on every start flung the braked wrist on starts the stock row
+    homed cleanly): phase 0 of the four J1 @ READY rows is first only the stock limp-crank J2 seek as a probe, ending also where J2
+    presses its cap and cannot keep half its pace (a jam ends there, never springs), nothing defined. Then, when the probe carried J2
+    BELT_JAM_TRAVEL_DEG or more, the stock five-bar exactly as before; when it carried J2 less (the belt holds the arm), the
+    belt-clearing moves first - J1 tilts toward its seek side ending on a J1 stall, J2 -20 deg at 4 N.m with C1 -50, J1 tilts again
+    with C1 held - and then the stock five-bar. The witness's limp-crank seek and the C1 seek are unchanged in both."""
+    from robot_msgs.control import Stall
+
     from sim2real.sim.homing import fullarm_routine as fr
     from sim2real.sim.homing.fullarm_plant import C1, J1, J2, arm_prior
     from sim2real.sim.homing.j1_home import J1_STOP_SIDE
-    from robot_msgs.control import Stall
 
     prior = arm_prior()
+    stock = fr.make_row("park_first+witness+J1 @ READY", belt_clear=False)
+    stock_first = stock.plan(prior, [])
     for row in ("park_first+witness+J1 @ READY", "zach_v1+J1 @ READY", "zach_v1+table+J1 @ READY", "park_first+witness+table+J1 @ READY"):
         procedure = fr.make_row(row)
-        first = procedure.plan(prior, [])
-        names = [s.name for s in first.steps]
-        assert names[1:4] == [fr.BELT_CLEAR_TILT_STEP, fr.BELT_CLEAR_LIFT_STEP, fr.BELT_CLEAR_TILT_AGAIN_STEP], (row, names)
-        by = {s.name: {c.joint: c for c in s.commands} for s in first.steps}
+        probe = procedure.plan(prior, [])
+        names = [s.name for s in probe.steps]
+        assert names[-1] == fr.BELT_PROBE_STEP, (row, names)
+        assert not any(s.define_position for s in probe.steps)
+        probe_seek = probe.steps[-1]
+        stock_seek = next(s for s in stock_first.steps if s.name == fr.FIVEBAR_LIMP_SEEK_STEP)
+        assert [c.to_dict() for c in probe_seek.commands] == [c.to_dict() for c in stock_seek.commands]
+        jam = [d for d in probe_seek.done_when if isinstance(d, Stall) and d.joint == J2 and d.speed > 0.01]
+        assert jam and jam[0].speed == pytest.approx(0.5 * float({c.joint: c for c in stock_seek.commands}[J2].speed))
+        plain, cleared = procedure._fivebar_first, procedure._fivebar_first_cleared
+        assert [s.name for s in plain.steps] == [s.name for s in stock_first.steps], "not jammed: the stock five-bar, unchanged"
+        cnames = [s.name for s in cleared.steps]
+        at = cnames.index(fr.BELT_CLEAR_TILT_STEP)
+        assert cnames[at:at + 3] == [fr.BELT_CLEAR_TILT_STEP, fr.BELT_CLEAR_LIFT_STEP, fr.BELT_CLEAR_TILT_AGAIN_STEP], cnames
+        by = {s.name: {c.joint: c for c in s.commands} for s in cleared.steps}
         for tilt in (fr.BELT_CLEAR_TILT_STEP, fr.BELT_CLEAR_TILT_AGAIN_STEP):
             j1 = by[tilt][J1]
             assert j1.mode == "move_by" and math.copysign(1, float(j1.distance)) == J1_STOP_SIDE, row
-            assert math.degrees(abs(float(j1.distance))) == pytest.approx(fr.BELT_CLEAR_TILT_DEG)
-            step = next(s for s in first.steps if s.name == tilt)
+            step = next(s for s in cleared.steps if s.name == tilt)
             assert any(isinstance(d, Stall) and d.joint == J1 for d in step.done_when), "a J1 tilt the belt holds must end, never spring"
+        assert by[fr.BELT_CLEAR_TILT_AGAIN_STEP][C1].mode == "hold"
         lift = by[fr.BELT_CLEAR_LIFT_STEP]
         assert math.degrees(float(lift[J2].distance)) == pytest.approx(-fr.BELT_CLEAR_LIFT_J2_DEG)
         assert math.degrees(float(lift[C1].distance)) == pytest.approx(-fr.BELT_CLEAR_LIFT_C1_DEG)
         assert float(lift[J2].max_effort) == pytest.approx(fr.BELT_CLEAR_LIFT_J2_CAP_NM)
-        assert not any(s.define_position for s in first.steps[:names.index(fr.FIVEBAR_C1_SEEK_STEP)])
-        rehold = first.steps[names.index(fr.FIVEBAR_LIMP_SEEK_STEP) - 1]
-        assert {c.joint: c for c in rehold.commands}[C1].mode == "hold"
-        seek = by[fr.FIVEBAR_LIMP_SEEK_STEP]
-        assert seek[C1].mode == "limp"  # the witness's limp-crank reading is unchanged
+        for seq in (plain, cleared):
+            seq_names = [s.name for s in seq.steps]
+            assert not any(s.define_position for s in seq.steps[:seq_names.index(fr.FIVEBAR_C1_SEEK_STEP)])
+            assert {c.joint: c for c in seq.steps[seq_names.index(fr.FIVEBAR_LIMP_SEEK_STEP)].commands}[C1].mode == "limp"
     assert not fr.make_row("park_first+witness+J1 @ READY, claw folded").belt_clear
+
+
+def test_the_probe_reads_a_jam_from_how_far_it_carried_j2():
+    from sim2real.sim.homing import fullarm_routine as fr
+
+    procedure = fr.make_row("park_first+witness+J1 @ READY")
+    assert procedure._jammed_travel(math.radians(fr.BELT_JAM_TRAVEL_DEG - 1.0)) is True
+    assert procedure._jammed_travel(math.radians(fr.BELT_JAM_TRAVEL_DEG + 1.0)) is False
 
 
 @slow
