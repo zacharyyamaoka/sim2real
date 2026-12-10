@@ -356,7 +356,8 @@ CORRUPTIONS = {
     "pointer names a file that is gone": lambda slot, target: (target.chmod(0o644), target.unlink()),
     "record file is truncated": lambda slot, target: (target.chmod(0o644), target.write_bytes(target.read_bytes()[: len(target.read_bytes()) // 2])),
     "record file is empty": lambda slot, target: (target.chmod(0o644), target.write_bytes(b"")),
-    "one digit of a value was edited": lambda slot, target: (target.chmod(0o644), target.write_text(target.read_text().replace("0.47360000000000004", "0.47360000000000005"))),
+    # 4.2e-3 is the viscous friction, stored as 0.0042: one digit off is still a well-formed record, only the sha256 can tell
+    "one digit of a value was edited": lambda slot, target: (target.chmod(0o644), target.write_text(target.read_text().replace('"value": 0.0042', '"value": 0.0043'))),
     "pointer escapes the folder": lambda slot, target: (slot / "latest.json").write_text(json.dumps(
         {**json.loads((slot / "latest.json").read_text()), "calibration": {"file": "../" + target.name, "sha256": "0" * 64}})),
 }
@@ -366,7 +367,10 @@ CORRUPTIONS = {
 def test_g5_a_corrupt_file_never_reads_fresh(slot, name):
     target = write(slot, calibration_record())
     assert fresh(load_latest(slot, CalibrationRecord)).fresh, "control: fresh before the corruption"
+    before = (slot / "latest.json").read_bytes(), target.read_bytes()
     CORRUPTIONS[name](slot, target)
+    after = (slot / "latest.json").read_bytes(), (target.read_bytes() if target.exists() else None)
+    assert after != before, "the corruption changed nothing on disk, so this case would prove nothing"
     loaded = load_latest(slot, CalibrationRecord)
     assert loaded.record is None and loaded.code in ("corrupt", "missing"), (name, loaded)
     verdict = fresh(loaded)
