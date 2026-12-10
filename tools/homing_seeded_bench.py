@@ -106,10 +106,11 @@ def table(paths: list[Path], labels: list[str]) -> str:
 def _finite(value) -> bool:
     import math  # noqa: PLC0415
 
-    try:
-        return value is not None and math.isfinite(float(value))
-    except (TypeError, ValueError):
+    # WHY: bool is an int (float(False) == 0.0) and a numeric string floats too, so either let a broken homed line through
+    # as a perfect zero (round-3 re-review, 2026-12-10). A zero error is a real number, nothing else.
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
+    return math.isfinite(value)
 
 
 def worst_zero(line: dict) -> float | None:
