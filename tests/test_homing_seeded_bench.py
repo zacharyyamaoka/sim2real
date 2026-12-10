@@ -18,7 +18,9 @@ def _tool():
 
 def _line(i, outcome, **peaks):
     return {"index": i, "outcome_class": outcome, "outcome": outcome, "peak_speed_deg_s": {"J2": 10.0, "W1": 10.0, **peaks},
-            "speed_ceiling_deg_s": CEIL, "worst_zero_deg": 0.01}
+            "speed_ceiling_deg_s": CEIL, "worst_zero_deg": 0.01,
+            # WHY a full joint set (round 3): the gate now refuses a homed line that reports no zero for a joint
+            "zero_error_deg": {j: 0.01 for j in ("J1", "J2", "C1", "W1", "W2", "W3", "CLAW")}}
 
 
 def test_the_gate_names_a_cleanly_homed_start_now_over_a_wrist_ceiling_or_timed_out():
@@ -112,7 +114,7 @@ def test_the_gate_passes_the_reference_against_itself_and_an_improvement():
     bench = _tool()
     reference = _reference()
     assert bench.regressions(reference, reference) == []
-    better = _mutate(reference, lambda x: {**x, "outcome_class": "homed", "outcome": "done", "zero_error_deg": {"J2": 0.02}}
+    better = _mutate(reference, lambda x: {**x, "outcome_class": "homed", "outcome": "done", "zero_error_deg": {"J2": 0.02, "C1": 0.01}}
                      if x["outcome_class"] in ("tripped", "refused", "timeout") else x)
     assert bench.regressions(reference, better) == []
 

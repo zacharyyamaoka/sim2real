@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 STOCK_ROW = "park_first+witness+J1 @ READY"
+ARM_JOINTS = ("J1", "J2", "C1", "W1", "W2", "W3", "CLAW")
 CEILING_KEY = "speed_ceiling_deg_s"
 
 
@@ -114,7 +115,8 @@ def _finite(value) -> bool:
 def worst_zero(line: dict) -> float | None:
     """The worst |zero error| a line reports, read from BOTH its summary and its per-joint errors (a line whose two disagree is
     judged by the worse); None when it reports none."""
-    values = [abs(v) for v in (line.get("zero_error_deg") or {}).values() if v is not None]
+    zeros = line.get("zero_error_deg")
+    values = [abs(v) for v in (zeros.values() if isinstance(zeros, dict) else ()) if v is not None]
     if line.get("worst_zero_deg") is not None:
         values.append(abs(line["worst_zero_deg"]))
     return max(values, default=None)
@@ -164,8 +166,25 @@ def regressions(before: list[dict], after: list[dict]) -> list[str]:
             out.append(f"start {i}: {line.get('outcome_class')} (the reference homed it): {(line.get('outcome') or '')[:100]}")
         if was.get("outcome_class") == "homed" and not over_ceiling(was) and over_ceiling(line):
             out.append(f"start {i}: over its ceiling {over_ceiling(line)} (the reference homed it cleanly)")
+    # WHY the full joint set (homing-fixes round 3, 2026-12-10): a homed line that dropped CLAW, or carried only {J1: 0.001}, or {}
+    # with a worst of 0.001, passed - a joint the line does not report is a zero nobody checked. Expected: the same start's homed
+    # reference line's joints, else every homed reference line's, else the arm's seven.
+    homed_keys = [set(x["zero_error_deg"]) for x in before
+                  if x.get("outcome_class") == "homed" and isinstance(x.get("zero_error_deg"), dict)]
+    every = set().union(*homed_keys) if homed_keys else set(ARM_JOINTS)
     for line in sorted(after, key=lambda x: (x.get("index") is None, x.get("index"))):
         if line.get("outcome_class") != "homed":
+            continue
+        zeros = line.get("zero_error_deg")
+        if not isinstance(zeros, dict):
+            out.append(f"start {line.get('index')}: homed with zero_error_deg not a mapping of joint -> deg "
+                       f"({type(zeros).__name__}): nothing to check")
+            continue
+        was = reference.get(line.get("index")) or {}
+        want = set(was["zero_error_deg"]) if was.get("outcome_class") == "homed" and isinstance(was.get("zero_error_deg"), dict) \
+            else every
+        if want - set(zeros):
+            out.append(f"start {line.get('index')}: homed without a zero error for {sorted(want - set(zeros))}")
             continue
         # WHY every joint must be a finite number (homing-fixes round 2, 2026-12-10): worst_zero skips nulls and abs(nan) > GATE_DEG
         # is False, so a homed line with a joint NaN / null - or all NaN - passed. A zero the gate cannot check is a failure.
