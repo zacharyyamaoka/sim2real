@@ -14,7 +14,7 @@ def shown(value: float, unit: str) -> str:
         return f"{math.degrees(value):.3f} deg"
     if unit.endswith("/rad"):
         return f"{value * math.pi / 180:.6g} {unit[:-4]}/deg"
-    return f"{value:.6g} {unit}".replace(" 1", "") if unit == "1" else f"{value:.6g} {unit}"
+    return f"{value:.6g}" if unit == "1" else f"{value:.6g} {unit}"  # "1" marks a plain ratio or sign: no unit to show
 
 
 def describe(record: CalibrationRecord | HomedRecord) -> str:
