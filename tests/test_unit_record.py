@@ -389,6 +389,44 @@ def test_g5_a_record_of_the_wrong_kind_or_schema_is_corrupt(slot):
     assert target.exists()
 
 
+def repoint(slot: Path, kind: str, path: Path, name: str) -> None:
+    """Point `kind` at `name` with the CORRECT sha256 of `path`: only the reader's own checks stand between it and the file."""
+    import hashlib
+
+    pointer = json.loads((slot / "latest.json").read_text())
+    pointer[kind] = {"file": name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    (slot / "latest.json").write_text(json.dumps(pointer))
+
+
+def test_g5_a_pointer_may_not_reach_outside_the_folder_even_at_a_whole_record(slot, tmp_path):
+    # mutation survivor (2026-12-10): with a wrong sha256 the hash check hid a missing folder check. Here the outside file is a
+    # whole, valid record and the pointer's sha256 is right; only "a dated file in this folder" can refuse it.
+    write(slot, calibration_record())
+    elsewhere = tmp_path / "another_unit" / "calibration"
+    outside = write(elsewhere, second_calibration())
+    for name in (f"../../another_unit/calibration/{outside.name}", str(outside)):
+        repoint(slot, "calibration", outside, name)
+        loaded = load_latest(slot, CalibrationRecord)
+        assert loaded.record is None and loaded.code == "corrupt", name
+        assert fresh(loaded).fresh is False
+
+
+def test_g5_a_record_of_another_schema_version_is_corrupt(slot):
+    # mutation survivor (2026-12-10): a calibration file in the homed slot was refused by its field names alone. Here every
+    # field is right and only the schema line differs, as a file written by a later version of the contract would.
+    for record, kind in ((calibration_record(), CalibrationRecord), (homed_record(), HomedRecord)):
+        target = write(slot, record)
+        assert load_latest(slot, kind).record == record
+        later = slot / ("2027-01-01T000000Z-" + kind.KIND + "-ffffffff.json")
+        later.write_text(target.read_text().replace(kind.SCHEMA, kind.SCHEMA[:-1] + "2"))
+        assert later.read_text() != target.read_text()
+        repoint(slot, kind.KIND, later, later.name)
+        loaded = load_latest(slot, kind)
+        assert loaded.record is None and loaded.code == "corrupt" and "schema" in loaded.reason
+        with pytest.raises(RecordRefused):
+            unit_record.point_latest(slot, later)
+
+
 # --- G6 ---------------------------------------------------------------------------------------------------------------------
 
 
