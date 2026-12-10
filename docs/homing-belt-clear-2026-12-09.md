@@ -16,19 +16,26 @@ Gates:
 - Every joint's speed ceiling is 85.9 deg/s. The plant trips the five-bar joints past it. It reports a powered wrist or claw past it
   without tripping, so the wrist column counts those separately.
 - `tools/homing_seeded_bench.py gate before.jsonl after.jsonl` fails when a start the reference homed cleanly ends over any ceiling
-  or in a timeout. At 55274b2 it passes seed 20261206 and names one start on seed 20261207 (48, the claw in phase 1).
+  or in a timeout. At 7a13684 it reports no regression on either seed.
 
 ![bench start 1, seed 20261206: the stock row sprang J2 to 121 deg/s here; now the probe stops on the jam, the clearing moves free it, J2 passes straight down, J1 returns, and the routine ends at READY](homing-belt-clear-start1-2026-12-09.png)
 
 Bench start 1 (seed 20261206) is a claw-down jam, class X. The stock row tripped there with J2 at 121 deg/s. The frames are rendered
 from its twin trace at 55274b2 (homed, worst zero 0.008 deg).
 
-Not met (lane BLOCKED): on seed 20261207, 3 starts trip.
-- 38 and 52: the housing slips off the belt in the probe and the arm falls with J2's setpoint ahead, at 102 / 97 deg/s. These two
-  tripped identically in the stock row.
-- 48: the claw pops at its open stop when phase 1 holds it (510 deg/s). The stock row homed 48, so the gate names it.
+Start 48 (seed 20261207) was a regression at 55274b2, fixed at 7a13684. Its root cause is in the twin, not the hold. The claw rested on
+its open stop, and one physics substep into phase 1 MuJoCo's box-box collider reported the claw's 3 x 3 x 1.5 mm stop-box pair 6 mm
+deep. It pushed the 37 g finger with 2087 N, 510 deg/s. The cad2robot export writes every hard stop as two boxes in the same
+orientation, so at the stop their faces meet coplanar with aligned edges, the collider's degenerate case. Every stop pair has that
+layout, so the fix covers all of them: `fullarm_plant.skew_stop_boxes` turns each moving box 1 deg about its direction of travel
+(STOP_BOX_SKEW_WHY). This moves the twin's stops by about 0.02 deg: the worst zero error goes from 0.008 to 0.0275 deg, against the
+unchanged 0.1 deg gate. A 7 deg skew moved the stops 0.26 deg and was dropped. Disabling native CCD moved the pop elsewhere.
 
-A probe that crawled 40 deg at 6 deg/s homed 38 and 52, but it tripped 4 other starts mid-probe (92409b9), so it was dropped.
+Not met (lane BLOCKED): on seed 20261207, 3 starts trip: 30, 38 and 52. All three tripped in the stock row too (gate: no regression).
+The housing slips off the belt early in the J2 probe and the arm falls toward straight down with J2's setpoint ahead, at 87-102 deg/s.
+- A probe that crawled 40 deg at 6 deg/s homed 38 and 52, but tripped 4 other starts (92409b9), so it was dropped.
+- The suggested cap on J2's target lead is not in the sequence controller. Short bounded moves cap J2's push at kp x lead (2 N.m at
+  5 deg), under the ~5 N.m the free arm needs to rise, so I did not pursue it.
 
 ## What this branch carries besides this lane
 
@@ -47,11 +54,11 @@ claude/homing-local is based on the earlier homing lanes, none of them landed on
 | run | starts | placeable | homed | tripped | refused | timeout | silently wrong | episodes over a speed ceiling | ... a wrist / claw joint over it | worst zero error (deg) |
 |---|---|---|---|---|---|---|---|---|---|---|
 | seed 20261206 - stock row @ b7fbcd3 | 100 | 94 | 77 | 10 | 7 | 0 | 0 | 10 | 0 | 0.0079 |
-| seed 20261206 - always clear @ fc61048 | 100 | 94 | 88 | 3 | 1 | 2 | 0 | 8 | 5 | 0.0104 |
 | seed 20261206 - probe + clear @ 55274b2 | 100 | 94 | 91 | 0 | 3 | 0 | 0 | 0 | 0 | 0.0079 |
+| seed 20261206 - + stop boxes @ 7a13684 | 100 | 94 | 91 | 0 | 3 | 0 | 0 | 0 | 0 | 0.0275 |
 | seed 20261207 - stock row @ b7fbcd3 | 100 | 93 | 71 | 14 | 6 | 2 | 0 | 14 | 0 | 0.0079 |
-| seed 20261207 - always clear @ fc61048 | 100 | 93 | 88 | 3 | 2 | 0 | 0 | 8 | 5 | 0.0106 |
 | seed 20261207 - probe + clear @ 55274b2 | 100 | 93 | 90 | 3 | 0 | 0 | 0 | 3 | 1 | 0.0084 |
+| seed 20261207 - + stop boxes @ 7a13684 | 100 | 93 | 90 | 3 | 0 | 0 | 0 | 3 | 0 | 0.0275 |
 
 **seed 20261206 - stock row @ b7fbcd3** - not homed or over a ceiling: 
 - start 0: tripped - tripped: runaway: J2 at 91 deg/s powered, over 86 deg/s at t 14.40 s in step 'C1 seeks (J2 pushing)' {'J2': 91.41}
@@ -72,18 +79,12 @@ claude/homing-local is based on the earlier homing lanes, none of them landed on
 - start 91: tripped - tripped: runaway: J2 at 91 deg/s powered, over 86 deg/s at t 10.62 s in step 'C1 seeks (J2 pushing)' {'J2': 91.44}
 - start 93: tripped - tripped: runaway: J2 at 102 deg/s powered, over 86 deg/s at t 3.60 s in step 'J2 seeks (C1 unpowered)' {'J2': 101.85}
 
-**seed 20261206 - always clear @ fc61048** - not homed or over a ceiling: 
-- start 5: timeout - aborted: step 'W1 park touch' was not done within 40.0 s {'W1': 110.22}
-- start 14: homed - done {'W1': 102.95, 'W2': 88.82}
-- start 15: refused - refused: five-bar witness: the crank travelled -28.9 deg off what its stops give from its limp rest to its stall (tolerance 5) - a stall short of the  
-- start 30: tripped - tripped: runaway: J2 at 88 deg/s powered, over 86 deg/s at t 20.28 s in step 'J2 seeks (C1 unpowered)' {'J2': 87.51}
-- start 43: homed - done {'W1': 87.81}
-- start 44: homed - done {'W1': 116.84, 'W2': 96.01}
-- start 50: tripped - tripped: runaway: C1 at 88 deg/s powered, over 86 deg/s at t 1.84 s in step 'J2 and C1 lift the wrist off the belt together (J1 held)' {'C1': 87.78}
-- start 54: timeout - aborted: step 'W1 parks back 135 deg' was not done within 40.0 s {'W3': 88.53, 'CLAW': 124.27}
-- start 89: tripped - tripped: runaway: J2 at 88 deg/s powered, over 86 deg/s at t 28.62 s in step 'J2 seeks (C1 unpowered)' {'J2': 88.38}
-
 **seed 20261206 - probe + clear @ 55274b2** - not homed or over a ceiling: 
+- start 2: refused - refused: belt clear: after the clearing moves J2's probe still carried the arm +0.1 deg (under 30) - the belt holds it; held there, nothing defined 
+- start 15: refused - refused: belt clear: after the clearing moves J2's probe still carried the arm +0.0 deg (under 30) - the belt holds it; held there, nothing defined 
+- start 60: refused - refused: belt clear: after the clearing moves J2's probe still carried the arm +0.1 deg (under 30) - the belt holds it; held there, nothing defined 
+
+**seed 20261206 - + stop boxes @ 7a13684** - not homed or over a ceiling: 
 - start 2: refused - refused: belt clear: after the clearing moves J2's probe still carried the arm +0.1 deg (under 30) - the belt holds it; held there, nothing defined 
 - start 15: refused - refused: belt clear: after the clearing moves J2's probe still carried the arm +0.0 deg (under 30) - the belt holds it; held there, nothing defined 
 - start 60: refused - refused: belt clear: after the clearing moves J2's probe still carried the arm +0.1 deg (under 30) - the belt holds it; held there, nothing defined 
@@ -112,20 +113,13 @@ claude/homing-local is based on the earlier homing lanes, none of them landed on
 - start 94: refused - refused: five-bar witness: the crank travelled -27.0 deg off what its stops give from its limp rest to its stall (tolerance 5) - a stall short of the  
 - start 98: tripped - tripped: runaway: J2 at 137 deg/s powered, over 86 deg/s at t 4.37 s in step 'J2 seeks (C1 unpowered)' {'J2': 137.35}
 
-**seed 20261207 - always clear @ fc61048** - not homed or over a ceiling: 
-- start 7: homed - done {'W1': 95.05, 'W2': 102.8}
-- start 13: homed - done {'W1': 156.42, 'W2': 176.55, 'W3': 251.82}
-- start 57: tripped - tripped: runaway: J2 at 95 deg/s powered, over 86 deg/s at t 20.21 s in step 'J2 seeks (C1 unpowered)' {'J2': 95.13}
-- start 65: refused - refused: five-bar witness: the crank travelled -29.0 deg off what its stops give from its limp rest to its stall (tolerance 5) - a stall short of the  
-- start 72: tripped - tripped: runaway: J2 at 101 deg/s powered, over 86 deg/s at t 15.82 s in step 'J2 seeks (C1 unpowered)' {'J2': 100.98}
-- start 78: homed - done {'W1': 91.43}
-- start 83: homed - done {'W2': 140.62, 'W3': 98.08, 'CLAW': 108.92}
-- start 89: tripped - tripped: runaway: J2 at 117 deg/s powered, over 86 deg/s at t 29.24 s in step 'J2 seeks (C1 unpowered)' {'J2': 117.1}
-- start 93: homed - done {'W1': 91.17}
-- start 94: refused - refused: five-bar witness: the crank travelled -29.2 deg off what its stops give from its limp rest to its stall (tolerance 5) - a stall short of the  
-
 **seed 20261207 - probe + clear @ 55274b2** - not homed or over a ceiling: 
 - start 38: tripped - tripped: runaway: J2 at 102 deg/s powered, over 86 deg/s at t 2.67 s in step 'J2 seeks as a probe (C1 unpowered)' {'J2': 102.42}
 - start 48: tripped - aborted: revolute_5 was driven faster than 3.0 (+4.71, its drive pushing that way) in step 'phase 1: everything holds' {'CLAW': 509.53}
+- start 52: tripped - tripped: runaway: J2 at 97 deg/s powered, over 86 deg/s at t 2.20 s in step 'J2 seeks as a probe (C1 unpowered)' {'J2': 97.0}
+
+**seed 20261207 - + stop boxes @ 7a13684** - not homed or over a ceiling: 
+- start 30: tripped - tripped: runaway: J2 at 87 deg/s powered, over 86 deg/s at t 2.44 s in step 'J2 seeks as a probe (C1 unpowered)' {'J2': 86.89}
+- start 38: tripped - tripped: runaway: J2 at 102 deg/s powered, over 86 deg/s at t 2.67 s in step 'J2 seeks as a probe (C1 unpowered)' {'J2': 102.42}
 - start 52: tripped - tripped: runaway: J2 at 97 deg/s powered, over 86 deg/s at t 2.20 s in step 'J2 seeks as a probe (C1 unpowered)' {'J2': 97.0}
 
