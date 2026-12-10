@@ -19,6 +19,11 @@ Plain constants: nothing is read, created or checked at import.
 | ``SIM2REAL_CAD_EXPORTER`` | /home/bam/cad-exporter | the clone the bundles are archived from when the cache lacks one |
 | ``SIM2REAL_ROBOT_SKILLS`` | /home/bam/robot_skills | robot_skills, whose ``calibrate`` skill ``RobotTwin.calibrate`` delegates to (when it is not installed) |
 | ``SIM2REAL_ROBOT_MODELS`` / ``_IO_DIAGNOSTICS`` / ``_ROBOTPARTS`` / ``_PIDTUNA`` / ``_DATA_UI`` / ``_DATA_RECORDER`` | /home/bam/<repo> | sibling repos |
+| ``SIM2REAL_ROBOT_CONTROLLERS`` / ``_LIKE_KERAS`` | /home/bam/<repo> | sibling repos the ``hwi`` CLI puts on sys.path when they are not installed (sim2real.hwi.checkouts) |
+| ``SIM2REAL_BAM_ROBOT_DESCRIPTIONS`` | $SIM2REAL_BAM_WS_SRC/core/bam_robot_descriptions | the description package; its ``hardware/`` holds the hwc/1 hardware folders |
+| ``SIM2REAL_BAM_CAD_DESCRIPTIONS`` | $SIM2REAL_BAM_WS_SRC/dev/bam_cad_descriptions | CAD-built descriptions (the five-bar's ``robot_description()``) |
+| ``SIM2REAL_ROBOT_DIAGNOSTICS`` | $SIM2REAL_BAM_WS_SRC/core/robot_diagnostics | robot_diagnostics, whose stock sample_rate the conformance rate gate runs when it imports |
+| ``SIM2REAL_HARDWARE_FOLDERS`` | $SIM2REAL_BAM_ROBOT_DESCRIPTIONS/hardware | where ``hwi`` resolves a hardware folder's short name and the conformance suite finds every folder |
 """
 
 from __future__ import annotations
@@ -50,3 +55,9 @@ ROBOTPARTS = env_path("SIM2REAL_ROBOTPARTS", "/home/bam/robotparts")
 PIDTUNA = env_path("SIM2REAL_PIDTUNA", "/home/bam/pidtuna")
 DATA_UI = env_path("SIM2REAL_DATA_UI", "/home/bam/data-ui")
 DATA_RECORDER = env_path("SIM2REAL_DATA_RECORDER", "/home/bam/data_recorder")
+ROBOT_CONTROLLERS = env_path("SIM2REAL_ROBOT_CONTROLLERS", "/home/bam/robot_controllers")
+BAM_ROBOT_DESCRIPTIONS = env_path("SIM2REAL_BAM_ROBOT_DESCRIPTIONS", BAM_WS_SRC / "core" / "bam_robot_descriptions")
+BAM_CAD_DESCRIPTIONS = env_path("SIM2REAL_BAM_CAD_DESCRIPTIONS", BAM_WS_SRC / "dev" / "bam_cad_descriptions")
+LIKE_KERAS = env_path("SIM2REAL_LIKE_KERAS", "/home/bam/like_keras")
+ROBOT_DIAGNOSTICS = env_path("SIM2REAL_ROBOT_DIAGNOSTICS", BAM_WS_SRC / "core" / "robot_diagnostics")
+HARDWARE_FOLDERS = env_path("SIM2REAL_HARDWARE_FOLDERS", BAM_ROBOT_DESCRIPTIONS / "hardware")

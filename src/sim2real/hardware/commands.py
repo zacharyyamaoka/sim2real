@@ -30,10 +30,13 @@ BOARD_MAX_TORQUE_NM = 4.0
 BOARD_WATCHDOG_S = 0.25
 
 
-def cap_setting(cap_nm: float):
+def cap_setting(cap_nm: float, high: float = BOARD_MAX_TORQUE_NM, source: str = ""):
+    """The torque cap as a declared setting, 0 .. `high` N.m. The default `high` is the board's maximum_torque (the old behaviour);
+    sim2real.hwi passes the joint's datasheet limit from robotparts (motor peak torque x gear ratio) with its `source`.
+    WHY a parameter and not a second constant: the datasheet number lives in robotparts and is never retyped here."""
     from dataclass_values import Value  # noqa: PLC0415
 
-    return Value(float(cap_nm), "N.m", low=0.0, high=BOARD_MAX_TORQUE_NM, source="the board's maximum_torque (CAN 11 schedule)")
+    return Value(float(cap_nm), "N.m", low=0.0, high=float(high), source=source or "the board's maximum_torque (CAN 11 schedule)")
 
 
 def period_setting(period_s: float, watchdog_s: float = BOARD_WATCHDOG_S):
@@ -76,4 +79,4 @@ def optional(values, index: int = 0, default: float = 0.0) -> float:
     return default if math.isnan(value) else value
 
 
-__all__ = ["capped", "optional", "servo_mode"]
+__all__ = ["BOARD_MAX_TORQUE_NM", "BOARD_WATCHDOG_S", "cap_setting", "capped", "optional", "period_setting", "servo_mode"]

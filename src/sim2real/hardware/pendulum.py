@@ -18,12 +18,14 @@ from typing import Any
 from robot_msgs.control import JointTable, Servo
 from robot_msgs.robot import RobotConfig
 
+from .pendulum_acceptance import adapter_path
+
 NAME = "pendulum_can11"
 JOINT = "can11_hinge"
 CAN_ID = 11
 ADAPTER = "272813EF"
 BUS = f"fdcanusb:{ADAPTER}"
-DEVICE = f"/dev/serial/by-id/usb-mjbots_fdcanusb_{ADAPTER}-if00"
+DEVICE = adapter_path(ADAPTER)  # -if00 or -if01 (the adapter's firmware since 2026-12-04): pendulum_acceptance.adapter_path's WHY
 ROBOT_CONFIG = RobotConfig.for_hardware(NAME, JointTable(bus=BUS, joints={JOINT: Servo(can_id=CAN_ID)}), {BUS: DEVICE})
 SERVO = "can11"  # the servo instance in the description / twin (its parameters are can11.<name>)
 
