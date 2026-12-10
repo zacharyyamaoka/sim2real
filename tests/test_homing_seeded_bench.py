@@ -239,3 +239,21 @@ def test_the_full_joint_set_falls_back_to_the_seven_joints_without_a_homed_refer
     after = [{**x, "outcome_class": "homed", "zero_error_deg": dict(after[0]["zero_error_deg"])} if x["index"] == 1 else x
              for x in reference]
     assert any("W3" in b for b in bench.regressions(reference, after))
+
+
+# ---- round 3 re-review (2026-12-10): a homed line whose zeros are JSON false passed the gate ----
+# _finite() took float(False) == 0.0 as a finite zero error, and a numeric string crashed worst_zero instead of a named refusal.
+# A zero error is a real number: bool and str are refused.
+
+TYPE_MUTANTS = {
+    "every joint false": _first_homed_zero(False, every=True),
+    "one joint true": _first_homed_zero(True),
+    "one joint a numeric string": _first_homed_zero("0.001"),
+}
+
+
+@pytest.mark.parametrize("mutant", sorted(TYPE_MUTANTS))
+def test_the_gate_fails_a_homed_line_whose_zero_is_not_a_real_number(mutant):
+    bench = _tool()
+    reference = _real_like_reference()
+    assert bench.regressions(reference, TYPE_MUTANTS[mutant](reference)), mutant
