@@ -73,6 +73,10 @@ class KinematicConfig:
     cap_nm: float = 4.0
     initial: Mapping[str, float] = field(default_factory=FrozenDict)
     caps: Mapping[str, float] = field(default_factory=FrozenDict)
+    # The declared ceiling of `cap_nm` (configure refuses above it): None = the board's maximum_torque (commands.BOARD_MAX_TORQUE_NM,
+    # the old behaviour). WHY a field: sim2real.hwi passes the joint's datasheet limit from robotparts, never a number typed here.
+    cap_high_nm: float | None = None
+    cap_source: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "initial", FrozenDict({str(k): float(v) for k, v in dict(self.initial).items()}))
@@ -86,7 +90,7 @@ class KinematicConfig:
 
     def settings(self) -> dict[str, Any]:
         """What HardwareInterface.configure may set, with its declared range (commands.py WHY)."""
-        return {"cap_nm": cap_setting(self.cap_nm), "period_s": period_setting(self.period_s)}
+        return {"cap_nm": _cap(self), "period_s": period_setting(self.period_s)}
 
     def build(self, rd: Any, config: Any, parameters: Any = None) -> KinematicBackend:
         names = tuple(config.joints.names)
@@ -172,13 +176,15 @@ class AnalyticalConfig:
     # between commands; holding the written position for the whole period instead lags a fast tape by velocity x period / 2 (CAN 15's
     # 20.9 rad/s rung at 5 ms: ~3 deg, the acceptance twin's whole P4 error). Default False keeps every existing result bit for bit.
     advance_setpoint: bool = False
+    cap_high_nm: float | None = None  # KinematicConfig.cap_high_nm's rule: None = the board's maximum_torque
+    cap_source: str = ""
 
     def for_run(self, *, initial_rad: float, period_s: float) -> AnalyticalConfig:
         return dataclasses.replace(self, initial_rad=float(initial_rad), period_s=float(period_s))
 
     def settings(self) -> dict[str, Any]:
         """What HardwareInterface.configure may set, with its declared range (commands.py WHY)."""
-        return {"cap_nm": cap_setting(self.cap_nm), "period_s": period_setting(self.period_s)}
+        return {"cap_nm": _cap(self), "period_s": period_setting(self.period_s)}
 
     def build(self, rd: Any, config: Any, parameters: Any = None) -> AnalyticalBackend:
         from . import pendulum  # noqa: PLC0415
@@ -248,6 +254,13 @@ class AnalyticalBackend(_Plant):
             q, qd = q + h * (qd + 2 * v2 + 2 * v3 + v4) / 6.0, qd + h * (a1 + 2 * a2 + 2 * a3 + a4) / 6.0
         self._q, self._qd, self._tau = q, qd, tau
         self._t += self.period_s
+
+
+def _cap(config: Any):
+    """`cap_nm` declared up to `cap_high_nm` (None = the board's maximum_torque, commands.BOARD_MAX_TORQUE_NM)."""
+    if config.cap_high_nm is None:
+        return cap_setting(config.cap_nm)
+    return cap_setting(config.cap_nm, high=config.cap_high_nm, source=config.cap_source)
 
 
 def _one_joint(config: Any, who: str) -> str:

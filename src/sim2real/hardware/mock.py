@@ -42,7 +42,7 @@ from robot_msgs._core import FrozenDict
 from robot_msgs.control import GroundTruth, ServoCommand, ServoState
 from robot_msgs.std import Header
 
-from .commands import optional, period_setting, servo_mode
+from .commands import cap_setting, capped, optional, period_setting, servo_mode
 
 ROUND = 1e-9  # the controller's own comparison slack (JointCommandController: `time - start + 1e-9 >= duration`)
 
@@ -95,6 +95,13 @@ class MockConfig:
     faults: tuple[Fault, ...] = ()
     realtime_factor: float | None = None
     jump: bool = True
+    # The board's torque cap, as KinematicConfig's (it bounds the reported effort, min(cap, max_effort)). None = no cap (the old
+    # behaviour: the command's max_effort alone). WHY optional (hwc/1 conformance, sim2real.hwi): a hardware folder's settings of
+    # record name cap_nm, and a backend that declares no cap_nm fails that record closed; `cap_high_nm` is its declared ceiling
+    # (None = the board's maximum_torque), which sim2real.hwi takes from the datasheet in robotparts.
+    cap_nm: float | None = None
+    cap_high_nm: float | None = None
+    cap_source: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "initial", FrozenDict({str(k): float(v) for k, v in dict(self.initial).items()}))
@@ -104,10 +111,16 @@ class MockConfig:
             raise ValueError(f"MockConfig.period_s must be finite and positive, got {self.period_s!r}")
         if self.realtime_factor is not None and not (math.isfinite(self.realtime_factor) and self.realtime_factor > 0.0):
             raise ValueError(f"MockConfig.realtime_factor must be positive or None, got {self.realtime_factor!r}")
+        if self.cap_nm is not None and not (math.isfinite(self.cap_nm) and self.cap_nm >= 0.0):
+            raise ValueError(f"MockConfig.cap_nm must be finite and >= 0 or None, got {self.cap_nm!r}")
 
     def settings(self) -> dict[str, Any]:
-        """What HardwareInterface.configure may set, with its declared range (commands.py WHY)."""
-        return {"period_s": period_setting(self.period_s)}
+        """What HardwareInterface.configure may set, with its declared range (commands.py WHY); cap_nm only when the mock has one."""
+        out = {"period_s": period_setting(self.period_s)}
+        if self.cap_nm is not None:
+            out["cap_nm"] = (cap_setting(self.cap_nm) if self.cap_high_nm is None
+                             else cap_setting(self.cap_nm, high=self.cap_high_nm, source=self.cap_source))
+        return out
 
     def build(self, rd: Any, config: Any, parameters: Any = None) -> MockBackend:
         unknown = sorted(set(self.initial) - set(config.joints.names))
@@ -159,7 +172,8 @@ class MockBackend:
                 self._q[i] += self._qd[i] * self.period_s
                 self._tau[i] = 0.0
             elif mode == "position":
-                cap = optional(command.max_effort, k, default=math.inf)
+                cap = (optional(command.max_effort, k, default=math.inf) if self.config.cap_nm is None
+                       else capped(command, float(self.config.cap_nm), k))
                 self._q[i] = float(command.position[k])
                 self._qd[i] = optional(command.velocity, k)
                 self._tau[i] = max(-cap, min(cap, optional(command.feedforward_effort, k)))
@@ -172,7 +186,10 @@ class MockBackend:
         self.stats["wall_s"] += time.perf_counter() - started
 
     def settings(self) -> dict[str, float]:
-        return {"period_s": float(self.period_s)}
+        out = {"period_s": float(self.period_s)}
+        if self.config.cap_nm is not None:
+            out["cap_nm"] = float(self.config.cap_nm)
+        return out
 
     def close(self) -> None:
         pass
@@ -300,6 +317,8 @@ class MockBackend:
             i = index[joint]
             self._q[i] = self._sign[i] * (value - self._offset[i])
             self._qd[i] = 0.0
+            if self.config.cap_nm is not None:  # the per-tick rule's cap (write), so a jumped plan reports what a ticked one does
+                effort = max(-float(self.config.cap_nm), min(float(self.config.cap_nm), float(effort)))
             self._tau[i] = self._sign[i] * effort
 
 
