@@ -225,9 +225,10 @@ def scored_errors(report: dict) -> dict:
 
 def wrong_stop(report: dict) -> bool:
     """A finished episode that used a stall more than WRONG_STOP_DEG off its CAD stop, or zeroed a scored joint more than that off."""
-    if any(abs(s["link_deg"] - s["cad_deg"]) > WRONG_STOP_DEG for s in report.get("stalls", [])):
+    # WHY `not <=` (homing-fixes round 2, 2026-12-10): abs(nan) > anything is False, so a NaN stall or zero read as fine
+    if any(not abs(s["link_deg"] - s["cad_deg"]) <= WRONG_STOP_DEG for s in report.get("stalls", [])):
         return True
-    return any(v is not None and abs(v) > WRONG_STOP_DEG for v in scored_errors(report).values())
+    return any(v is not None and not abs(v) <= WRONG_STOP_DEG for v in scored_errors(report).values())
 
 
 def outcome_class(report: dict) -> str:
@@ -240,7 +241,7 @@ def outcome_class(report: dict) -> str:
         errors = [v for v in scored_errors(report).values() if v is not None]
         if len(errors) < len(scored_roles(report)):
             return "silent_wrong"  # WHY: a routine that claims a home but leaves a scored joint unzeroed has not homed the arm
-        return "homed" if max(abs(v) for v in errors) <= GATE_DEG else "inaccurate"
+        return "homed" if all(abs(v) <= GATE_DEG for v in errors) else "inaccurate"  # WHY all(): max() skips a NaN after a number
     outcome = report["outcome"]
     if outcome.startswith("refused"):
         return "refused"

@@ -158,11 +158,36 @@ BELT_AWAY_M = -10.0  # the belt's top when a plant is built without one
 STOP_BOX_SKEW_DEG = 1.0
 
 
+def stop_box_skew_deg(model) -> dict:
+    """Each moving stop box's turn off its fixed partner (deg), read at qpos0 as the angle between the hinge axis expressed in the
+    two boxes' frames (a turn about the hinge leaves it unchanged; STOP_BOX_SKEW_WHY's turn does not)."""
+    import mujoco  # noqa: PLC0415
+
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    names = [model.geom(g).name or "" for g in range(model.ngeom)]
+    out = {}
+    for g, name in enumerate(names):
+        partner = name.replace("_moving", "_fixed")
+        if not (name.startswith("stopprim_") and name.endswith("_moving") and partner in names):
+            continue
+        hinge = data.xaxis[model.joint(name[len("stopprim_"):].rsplit("_", 2)[0]).id]
+        a = data.geom_xmat[g].reshape(3, 3).T @ hinge
+        b = data.geom_xmat[names.index(partner)].reshape(3, 3).T @ hinge
+        out[name] = math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(a, b))))))
+    return out
+
+
 def skew_stop_boxes(model, degrees: float = STOP_BOX_SKEW_DEG) -> int:
     """Turn every moving stop box (``stopprim_<joint>_<side>_moving``) ``degrees`` about its direction of travel (STOP_BOX_SKEW_WHY), in
     place - call it once per model: ``build_rig`` does, as it builds the model it caches. Returns how many it turned."""
     import mujoco  # noqa: PLC0415
 
+    # WHY refuse a second skew (homing-fixes round 2, 2026-12-10): the turn composes, so a second call on the same (cached, shared)
+    # model would turn every box another `degrees` and move the stops; it is checked against the partners' frames before any change
+    already = stop_box_skew_deg(model)
+    if already and max(already.values()) > 0.5 * degrees:
+        raise ValueError(f"stop boxes already skewed (up to {max(already.values()):.2f} deg off their partners): skew a model once")
     turned = 0
     for g in range(model.ngeom):
         name = model.geom(g).name or ""

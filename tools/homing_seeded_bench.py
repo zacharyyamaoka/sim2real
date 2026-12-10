@@ -102,6 +102,15 @@ def table(paths: list[Path], labels: list[str]) -> str:
     return "\n".join(rows)
 
 
+def _finite(value) -> bool:
+    import math  # noqa: PLC0415
+
+    try:
+        return value is not None and math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
+
 def worst_zero(line: dict) -> float | None:
     """The worst |zero error| a line reports, read from BOTH its summary and its per-joint errors (a line whose two disagree is
     judged by the worse); None when it reports none."""
@@ -157,6 +166,14 @@ def regressions(before: list[dict], after: list[dict]) -> list[str]:
             out.append(f"start {i}: over its ceiling {over_ceiling(line)} (the reference homed it cleanly)")
     for line in sorted(after, key=lambda x: (x.get("index") is None, x.get("index"))):
         if line.get("outcome_class") != "homed":
+            continue
+        # WHY every joint must be a finite number (homing-fixes round 2, 2026-12-10): worst_zero skips nulls and abs(nan) > GATE_DEG
+        # is False, so a homed line with a joint NaN / null - or all NaN - passed. A zero the gate cannot check is a failure.
+        unchecked = sorted(j for j, v in (line.get("zero_error_deg") or {}).items() if not _finite(v))
+        if line.get("worst_zero_deg") is not None and not _finite(line["worst_zero_deg"]):
+            unchecked.append("worst_zero_deg")
+        if unchecked:
+            out.append(f"start {line.get('index')}: homed with a zero error that is null or not finite: {unchecked}")
             continue
         worst = worst_zero(line)
         if worst is None:
