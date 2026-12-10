@@ -148,6 +148,41 @@ START_PENETRATION_M = 0.005  # a start may rest on the belt (contact), never sit
 BELT_STIFF_SOLREF = (0.002, 1.0)
 BELT_STIFF_SOLIMP = (0.99, 0.999, 0.0001, 0.5, 2.0)  # bam_fb_test_rig STIFF.stop_solimp
 BELT_AWAY_M = -10.0  # the belt's top when a plant is built without one
+# STOP_BOX_SKEW_WHY (seed 20261207 start 48, 2026-12-09): the cad2robot export writes every hard stop as a pair of small boxes, moving
+# and fixed in the same orientation, so at the stop their faces meet coplanar with aligned edges - MuJoCo's box-box collider's degenerate
+# case. With the claw resting on its open stop, one substep into phase 1 it reported that 3 x 3 x 1.5 mm pair 6 mm deep and pushed the
+# 37 g finger with 2087 N (510 deg/s, the guard aborted); disabling native CCD moved the pop elsewhere. Each moving box is turned
+# STOP_BOX_SKEW_DEG about the direction it travels in (its centre's motion about the hinge): the faces are no longer coplanar and the
+# stop angle moves by a corner's ~0.02 deg. Measured: at 1 deg start 48 and its seed's other phase-1 claw / wrist pops home, worst zero
+# 0.027 deg (gate 0.1); at 7 deg the stops moved 0.26 deg (every zero past the gate).
+STOP_BOX_SKEW_DEG = 1.0
+
+
+def skew_stop_boxes(model, degrees: float = STOP_BOX_SKEW_DEG) -> int:
+    """Turn every moving stop box (``stopprim_<joint>_<side>_moving``) ``degrees`` about its direction of travel (STOP_BOX_SKEW_WHY), in
+    place; once per model (the rig's model is cached per process and shared). Returns how many it turned."""
+    import mujoco  # noqa: PLC0415
+
+    turned = 0
+    for g in range(model.ngeom):
+        name = model.geom(g).name or ""
+        if not (name.startswith("stopprim_") and name.endswith("_moving")):
+            continue
+        joint = model.joint(name[len("stopprim_"):].rsplit("_", 2)[0])
+        travel = np.cross(joint.axis, model.geom_pos[g] - joint.pos)
+        if model.geom_bodyid[g] != joint.bodyid[0] or np.linalg.norm(travel) < 1e-9:
+            raise ValueError(f"{name}: a moving stop box must sit off its joint's axis, on the joint's body")
+        turn = np.empty(4)
+        mujoco.mju_axisAngle2Quat(turn, travel / np.linalg.norm(travel), math.radians(degrees))
+        quat = np.empty(4)
+        mujoco.mju_mulQuat(quat, turn, model.geom_quat[g])
+        model.geom_quat[g] = quat
+        model.geom_sameframe[g] = mujoco.mjtSameFrame.mjSAMEFRAME_NONE
+        turned += 1
+    return turned
+
+
+_SKEWED: dict = {}
 
 
 def contact_scene(scene: str = "scene.xml") -> Path:
@@ -350,6 +385,9 @@ class FullArmHomingPlant:
         self.kind, self.truth_name = kind, truth
         self.masses = masses or _masses.DEFAULT  # the base masses: "measured" (default) or "cad" (build_rig's WHY)
         self.rig = build_rig(kind, truth, wrist_friction=wrist_friction, masses=self.masses)
+        if _SKEWED.get(id(self.rig.model)) != STOP_BOX_SKEW_DEG:
+            skew_stop_boxes(self.rig.model)
+            _SKEWED[id(self.rig.model)] = STOP_BOX_SKEW_DEG
         self.signs = {**{r: board_signs(self.rig.bundle, self.rig)[r] for r in ("J1", "J2", "C1")}, "W1": 1.0, "W2": 1.0, "W3": 1.0}
         self.backlash = hidden_backlash(kind)
         self.cogging_on = cogging
