@@ -160,7 +160,7 @@ STOP_BOX_SKEW_DEG = 1.0
 
 def skew_stop_boxes(model, degrees: float = STOP_BOX_SKEW_DEG) -> int:
     """Turn every moving stop box (``stopprim_<joint>_<side>_moving``) ``degrees`` about its direction of travel (STOP_BOX_SKEW_WHY), in
-    place; once per model (the rig's model is cached per process and shared). Returns how many it turned."""
+    place - call it once per model: ``build_rig`` does, as it builds the model it caches. Returns how many it turned."""
     import mujoco  # noqa: PLC0415
 
     turned = 0
@@ -180,9 +180,6 @@ def skew_stop_boxes(model, degrees: float = STOP_BOX_SKEW_DEG) -> int:
         model.geom_sameframe[g] = mujoco.mjtSameFrame.mjSAMEFRAME_NONE
         turned += 1
     return turned
-
-
-_SKEWED: dict = {}
 
 
 def contact_scene(scene: str = "scene.xml") -> Path:
@@ -280,6 +277,11 @@ def build_rig(kind: str = "B0", truth: str = "cad", *, wrist_friction: str = "sl
         claw = rig.model.joint(CLAW)
         rig.model.dof_frictionloss[rig.model.jnt_dofadr[claw.id]] = fh.CLAW_FRICTION_NM
         rig.truth = fh.apply_truth(rig, truth, masses)
+        # WHY skewed here, as the model is built, not in FullArmHomingPlant (homing-fixes, the adversarial review, 2026-12-09): the rig
+        # is cached per process and shared - conveyor_cell_sim.py's and test_belt_plane.py's nominal copy is this same build_rig().model
+        # - so a skew applied by the plant's constructor made the copy's stop geometry depend on whether a plant had been built yet.
+        # Every contact-twin build carries the skew (STOP_BOX_SKEW_WHY), whichever reads it first.
+        skew_stop_boxes(rig.model)
         _RIGS[key] = rig
     return _RIGS[key]
 
@@ -385,9 +387,6 @@ class FullArmHomingPlant:
         self.kind, self.truth_name = kind, truth
         self.masses = masses or _masses.DEFAULT  # the base masses: "measured" (default) or "cad" (build_rig's WHY)
         self.rig = build_rig(kind, truth, wrist_friction=wrist_friction, masses=self.masses)
-        if _SKEWED.get(id(self.rig.model)) != STOP_BOX_SKEW_DEG:
-            skew_stop_boxes(self.rig.model)
-            _SKEWED[id(self.rig.model)] = STOP_BOX_SKEW_DEG
         self.signs = {**{r: board_signs(self.rig.bundle, self.rig)[r] for r in ("J1", "J2", "C1")}, "W1": 1.0, "W2": 1.0, "W3": 1.0}
         self.backlash = hidden_backlash(kind)
         self.cogging_on = cogging

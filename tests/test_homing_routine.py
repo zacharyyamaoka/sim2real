@@ -1209,7 +1209,6 @@ def test_construction_order_never_changes_the_twins_stop_geometry():
 
     def fresh():
         fp._RIGS.clear()
-        getattr(fp, "_SKEWED", {}).clear()
 
     def stops(model):
         return np.array([model.geom_quat[g] for g in range(model.ngeom) if (model.geom(g).name or "").startswith("stopprim_")])
