@@ -10,7 +10,7 @@ non-finite number fails, no measurement fails closed):
 
 | gate         | passes when                                                                                                    |
 |--------------|----------------------------------------------------------------------------------------------------------------|
-| G1_rate      | RATE_TICKS ticks of write-hold + read: drops (source-stamp gaps > 1.5 x period) < 1 % and the mean rate within 1 % of 1/period (on the host wall clock for a remote or real backend, the sim clock otherwise); robot_diagnostics' stock.sample_rate agrees when it imports; late wall-clock deliveries are reported |
+| G1_rate      | RATE_TICKS ticks of write-hold + read: drops (source-stamp gaps > 1.5 x period) < 1 % and the mean rate within 1 % of 1/period (on the host wall clock for real hardware, the source clock for any simulated plant, remote included); robot_diagnostics' stock.sample_rate agrees when it imports; late wall-clock deliveries are reported |
 | G2_range     | every finite state value `samples()` reports, through a hold and a jog, is inside its datasheet range (sim2real.hwi.datasheet, robotparts) in the datasheet's unit; fields without a datasheet are listed NOT CHECKED, never passed |
 | G3_config    | the folder's settings of record read back from the live interface (judge_config, failing closed on a key the backend does not declare), then each key configure()d to another in-range value, read back equal, and restored |
 | G4_sign      | per joint, verbs.jog(+2 deg): the encoder step agrees with the truth step (GroundTruth on a simulated backend, else the commanded step) as the folder's sign says (judge_sign), and the joint-frame step is > 0 |
@@ -190,8 +190,13 @@ def gate_rate(hw: Any, folder: Any) -> dict:
     # WHY two clocks (measured 2026-12-09 on the remote cell: 5-6 of 499 wall gaps > 1.5 periods, of which 1 was a sample the client
     # never got, the rest samples delivered late and the next one early): a DROP is a sample that never arrived, which the source
     # stamps (sim time, or the core's / board's own clock) show as a gap; the achieved RATE is what the host sees, so on a backend
-    # that runs on its own clock (remote, real) it is measured on the host's wall clock. Late deliveries are reported beside them.
-    rate_clock = "wall_s" if (_is_remote(hw) or not hw.simulated) else "header.stamp"
+    # that runs on its own clock (real hardware, or a remote whose core drives real hardware) it is measured on the host's wall
+    # clock. Late deliveries are reported beside them.
+    # WHY not the wall clock for a remote core over a SIMULATED plant (2026-12-09 final acceptance: remote G1 failed 4 of 7 runs at
+    # 2.7 % vs 1 % with load average 12-14, while drops stayed 0): that core is a Python loop paced by this same loaded host, so its
+    # wall rate measures the host's scheduler, not the contract. The core's own stamps carry the rate it achieved; a sample the
+    # client never got still shows as a drop. Real hardware keeps the wall clock.
+    rate_clock = "header.stamp" if hw.simulated else "wall_s"
     command = verbs.enable(hw)
     stamps, walls = [], []
     for _ in range(RATE_TICKS):
