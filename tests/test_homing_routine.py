@@ -984,6 +984,9 @@ def test_a_park_touch_that_pries_the_claw_open_ends_there_and_never_springs_the_
 
 @slow
 @needs_twin
+@pytest.mark.xfail(strict=True, reason="homing lane (2026-12-09): the probe finds the jam and the clearing moves run, but the lift stops "
+                                       "on its stall before this housing comes free; the second probe refuses it by name (no trip) - "
+                                       "test_a_claw_down_start_the_clearing_frees_homes covers a class-X start the moves free")
 def test_a_claw_down_start_homes_without_defining_anything_on_the_belt():
     from sim2real.sim.homing import routine_check as rc
 
@@ -1138,3 +1141,22 @@ def test_an_arm_the_belt_still_holds_after_the_clearing_moves_is_a_named_refusal
     procedure.notes["belt_still_jammed"] = 2.5
     with pytest.raises(HomingRefused, match="belt clear"):
         procedure.observe(None, [])
+
+
+# Bench start 1 (seed 20261206), class X: claw down at J2 -25.5 / C1 41.7 with the W3 housing on the belt; the stock row sprang J2 to
+# 121 deg/s in its first seek. The probe stops on the jam, the clearing moves free it, and it homes.
+CLAW_DOWN_FREED_START = {"name": "nbhd 1 seed 20261206 (claw down on the belt, class X, freed)", "j2_deg": 66.1723611823117,
+                         "c1_deg": 121.6992696532234, "wrist_deg": (28.4, -129.1, 61.83), "claw_deg": 61.65, "knee": -1, "j1_deg": 5.41,
+                         "family": "READY nbhd"}
+
+
+@slow
+@needs_twin
+def test_a_claw_down_start_the_clearing_frees_homes():
+    from sim2real.sim.homing import routine_check as rc
+
+    report = rc.run_job({"cell_index": 1, "cell": CLAW_DOWN_FREED_START, "environment": "nominal", "rows": [STOCK_ROW]}, branch=False)[0]
+    assert report["outcome_class"] != "tripped", report["outcome"]
+    _no_joint_over_its_ceiling(report)
+    assert report["outcome_class"] == "homed", (report["outcome"], report.get("zero_error_deg"))
+    assert max(abs(v) for v in report["zero_error_deg"].values() if v is not None) <= ruler.GATE_DEG

@@ -1,33 +1,59 @@
-# Homing from READY: the belt-clearing moves, before / after (2026-12-08)
+# Homing from READY: the belt probe and clearing moves, before / after (2026-12-09)
 
 The MuJoCo twin only. The stock row is `park_first+witness+J1 @ READY`, run from 100 seeded READY-neighbourhood starts per seed
-(`tools/homing_seeded_bench.py run`). "Before" is the homing-claw-down lane's own runs at b7fbcd3. "After" is fc61048:
-`FullArmRoutine.belt_clear` on the four J1 @ READY rows (BELT_CLEAR_WHY in `src/sim2real/sim/homing/fullarm_routine.py`).
+(`tools/homing_seeded_bench.py run`). "Before" is the homing-claw-down lane's own runs at b7fbcd3. "always clear" is fc61048, the first
+version, which ran the clearing moves on every start. "probe + clear" is 55274b2:
+- the stock limp-crank J2 seek runs first as a 6 N.m probe that ends on a jam;
+- the five-bar runs plain when J2 travelled 30 deg or more;
+- otherwise the clearing moves run (J1 tilt, J2+C1 lift, J1 tilt), then a bounded second probe, then J1 goes back to where it began,
+  then the five-bar;
+- an arm the belt still holds after that is refused by name.
 
-Rebuild the table:
-`python tools/homing_seeded_bench.py table before_06.jsonl after_06.jsonl before_07.jsonl after_07.jsonl --labels ...`
+The WHYs are BELT_PROBE_WHY, BELT_CLEAR_WHY and BELT_J1_BACK_WHY in `src/sim2real/sim/homing/fullarm_routine.py`.
 
-![bench start 2, seed 20261206: the stock row sprang J2 to 176 deg/s here. Now: J1 holds on the belt, J2 + C1 lift the wrist, J1 tilts, J2 seeks past straight down, and phase 1 ends at READY](homing-belt-clear-start2-2026-12-08.png)
+Gates:
+- A zero is silently wrong past routine_ruler.GATE_DEG (0.1 deg).
+- Every joint's speed ceiling is 85.9 deg/s. The plant trips the five-bar joints past it. It reports a powered wrist or claw past it
+  without tripping, so the wrist column counts those separately.
+- `tools/homing_seeded_bench.py gate before.jsonl after.jsonl` fails when a start the reference homed cleanly ends over any ceiling
+  or in a timeout. At 55274b2 it passes seed 20261206 and names one start on seed 20261207 (48, the claw in phase 1).
 
-Bench start 2 (seed 20261206) is class X, a claw-down jam. The stock row tripped there with J2 at 176 deg/s. Rendered from its twin
-trace at t 0, 4, 11, 16 s and at the end (homed, worst zero 0.008 deg).
+![bench start 1, seed 20261206: the stock row sprang J2 to 121 deg/s here; now the probe stops on the jam, the clearing moves free it, J2 passes straight down, J1 returns, and the routine ends at READY](homing-belt-clear-start1-2026-12-09.png)
 
-Not met (lane BLOCKED): seed 20261206 homes 88 of 94 against a target of 90, and 3 starts trip on each seed against a target of 0. The
-trips are J2 jams that remain in the stock limp-crank seek (30, 89 / 57, 72, 89) and one C1 lift release (50). On 8 episodes per seed a
-wrist joint passes 86 deg/s. These come almost all from phase 1's W1 park touch striking L2: the braked wrist ends phase 0 in a new pose.
-A slower park touch (18 deg/s) cleared 2 of 5 such starts in a probe, but that change is not committed.
+Bench start 1 (seed 20261206) is a claw-down jam, class X. The stock row tripped there with J2 at 121 deg/s. The frames are rendered
+from its twin trace at 55274b2 (homed, worst zero 0.008 deg).
 
-Gates: a zero counts as silently wrong past routine_ruler.GATE_DEG (0.1 deg). A speed ceiling is 85.9 deg/s per joint. The plant trips
-the five-bar joints past it, and the harness reports a powered wrist past it without tripping.
+Not met (lane BLOCKED): on seed 20261207, 3 starts trip.
+- 38 and 52: the housing slips off the belt in the probe and the arm falls with J2's setpoint ahead, at 102 / 97 deg/s. These two
+  tripped identically in the stock row.
+- 48: the claw pops at its open stop when phase 1 holds it (510 deg/s). The stock row homed 48, so the gate names it.
 
-| run | seed | starts | placeable | homed | tripped | refused | timeout | silently wrong | episodes over a speed ceiling | worst zero error (deg) |
+A probe that crawled 40 deg at 6 deg/s homed 38 and 52, but it tripped 4 other starts mid-probe (92409b9), so it was dropped.
+
+## What this branch carries besides this lane
+
+claude/homing-local is based on the earlier homing lanes, none of them landed on main. It lands all of them:
+- **f20f72e and its run-up** (homing-from-ready): the five-bar stall witness on the four J1 @ READY rows. The crank's travel from its
+  limp rest to its stall must match the stops before the walk to READY (ec1c7b1, 9ba25a1). The wrist's stall references point at the
+  last phase (a70d4d6).
+- **e44eb2d, d8343aa, 504cbef, b7fbcd3** (homing-claw-down). These change phase 1 of the stock rows:
+  - `park_stall`: W1's park touch, and V1's W1 seek that commands the same, ends where the joint presses its cap at under half its
+    pace (a park touch that pries the claw open on L2 no longer springs W1).
+  - The claw goes limp (braked) while W1 parks back 135 deg.
+  - A "claw back to its rest" step follows the park back.
+  - The claw-folded row stays an experimental row, not stock.
+- **86eeae3** (homing replays): docs/homing_replay.py writes an episode as a Rerun recording.
+
+| run | starts | placeable | homed | tripped | refused | timeout | silently wrong | episodes over a speed ceiling | ... a wrist / claw joint over it | worst zero error (deg) |
 |---|---|---|---|---|---|---|---|---|---|---|
-| stock row @ b7fbcd3 (seed 20261206) | - | 100 | 94 | 77 | 10 | 7 | 0 | 0 | 10 | 0.0079 |
-| belt clear @ fc61048 (seed 20261206) | - | 100 | 94 | 88 | 3 | 1 | 2 | 0 | 8 | 0.0104 |
-| stock row @ b7fbcd3 (seed 20261207) | - | 100 | 93 | 71 | 14 | 6 | 2 | 0 | 14 | 0.0079 |
-| belt clear @ fc61048 (seed 20261207) | - | 100 | 93 | 88 | 3 | 2 | 0 | 0 | 8 | 0.0106 |
+| seed 20261206 - stock row @ b7fbcd3 | 100 | 94 | 77 | 10 | 7 | 0 | 0 | 10 | 0 | 0.0079 |
+| seed 20261206 - always clear @ fc61048 | 100 | 94 | 88 | 3 | 1 | 2 | 0 | 8 | 5 | 0.0104 |
+| seed 20261206 - probe + clear @ 55274b2 | 100 | 94 | 91 | 0 | 3 | 0 | 0 | 0 | 0 | 0.0079 |
+| seed 20261207 - stock row @ b7fbcd3 | 100 | 93 | 71 | 14 | 6 | 2 | 0 | 14 | 0 | 0.0079 |
+| seed 20261207 - always clear @ fc61048 | 100 | 93 | 88 | 3 | 2 | 0 | 0 | 8 | 5 | 0.0106 |
+| seed 20261207 - probe + clear @ 55274b2 | 100 | 93 | 90 | 3 | 0 | 0 | 0 | 3 | 1 | 0.0084 |
 
-**stock row @ b7fbcd3 (seed 20261206)** - not homed or over a ceiling: 
+**seed 20261206 - stock row @ b7fbcd3** - not homed or over a ceiling: 
 - start 0: tripped - tripped: runaway: J2 at 91 deg/s powered, over 86 deg/s at t 14.40 s in step 'C1 seeks (J2 pushing)' {'J2': 91.41}
 - start 1: tripped - tripped: runaway: J2 at 121 deg/s powered, over 86 deg/s at t 4.48 s in step 'J2 seeks (C1 unpowered)' {'J2': 121.48}
 - start 2: tripped - tripped: runaway: J2 at 176 deg/s powered, over 86 deg/s at t 11.10 s in step 'C1 seeks (J2 pushing)' {'J2': 175.99}
@@ -46,7 +72,7 @@ the five-bar joints past it, and the harness reports a powered wrist past it wit
 - start 91: tripped - tripped: runaway: J2 at 91 deg/s powered, over 86 deg/s at t 10.62 s in step 'C1 seeks (J2 pushing)' {'J2': 91.44}
 - start 93: tripped - tripped: runaway: J2 at 102 deg/s powered, over 86 deg/s at t 3.60 s in step 'J2 seeks (C1 unpowered)' {'J2': 101.85}
 
-**belt clear @ fc61048 (seed 20261206)** - not homed or over a ceiling: 
+**seed 20261206 - always clear @ fc61048** - not homed or over a ceiling: 
 - start 5: timeout - aborted: step 'W1 park touch' was not done within 40.0 s {'W1': 110.22}
 - start 14: homed - done {'W1': 102.95, 'W2': 88.82}
 - start 15: refused - refused: five-bar witness: the crank travelled -28.9 deg off what its stops give from its limp rest to its stall (tolerance 5) - a stall short of the  
@@ -57,7 +83,12 @@ the five-bar joints past it, and the harness reports a powered wrist past it wit
 - start 54: timeout - aborted: step 'W1 parks back 135 deg' was not done within 40.0 s {'W3': 88.53, 'CLAW': 124.27}
 - start 89: tripped - tripped: runaway: J2 at 88 deg/s powered, over 86 deg/s at t 28.62 s in step 'J2 seeks (C1 unpowered)' {'J2': 88.38}
 
-**stock row @ b7fbcd3 (seed 20261207)** - not homed or over a ceiling: 
+**seed 20261206 - probe + clear @ 55274b2** - not homed or over a ceiling: 
+- start 2: refused - refused: belt clear: after the clearing moves J2's probe still carried the arm +0.1 deg (under 30) - the belt holds it; held there, nothing defined 
+- start 15: refused - refused: belt clear: after the clearing moves J2's probe still carried the arm +0.0 deg (under 30) - the belt holds it; held there, nothing defined 
+- start 60: refused - refused: belt clear: after the clearing moves J2's probe still carried the arm +0.1 deg (under 30) - the belt holds it; held there, nothing defined 
+
+**seed 20261207 - stock row @ b7fbcd3** - not homed or over a ceiling: 
 - start 0: tripped - tripped: runaway: J2 at 91 deg/s powered, over 86 deg/s at t 14.40 s in step 'C1 seeks (J2 pushing)' {'J2': 91.41}
 - start 9: tripped - tripped: runaway: J2 at 189 deg/s powered, over 86 deg/s at t 3.44 s in step 'J2 seeks (C1 unpowered)' {'J2': 189.0}
 - start 10: tripped - tripped: runaway: J2 at 209 deg/s powered, over 86 deg/s at t 13.65 s in step 'C1 seeks (J2 pushing)' {'J2': 209.34}
@@ -81,7 +112,7 @@ the five-bar joints past it, and the harness reports a powered wrist past it wit
 - start 94: refused - refused: five-bar witness: the crank travelled -27.0 deg off what its stops give from its limp rest to its stall (tolerance 5) - a stall short of the  
 - start 98: tripped - tripped: runaway: J2 at 137 deg/s powered, over 86 deg/s at t 4.37 s in step 'J2 seeks (C1 unpowered)' {'J2': 137.35}
 
-**belt clear @ fc61048 (seed 20261207)** - not homed or over a ceiling: 
+**seed 20261207 - always clear @ fc61048** - not homed or over a ceiling: 
 - start 7: homed - done {'W1': 95.05, 'W2': 102.8}
 - start 13: homed - done {'W1': 156.42, 'W2': 176.55, 'W3': 251.82}
 - start 57: tripped - tripped: runaway: J2 at 95 deg/s powered, over 86 deg/s at t 20.21 s in step 'J2 seeks (C1 unpowered)' {'J2': 95.13}
@@ -92,4 +123,9 @@ the five-bar joints past it, and the harness reports a powered wrist past it wit
 - start 89: tripped - tripped: runaway: J2 at 117 deg/s powered, over 86 deg/s at t 29.24 s in step 'J2 seeks (C1 unpowered)' {'J2': 117.1}
 - start 93: homed - done {'W1': 91.17}
 - start 94: refused - refused: five-bar witness: the crank travelled -29.2 deg off what its stops give from its limp rest to its stall (tolerance 5) - a stall short of the  
+
+**seed 20261207 - probe + clear @ 55274b2** - not homed or over a ceiling: 
+- start 38: tripped - tripped: runaway: J2 at 102 deg/s powered, over 86 deg/s at t 2.67 s in step 'J2 seeks as a probe (C1 unpowered)' {'J2': 102.42}
+- start 48: tripped - aborted: revolute_5 was driven faster than 3.0 (+4.71, its drive pushing that way) in step 'phase 1: everything holds' {'CLAW': 509.53}
+- start 52: tripped - tripped: runaway: J2 at 97 deg/s powered, over 86 deg/s at t 2.20 s in step 'J2 seeks as a probe (C1 unpowered)' {'J2': 97.0}
 
