@@ -23,20 +23,30 @@ import math
 from robot_msgs.control import ServoCommand
 
 # The declared ranges of the settings HardwareInterface.configure may change (robot_msgs: describe -> validate -> set -> read back).
-# WHY these two numbers, both the stock's own: a cap above the board's maximum_torque is not one the board runs (MujocoConfig.cap_nm's
-# default, CAN 11's stations schedule: 4 N.m); a write period longer than the board watchdog times the board out between two writes
-# (MujocoConfig.watchdog_s's default, 0.25 s).
-BOARD_MAX_TORQUE_NM = 4.0
+# A write period longer than the board watchdog times the board out between two writes (MujocoConfig.watchdog_s's default, 0.25 s).
+# WHY 12.416 N.m and not a chosen number (Zach, 2026-11-13: a torque cap is the motor datasheet's PEAK torque x gear ratio x gearbox
+# efficiency, bounded by the board's current x Kt and by the gearbox rating, never a hand-set conservative value): it is the CAN 11
+# pendulum servo's datasheet cap, robot_models compose_servo(jmc-60asm200-5-1024c, stepperonline-ad60-g10-d14,
+# mjbots-moteus-r4-11).peak_torque = 1.28 N.m x 10 x 0.97 (robotparts 2c836c0), the smallest of the rule's three bounds: the gearbox's
+# max permissible torque is 18 N.m, and the board's own ceiling servo.max_current_A x Kt / rotor_to_output_ratio read back 14.64 N.m at
+# 20 A (2026-12-10, /archive/datasets/bam_rig/rack_2026-12-10/m2_can11_config/step0). The same value as the hardware folder's cap_nm
+# (bam_ws src/core/bam_robot_descriptions/hardware/pendulum_can11/hardware.py), where tests/test_pendulum_from_parts.py recomputes it
+# from the parts; sim2real's runtime is robot_msgs only, so it is cited here, not derived (sim2real.hwi derives a folder's own ceiling
+# from robotparts when it can: hwi/datasheet.effort_high). It was 4.0 until 2026-12-10: a host-side cap from CAN 11's old station
+# schedule, never a board config key (the board holds no torque-cap key; its only ceiling is servo.max_current_A), and below the
+# 4.66 N.m that holds the link level. This is the CEILING configure() accepts; each config's cap_nm default (the cap a run gets when
+# it names none) is unchanged, and a continuous hold should stay under the servo's rated 6.208 N.m.
+BOARD_MAX_TORQUE_NM = 12.416
 BOARD_WATCHDOG_S = 0.25
 
 
 def cap_setting(cap_nm: float, high: float = BOARD_MAX_TORQUE_NM, source: str = ""):
-    """The torque cap as a declared setting, 0 .. `high` N.m. The default `high` is the board's maximum_torque (the old behaviour);
+    """The torque cap as a declared setting, 0 .. `high` N.m. The default `high` is BOARD_MAX_TORQUE_NM (CAN 11's datasheet cap);
     sim2real.hwi passes the joint's datasheet limit from robotparts (motor peak torque x gear ratio) with its `source`.
     WHY a parameter and not a second constant: the datasheet number lives in robotparts and is never retyped here."""
     from dataclass_values import Value  # noqa: PLC0415
 
-    return Value(float(cap_nm), "N.m", low=0.0, high=float(high), source=source or "the board's maximum_torque (CAN 11 schedule)")
+    return Value(float(cap_nm), "N.m", low=0.0, high=float(high), source=source or "the CAN 11 servo's datasheet cap (commands.BOARD_MAX_TORQUE_NM)")
 
 
 def period_setting(period_s: float, watchdog_s: float = BOARD_WATCHDOG_S):

@@ -72,10 +72,14 @@ def test_check_exits_nonzero_when_a_gate_fails(tmp_path):
 
     copy = tmp_path / "pendulum_copy"
     shutil.copytree(resolve_folder(FOLDER), copy)
+    import re
+
     source = (copy / "hardware.py").read_text()
-    assert 'settings={"period_s": 0.01, "cap_nm": 4.0}' in source
-    (copy / "hardware.py").write_text(source.replace('settings={"period_s": 0.01, "cap_nm": 4.0}',
-                                                     'settings={"period_s": 0.01, "cap_nm": 4.0, "no_such_setting": 1.0}'))
+    # WHY a pattern and not the literal (2026-12-10): the folder's cap_nm moved from 4.0 to the parts' datasheet cap; this test is
+    # about a setting the backend does not declare, whatever the cap of record is
+    settings = re.compile(r'settings=\{"period_s": 0\.01, "cap_nm": ([0-9.]+)\}')
+    assert len(settings.findall(source)) == 1
+    (copy / "hardware.py").write_text(settings.sub(r'settings={"period_s": 0.01, "cap_nm": \1, "no_such_setting": 1.0}', source))
     write_lock(copy)
     run = hwi("check", str(copy), "--backend", "kinematic")
     assert run.returncode != 0, run.stdout
