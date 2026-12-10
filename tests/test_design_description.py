@@ -30,9 +30,17 @@ STATION_11 = {"gravity_nm": 4.6611971558188605, "gravity_bottom_rad": -0.3736847
 
 
 def _pendulum_can11():
-    from bam_robot_descriptions.pendulum import PendulumCan11
+    # WHY: since bam_ws m2/description-from-parts the nominal PendulumCan11 is derived from its catalog parts
+    # (no friction, datasheet inertia); the twin of record's fitted values are a calibration overlay on top.
+    # This test checks the overlay. A bam_robot_descriptions tree from before that change has no overlay
+    # module and its build() still returns the fitted values, so fall back to it.
+    try:
+        from bam_robot_descriptions.pendulum_twin_of_record import twin_of_record
+    except ImportError:
+        from bam_robot_descriptions.pendulum import PendulumCan11
 
-    return PendulumCan11().build()
+        return PendulumCan11().build()
+    return twin_of_record()
 
 
 def _bare_design(mass=2.0, com=(0.0, 0.0, -0.2), rotor=3.2e-5, ratio=10.0, actuator=True):
