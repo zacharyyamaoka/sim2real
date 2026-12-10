@@ -1160,3 +1160,54 @@ def test_a_claw_down_start_the_clearing_frees_homes():
     _no_joint_over_its_ceiling(report)
     assert report["outcome_class"] == "homed", (report["outcome"], report.get("zero_error_deg"))
     assert max(abs(v) for v in report["zero_error_deg"].values() if v is not None) <= ruler.GATE_DEG
+
+
+# ---- homing (2026-12-09): the twin's stop boxes are never coplanar with their partner ----
+# Seed 20261207 start 48: the claw rested on its open stop (77.09 deg) and, one physics substep into phase 1's hold, MuJoCo's box-box
+# collider reported the claw's stop pair 6 mm deep (a 3 x 3 x 1.5 mm pair: an impossible depth) and pushed the 37 g finger with 2087 N -
+# 510 deg/s, the controller's guard aborted. The pair's two boxes sat face-to-face with their edges aligned, the collider's degenerate case.
+# The same holds for every stop pair the cad2robot export writes (all boxes, moving and fixed in the same orientation).
+
+
+@needs_twin
+def test_no_stop_box_sits_in_its_partners_orientation():
+    """Two frames that differ only by a turn about the hinge give the hinge axis the same coordinates; every moving stop box must be
+    skewed off that by STOP_BOX_SKEW_DEG, so its faces are never coplanar with its partner's when the joint reaches the stop."""
+    import mujoco
+    import numpy as np
+
+    from sim2real.sim.homing import fullarm_plant as fp
+    from sim2real.sim.homing import routine_check as rc
+
+    plant = fp.FullArmHomingPlant(**rc.plant_kwargs("nominal"))
+    model = plant.rig.model
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    names = [model.geom(g).name or "" for g in range(model.ngeom)]
+    pairs = [(g, names.index(n.replace("_moving", "_fixed"))) for g, n in enumerate(names)
+             if n.startswith("stopprim_") and n.endswith("_moving") and n.replace("_moving", "_fixed") in names]
+    assert len(pairs) >= 12, pairs
+    for moving, fixed in pairs:
+        joint = model.joint(names[moving][len("stopprim_"):].rsplit("_", 2)[0]).id
+        hinge = data.xaxis[joint]
+        in_moving = data.geom_xmat[moving].reshape(3, 3).T @ hinge
+        in_fixed = data.geom_xmat[fixed].reshape(3, 3).T @ hinge
+        skew = math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(in_moving, in_fixed))))))
+        assert skew == pytest.approx(fp.STOP_BOX_SKEW_DEG, abs=0.05), (names[moving], skew)
+
+
+CLAW_AT_OPEN_STOP_START = {"name": "nbhd 48 seed 20261207 (the claw rests on its open stop into phase 1)", "j2_deg": 62.88728137996111,
+                           "c1_deg": 121.77892700048442, "wrist_deg": (-137.99, -39.6, 42.95), "claw_deg": 43.57, "knee": -1, "j1_deg": 3.05,
+                           "family": "READY nbhd"}
+
+
+@slow
+@needs_twin
+def test_a_claw_held_on_its_open_stop_never_pops():
+    from sim2real.sim.homing import routine_check as rc
+
+    report = rc.run_job({"cell_index": 48, "cell": CLAW_AT_OPEN_STOP_START, "environment": "nominal", "rows": [STOCK_ROW]}, branch=False)[0]
+    assert report["outcome_class"] != "tripped", report["outcome"]
+    _no_joint_over_its_ceiling(report)
+    assert report["outcome_class"] == "homed", (report["outcome"], report.get("zero_error_deg"))
+    assert max(abs(v) for v in report["zero_error_deg"].values() if v is not None) <= ruler.GATE_DEG
