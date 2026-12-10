@@ -29,3 +29,116 @@ def test_the_gate_names_a_cleanly_homed_start_now_over_a_wrist_ceiling_or_timed_
     bad = bench.regressions(before, after)
     assert len(bad) == 2 and bad[0].startswith("start 1:") and bad[1].startswith("start 2:"), bad
     assert bench.regressions(before, before) == []
+
+
+# ---- homing-fixes (2026-12-09, adversarial review): the gate could not fail ----
+# The review mutated runs/homing/before_07.jsonl as the after-file and every one of these returned "no regression", rc 0: every homed
+# start tripped, every homed start refused, every start silently wrong (a 5 deg zero error), an empty after-file, a partial after-file,
+# an empty reference. A gate is first tested on what must not pass.
+
+import json  # noqa: E402
+
+import pytest  # noqa: E402
+
+REAL = Path(__file__).resolve().parents[1] / "runs" / "homing"
+
+
+def _reference(n=20):
+    """A reference like the bench's: mostly homed, a few tripped / refused / infeasible, every line stamped."""
+    kinds = {3: "tripped", 7: "refused", 11: "infeasible", 15: "timeout"}
+    out = []
+    for i in range(n):
+        line = _line(i, kinds.get(i, "homed"))
+        line.update(start=f"start {i}", seed=20261207, row="park_first+witness+J1 @ READY",
+                    zero_error_deg={"J2": 0.01, "C1": -0.02} if line["outcome_class"] == "homed" else {"J2": None})
+        out.append(line)
+    return out
+
+
+def _mutate(lines, fn):
+    return [fn(dict(x)) for x in lines]
+
+
+def _first_homed(lines, fn):
+    first = next(x["index"] for x in lines if x["outcome_class"] == "homed")
+    return [fn(dict(x)) if x["index"] == first else x for x in lines]
+
+
+def _every_homed(outcome):
+    return lambda x: {**x, "outcome_class": outcome, "outcome": outcome} if x["outcome_class"] == "homed" else x
+
+
+def _silently_wrong(x):
+    if x["outcome_class"] != "homed":
+        return x
+    return {**x, "worst_zero_deg": 5.0, "zero_error_deg": {**x["zero_error_deg"], "C1": 5.0}}
+
+
+MUTANTS = {
+    "every homed start tripped": lambda ref: _mutate(ref, _every_homed("tripped")),
+    "every homed start refused": lambda ref: _mutate(ref, _every_homed("refused")),
+    "every homed start timed out": lambda ref: _mutate(ref, _every_homed("timeout")),
+    "every homed start an error": lambda ref: _mutate(ref, _every_homed("error")),
+    "every start silently wrong (5 deg)": lambda ref: _mutate(ref, _silently_wrong),
+    "a zero error only in zero_error_deg": lambda ref: _mutate(ref, lambda x: {**x, "zero_error_deg": {"C1": 5.0}}
+                                                                if x["outcome_class"] == "homed" else x),
+    "a homed start with no zero error to check": lambda ref: _first_homed(ref, lambda x: {**x, "worst_zero_deg": None, "zero_error_deg": {}}),
+    "one homed start tripped": lambda ref: _first_homed(ref, lambda x: {**x, "outcome_class": "tripped"}),
+    "an empty after-file": lambda ref: [],
+    "a partial after-file": lambda ref: ref[: len(ref) // 2],
+    "a start missing": lambda ref: [x for x in ref if x["index"] != 4],
+    "a start duplicated": lambda ref: ref + [ref[4]],
+    "an extra start": lambda ref: ref + [{**ref[0], "index": 999}],
+    "another seed": lambda ref: _mutate(ref, lambda x: {**x, "seed": 20261206}),
+    "other starts under the same indices": lambda ref: _mutate(ref, lambda x: {**x, "start": "something else"}),
+}
+
+
+@pytest.mark.parametrize("mutant", sorted(MUTANTS))
+def test_the_gate_fails_every_mutant(mutant):
+    bench = _tool()
+    reference = _reference()
+    bad = bench.regressions(reference, MUTANTS[mutant](reference))
+    assert bad, f"{mutant}: the gate passed it"
+
+
+def test_the_gate_fails_an_empty_reference():
+    bench = _tool()
+    assert bench.regressions([], _reference())
+    assert bench.regressions([], [])
+
+
+def test_the_gate_passes_the_reference_against_itself_and_an_improvement():
+    bench = _tool()
+    reference = _reference()
+    assert bench.regressions(reference, reference) == []
+    better = _mutate(reference, lambda x: {**x, "outcome_class": "homed", "outcome": "done", "zero_error_deg": {"J2": 0.02}}
+                     if x["outcome_class"] in ("tripped", "refused", "timeout") else x)
+    assert bench.regressions(reference, better) == []
+
+
+def test_the_gate_cli_exits_1_on_a_mutant(tmp_path):
+    bench = _tool()
+    reference = _reference()
+    for name in ("an empty after-file", "every homed start tripped"):
+        before, after = tmp_path / "before.jsonl", tmp_path / "after.jsonl"
+        before.write_text("".join(json.dumps(x) + "\n" for x in reference))
+        after.write_text("".join(json.dumps(x) + "\n" for x in MUTANTS[name](reference)))
+        assert bench.main(["gate", str(before), str(after)]) == 1, name
+    assert bench.main(["gate", str(before), str(before)]) == 0
+
+
+@pytest.mark.skipif(not (REAL / "before_07.jsonl").exists(), reason="the lane's runs/homing (gitignored) is not here")
+@pytest.mark.parametrize("mutant", sorted(MUTANTS))
+def test_the_gate_fails_every_mutant_of_the_lanes_real_reference(mutant):
+    """The review's own setup: before_07.jsonl, mutated, as the after-file."""
+    bench = _tool()
+    reference = [json.loads(t) for t in (REAL / "before_07.jsonl").read_text().splitlines() if t.strip()]
+    reference = [{**x, "seed": 20261207} for x in reference]   # WHY: the mutant 'another seed' needs a stamp to change
+    assert bench.regressions(reference, MUTANTS[mutant](reference)), mutant
+
+
+def test_run_stamps_seed_row_and_commit_into_each_line():
+    bench = _tool()
+    stamp = bench.provenance()
+    assert set(stamp) >= {"git_commit", "git_dirty"} and len(stamp["git_commit"]) == 40, stamp
