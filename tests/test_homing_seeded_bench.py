@@ -142,3 +142,42 @@ def test_run_stamps_seed_row_and_commit_into_each_line():
     bench = _tool()
     stamp = bench.provenance()
     assert set(stamp) >= {"git_commit", "git_dirty"} and len(stamp["git_commit"]) == 40, stamp
+
+
+# ---- homing-fixes round 2 (2026-12-10, re-review): the gate failed open on NaN / null zero errors ----
+# worst_zero dropped nulls and abs(nan) > GATE_DEG is False, so a homed line with one joint NaN or null, or all NaN, exited 0.
+
+def _first_homed_zero(value, joint="C1", every=False):
+    def change(x):
+        zeros = dict(x["zero_error_deg"])
+        for j in (list(zeros) if every else [joint]):
+            zeros[j] = value
+        worst = float("nan") if every and value != value else x.get("worst_zero_deg")
+        return {**x, "zero_error_deg": zeros, "worst_zero_deg": worst}
+    return lambda ref: _first_homed(ref, change)
+
+
+NONFINITE_MUTANTS = {
+    "one joint NaN": _first_homed_zero(float("nan")),
+    "one joint null": _first_homed_zero(None),
+    "one joint inf": _first_homed_zero(float("inf")),
+    "every joint NaN": _first_homed_zero(float("nan"), every=True),
+    "worst_zero_deg NaN": lambda ref: _first_homed(ref, lambda x: {**x, "worst_zero_deg": float("nan")}),
+}
+
+
+@pytest.mark.parametrize("mutant", sorted(NONFINITE_MUTANTS))
+def test_the_gate_fails_a_homed_line_with_a_nonfinite_or_null_zero(mutant):
+    bench = _tool()
+    reference = _reference()
+    assert bench.regressions(reference, NONFINITE_MUTANTS[mutant](reference)), mutant
+
+
+@pytest.mark.skipif(not (REAL / "before_07.jsonl").exists(), reason="the lane's runs/homing (gitignored) is not here")
+@pytest.mark.parametrize("mutant", sorted(NONFINITE_MUTANTS))
+def test_the_gate_fails_nonfinite_mutants_of_the_lanes_real_reference(mutant, tmp_path):
+    bench = _tool()
+    reference = [json.loads(t) for t in (REAL / "before_07.jsonl").read_text().splitlines() if t.strip()]
+    after = tmp_path / "after.jsonl"
+    after.write_text("".join(json.dumps(x) + "\n" for x in NONFINITE_MUTANTS[mutant](reference)))   # NaN as JSON NaN
+    assert bench.main(["gate", str(REAL / "before_07.jsonl"), str(after)]) == 1, mutant

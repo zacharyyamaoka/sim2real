@@ -117,6 +117,17 @@ def test_a_claimed_home_with_a_scored_joint_unzeroed_is_a_silent_wrong():
     assert ruler.outcome_class(report(zero_error_deg={**report()["zero_error_deg"], "CLAW": None})) == "silent_wrong"
 
 
+def test_a_nonfinite_zero_or_stall_is_a_silent_wrong_never_a_home():
+    """homing-fixes round 2 (2026-12-10, re-review): abs(nan) > anything is False and max() skips a NaN after a number, so a NaN
+    scored zero or stall angle read 'homed'. A zero the ruler cannot check is not a home."""
+    nan, inf = float("nan"), float("inf")
+    zeros = report()["zero_error_deg"]
+    for bad in ({**zeros, "C1": nan}, {**zeros, "W2": inf}, {r: (nan if v is not None else None) for r, v in zeros.items()}):
+        assert ruler.outcome_class(report(zero_error_deg=bad)) == "silent_wrong", bad
+    stall = [{"joint": "revolute_11", "side": 1, "link_deg": nan, "cad_deg": 169.85}]
+    assert ruler.outcome_class(report(stalls=stall)) == "silent_wrong"
+
+
 def test_inside_one_degree_but_past_the_gate_is_inaccurate():
     assert ruler.outcome_class(report(zero_error_deg={**report()["zero_error_deg"], "W2": 0.49})) == "inaccurate"
     assert ruler.outcome_class(report(zero_error_deg={**report()["zero_error_deg"], "W2": 0.1})) == "homed"
@@ -1223,6 +1234,21 @@ def test_construction_order_never_changes_the_twins_stop_geometry():
     assert np.array_equal(copy_first, copy_after), "building a plant changed the nominal copy's stop boxes"
     assert np.array_equal(copy_first, plant_first), "the nominal copy read first differs from a plant's"
     assert np.array_equal(copy_first, stops(plant.rig.model))
+
+
+@needs_twin
+def test_skewing_the_stop_boxes_twice_is_refused_and_changes_nothing():
+    """homing-fixes round 2: build_rig skews its model once; a second skew_stop_boxes on the same model would turn every box
+    another degree (2 deg, the stops moved) - it must refuse, before touching anything."""
+    import numpy as np
+
+    from sim2real.sim.homing import fullarm_plant as fp
+
+    model = fp.build_rig().model
+    before = model.geom_quat.copy()
+    with pytest.raises(ValueError, match="already"):
+        fp.skew_stop_boxes(model)
+    assert np.array_equal(model.geom_quat, before)
 
 
 CLAW_AT_OPEN_STOP_START = {"name": "nbhd 48 seed 20261207 (the claw rests on its open stop into phase 1)", "j2_deg": 62.88728137996111,
