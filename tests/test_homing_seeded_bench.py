@@ -181,3 +181,59 @@ def test_the_gate_fails_nonfinite_mutants_of_the_lanes_real_reference(mutant, tm
     after = tmp_path / "after.jsonl"
     after.write_text("".join(json.dumps(x) + "\n" for x in NONFINITE_MUTANTS[mutant](reference)))   # NaN as JSON NaN
     assert bench.main(["gate", str(REAL / "before_07.jsonl"), str(after)]) == 1, mutant
+
+
+# ---- homing-fixes round 3 (2026-12-10, re-review): a homed line missing joints passed the gate ----
+# Dropping CLAW, dropping C1 (worst_zero_deg recomputed), {J1: 0.001}, and {} with worst_zero_deg 0.001 all returned rc 0. A homed
+# line must carry the full joint set - the reference line's keys, else J1 J2 C1 W1 W2 W3 CLAW - and a list is a named refusal.
+
+def _real_like_reference(n=12):
+    ref = _reference(n)
+    full = {"J1": 0.001, "J2": 0.01, "C1": -0.02, "W1": 0.003, "W2": 0.0, "W3": -0.004, "CLAW": 0.001}
+    return [{**x, "zero_error_deg": dict(full)} if x["outcome_class"] == "homed" else x for x in ref]
+
+
+def _drop(*joints, recompute=False):
+    def change(x):
+        zeros = {j: v for j, v in x["zero_error_deg"].items() if j not in joints}
+        worst = max((abs(v) for v in zeros.values()), default=None) if recompute else x.get("worst_zero_deg")
+        return {**x, "zero_error_deg": zeros, "worst_zero_deg": worst}
+    return lambda ref: _first_homed(ref, change)
+
+
+MISSING_MUTANTS = {
+    "CLAW dropped": _drop("CLAW"),
+    "C1 dropped, worst recomputed": _drop("C1", recompute=True),
+    "only J1": lambda ref: _first_homed(ref, lambda x: {**x, "zero_error_deg": {"J1": 0.001}, "worst_zero_deg": 0.001}),
+    "empty with a worst": lambda ref: _first_homed(ref, lambda x: {**x, "zero_error_deg": {}, "worst_zero_deg": 0.001}),
+    "a list": lambda ref: _first_homed(ref, lambda x: {**x, "zero_error_deg": [0.001, 0.01]}),
+}
+
+
+@pytest.mark.parametrize("mutant", sorted(MISSING_MUTANTS))
+def test_the_gate_fails_a_homed_line_missing_joints_or_not_a_mapping(mutant):
+    bench = _tool()
+    reference = _real_like_reference()
+    bad = bench.regressions(reference, MISSING_MUTANTS[mutant](reference))
+    assert bad, mutant
+    if mutant == "a list":
+        assert any("not a mapping" in b for b in bad), bad
+
+
+@pytest.mark.skipif(not (REAL / "before_07.jsonl").exists(), reason="the lane's runs/homing (gitignored) is not here")
+@pytest.mark.parametrize("mutant", sorted(MISSING_MUTANTS))
+def test_the_gate_cli_fails_missing_joint_mutants_of_the_lanes_real_reference(mutant, tmp_path):
+    bench = _tool()
+    reference = [json.loads(t) for t in (REAL / "before_07.jsonl").read_text().splitlines() if t.strip()]
+    after = tmp_path / "after.jsonl"
+    after.write_text("".join(json.dumps(x) + "\n" for x in MISSING_MUTANTS[mutant](reference)))
+    assert bench.main(["gate", str(REAL / "before_07.jsonl"), str(after)]) == 1, mutant
+
+
+def test_the_full_joint_set_falls_back_to_the_seven_joints_without_a_homed_reference_line():
+    bench = _tool()
+    reference = [{**x, "outcome_class": "tripped"} for x in _real_like_reference()]
+    after = _drop("W3")(_real_like_reference())
+    after = [{**x, "outcome_class": "homed", "zero_error_deg": dict(after[0]["zero_error_deg"])} if x["index"] == 1 else x
+             for x in reference]
+    assert any("W3" in b for b in bench.regressions(reference, after))
