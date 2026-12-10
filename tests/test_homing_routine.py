@@ -1196,6 +1196,36 @@ def test_no_stop_box_sits_in_its_partners_orientation():
         assert skew == pytest.approx(fp.STOP_BOX_SKEW_DEG, abs=0.05), (names[moving], skew)
 
 
+@needs_twin
+def test_construction_order_never_changes_the_twins_stop_geometry():
+    """homing-fixes (2026-12-09, adversarial review): the skew was applied inside FullArmHomingPlant's constructor to the per-process
+    cached rig, so ``fullarm_plant.build_rig().model`` - the nominal copy conveyor_cell_sim.py and test_belt_plane.py read - had
+    unskewed stop boxes when read before any plant was built and skewed ones after. Every build of the contact twin is skewed, so the
+    geometry is the same whichever comes first."""
+    import numpy as np
+
+    from sim2real.sim.homing import fullarm_plant as fp
+    from sim2real.sim.homing import routine_check as rc
+
+    def fresh():
+        fp._RIGS.clear()
+        getattr(fp, "_SKEWED", {}).clear()
+
+    def stops(model):
+        return np.array([model.geom_quat[g] for g in range(model.ngeom) if (model.geom(g).name or "").startswith("stopprim_")])
+
+    fresh()
+    copy_first = stops(fp.build_rig().model).copy()       # the conveyor sims' nominal copy, read before any plant
+    plant = fp.FullArmHomingPlant(**rc.plant_kwargs("nominal"))
+    copy_after = stops(fp.build_rig().model).copy()
+    fresh()
+    plant_first = stops(fp.FullArmHomingPlant(**rc.plant_kwargs("nominal")).rig.model).copy()
+    fresh()
+    assert np.array_equal(copy_first, copy_after), "building a plant changed the nominal copy's stop boxes"
+    assert np.array_equal(copy_first, plant_first), "the nominal copy read first differs from a plant's"
+    assert np.array_equal(copy_first, stops(plant.rig.model))
+
+
 CLAW_AT_OPEN_STOP_START = {"name": "nbhd 48 seed 20261207 (the claw rests on its open stop into phase 1)", "j2_deg": 62.88728137996111,
                            "c1_deg": 121.77892700048442, "wrist_deg": (-137.99, -39.6, 42.95), "claw_deg": 43.57, "knee": -1, "j1_deg": 3.05,
                            "family": "READY nbhd"}
