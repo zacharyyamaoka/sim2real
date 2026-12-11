@@ -96,3 +96,29 @@ def test_home_on_the_wrong_output_revolution_fails_even_when_repeatable(monkeypa
     assert result["homes"] == 5
     assert result["wrong_turn_boots"] == list(range(5))
     assert result["status"] == "fail"
+
+
+@pytest.mark.parametrize("plan", [["re_reference"], ["pick_turn"]])
+def test_power_cut_during_home_refuses_mixed_boot_reference_and_recovers(plan, monkeypatch):
+    plant = m.Plant(m.draw_truth(0), 0, start_rad=1.7)
+    previous, _ = m.run_plan(plant, ["re_reference"], None)
+    plant.power_cycle()
+    first_boot = plant.boot_stamp()
+    hold = plant.hold
+    holds = []
+
+    def cut_after_hold(*args, **kwargs):
+        samples = hold(*args, **kwargs)
+        holds.append(plant.boot_stamp())
+        if plant.boot_stamp() == first_boot:
+            plant.power_cycle()
+        return samples
+
+    monkeypatch.setattr(plant, "hold", cut_after_hold)
+    record = previous if plan == ["pick_turn"] else None
+    ready, result = m.run_plan(plant, plan, record)
+    assert ready is None and "boot" in result["refused"]
+    assert holds == [first_boot]
+    retry, _ = m.run_plan(plant, m.boot_plan(record, plant.boot_stamp()), record)
+    assert retry is not None and retry.boot == plant.boot_stamp()
+    assert abs(plant.raw() - retry.zero - plant._qm) < m.SECTOR_RAD / 2

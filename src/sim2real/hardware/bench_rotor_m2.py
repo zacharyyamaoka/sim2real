@@ -239,6 +239,8 @@ def run_plan(plant: Plant, plan: Sequence[str], record: ReadyRecord | None) -> t
         return None, {"plan": plan, "refused": "cached reference is not finite"}
     if not plan:
         return record, {"plan": [], "moved": False}
+    # A power cycle resets the encoder frame. All samples behind a READY record must share its boot.
+    boot = plant.boot_stamp()
     if plan == ["pick_turn"]:
         assert record is not None
         start = plant.raw()
@@ -262,20 +264,29 @@ def run_plan(plant: Plant, plan: Sequence[str], record: ReadyRecord | None) -> t
             return None, {"plan": plan, "refused": f"camera and encoder disagree by {errors[best]:.3f} rad"}
         joint = cam + math.remainder(candidates[best] - cam, TAU)
         zero = raw - joint
-        return ReadyRecord(plant.boot_stamp(), zero, record.origin_rad), {"plan": plan, "turn": best, "residual_rad": errors[best],
+        if plant.boot_stamp() != boot:
+            return None, {"plan": plan, "refused": "boot changed during turn selection"}
+        return ReadyRecord(boot, zero, record.origin_rad), {"plan": plan, "turn": best, "residual_rad": errors[best],
                                                                           "moved": False}
     # re_reference: the joint frame from camera dwells approached from both sides (the gear gap cancels in their mean)
     zero = plant.raw() - plant.camera()  # provisional, one frame: good to a few mrad, enough to move
     if not math.isfinite(zero):
         return None, {"plan": plan, "refused": "missing camera or encoder reference before motion"}
-    rows = [camera_dwell(plant, q, zero, approach=a) for q in (0.0, 0.5) for a in (+1.0, -1.0)]
+    rows = []
+    for q in (0.0, 0.5):
+        for approach in (+1.0, -1.0):
+            if plant.boot_stamp() != boot:
+                return None, {"plan": plan, "refused": "boot changed during reference dwells"}
+            rows.append(camera_dwell(plant, q, zero, approach=approach))
     offset = float(np.mean([enc - cam for enc, cam in rows]))
     zero += offset
     joint = plant.raw() - zero
     origin = (plant.rotor_abs() - RATIO * joint) % TAU
     if not all(map(math.isfinite, (zero, origin))):
         return None, {"plan": plan, "refused": "missing dwell or encoder reference"}
-    return ReadyRecord(plant.boot_stamp(), zero, origin), {"plan": plan, "dwells": len(rows), "moved": True,
+    if plant.boot_stamp() != boot:
+        return None, {"plan": plan, "refused": "boot changed during reference dwells"}
+    return ReadyRecord(boot, zero, origin), {"plan": plan, "dwells": len(rows), "moved": True,
                                                            "offset_rad": offset}
 
 
