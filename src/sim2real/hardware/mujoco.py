@@ -15,7 +15,7 @@ adapter choice, the same step chunks (integer physics steps, never a float clock
 (tests/test_hardware_interface_golden.py) holds the tracer's fitted values and eval to it.
 
 What a ServoCommand cannot say rides in the config, as the board's own settings for the run: `integral_scale` (moteus ilimit_scale;
-robot_msgs has no integral field) and `watchdog_s`. Stiffness / damping are N.m/rad; the board's kp / kd scale is their ratio to the
+a scalar or a function of the command stamp, since robot_msgs has no integral field) and `watchdog_s`. Stiffness / damping are N.m/rad; the board's kp / kd scale is their ratio to the
 board's own gains (pid.kp / 2 pi), so 1.0, 0.5 and 0.25 come back exact.
 
 `parameters`: a bam_rack_twin TwinParameters, a mapping of the servo's values ({"gravity_nm": Value or float, ...}: mapped onto the
@@ -100,7 +100,7 @@ class MujocoConfig:
     period_s: float = 0.01
     physics_dt_s: float | None = None
     initial_rad: float | None = None
-    integral_scale: float = 1.0
+    integral_scale: float | Callable[[float], float] = 1.0  # fixed, or the controller schedule at the command stamp
     watchdog_s: float = 0.25
     frame_offset_rad: float = 0.0
     pid: Any = None
@@ -283,6 +283,10 @@ class RackTwinBackend:
         return ServoState(name=(self.key,), position=np.array([q + self._encoder_shift]), velocity=np.array([qd]), effort=np.array([tau]),
                           voltage=voltage, seq=self._seq, header=Header(stamp=stamp), truth=truth)
 
+    def _integral_scale(self, command: ServoCommand) -> float:
+        scale = self.config.integral_scale
+        return float(scale(command.header.stamp) if callable(scale) else scale)
+
     def write(self, command: ServoCommand, defines: Mapping[str, float] | None = None) -> None:
         """Latch `command` `command_delay_s` after now (the board's latch) and step to the end of this period."""
         define = _definition(defines, self.key)
@@ -315,7 +319,7 @@ class RackTwinBackend:
                 # WHY brake as kd only: windings shorted is passive damping, no position term (moteus make_brake)
                 "kp_scale": (0.0 if mode == "brake" else optional(command.stiffness, default=self._kp_out) / self._kp_out,),
                 "kd_scale": (optional(command.damping, default=self._kd_out) / self._kd_out,),
-                "ilimit_scale": (0.0 if mode == "brake" else float(self.config.integral_scale),),
+                "ilimit_scale": (0.0 if mode == "brake" else self._integral_scale(command),),
                 "maximum_torque": (cap,),
                 "watchdog_timeout": (float(self.config.watchdog_s),),
             }

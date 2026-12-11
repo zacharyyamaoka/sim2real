@@ -201,9 +201,10 @@ def _can11() -> Station:
     return Station(
         deployment="pendulum_can11", slot="shoulder_pendulum", can_id=module.CAN_ID, adapter=module.ADAPTER, joint=module.JOINT,
         board_uuid="e68d08fb", firmware="1.1.2", unit="moteus:e68d08fb",
-        gravity_nm=4.12238, bottom_rad=0.26, inertia_kg_m2=0.14, coulomb_nm=0.8, damping_nm_s_rad=0.05,
+        gravity_nm=4.12238, bottom_rad=0.26, inertia_kg_m2=0.10334, coulomb_nm=0.8, damping_nm_s_rad=0.05,
         kp=800.0, kd=12.0, cap_nm=12.6,
         config={"servo.pid_position.kp": 800.0, "servo.pid_position.ki": 16000.0, "servo.pid_position.kd": 12.0,
+                "servo.pid_position.ilimit": 1.0,
                 "servo.max_current_A": 20.0, "motor_position.rotor_to_output_ratio": 0.1, "servo.max_voltage": 46.0},
         tape_rad=-math.pi, tape_leg_s=0.5, kt_nm_a=0.73, winding_ohm=0.2, torque_noise_nm=0.02,
         max_bus_voltage_v=44.0, max_tracking_error_deg=1.5, winding_cap_c=120.0,
@@ -228,7 +229,7 @@ def _can11() -> Station:
                           "can11-k800a.json, sha256 11812f20, frozen 2026-12-02T20:14:42Z at 4f96e41), fitted on this unit's own kp-800 "
                           "plays; CAD v1 one_dof_arm 1.99 kg x 9.81 x 0.217 m = 4.24 N.m",
             "bottom_rad": "the rack record's can11 measured_2026_11_15.gravity_bottom_rad",
-            "inertia_kg_m2": "~0.14 kg.m^2: sysid examples/pendulum_can11 (the axis inertia of record)",
+            "inertia_kg_m2": "0.10334 kg.m²: can11-k800a.json, overrides.armature_kg_m2, the same frozen unit fit as gravity",
             "coulomb_nm": "the rack record's can11 measured_2026_11_15.coulomb_nm",
             "damping_nm_s_rad": "agent: 0.05 (small: the real 674 deg/s rung peaked near 8 N.m, about inertia x accel alone)",
             "kp/kd/config": "board of record: kp 800 / kd 12 / ki 16000 / max_current_A 20 (bam_ws origin/main f6d9394ab; read back 2026-12-02)",
@@ -1415,6 +1416,8 @@ def station_mujoco(st: Station, *, gravity_scale: float = 1.0, drag_nm: float = 
     _, transmission = record_twin(st.can_id)
     board = next(unit for unit in load_stations(LIVE_RECORD_PATH) if unit.can_id == st.can_id)
     gains = {key: st.config[f"servo.pid_position.{key}"] for key in ("kp", "ki", "kd")}
+    if "servo.pid_position.ilimit" in st.config:
+        gains["ilimit"] = st.config["servo.pid_position.ilimit"]
     pid = dataclasses.replace(board.output_pid(), **gains)
     # WHY the deployment values: CAN11's older transmission record had a 4 A limit and its loaded
     # staircase stalled. CAN15 also has its own gains. The isolated windup and tape must use the same unit.
@@ -1528,6 +1531,13 @@ class TwinSource:
         plant = self.plant(st)
         if not self.ensure_homed(st):
             return judge_tracking(st, None)
+        if st.can_id == 11:
+            from .pendulum_can11_p4 import play
+
+            run = play(st, plant)
+            result = judge_tracking(st, run)
+            result["evidence"].update(plan_sha256=run["plan_sha256"], runner_commit=run["runner_commit"], samples=len(run["q"]))
+            return result
         return judge_tracking(st, plant.tape("tape 1.0x", st.tape_rad, st.tape_leg_s))
 
     def speed_ladder(self, st: Station, *, shared: bool = False) -> dict:
