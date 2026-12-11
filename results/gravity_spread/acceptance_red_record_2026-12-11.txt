@@ -1,0 +1,4 @@
+E       AssertionError: {0: 0.0, 1: 0.0, 2: 0.0, 3: 0.0, ...}
+E         Left contains 2 more items, first extra item: 'gravity spread 0.0000 vs real 0.0708'
+tests/test_pendulum_gravity_spread.py:105: AssertionError
+1 failed, 4 passed in 20.28s

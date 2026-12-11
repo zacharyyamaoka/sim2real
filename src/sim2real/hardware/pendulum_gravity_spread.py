@@ -1,0 +1,169 @@
+"""Does a CAN 11 twin give the slow calibration's gravity the spread the real joint gives it? (docs/peps/0004)
+
+The real joint (Milestone 2 waves 3 + 4, six runs of robot_skills' SlowCalibratePendulum at 254.6 N.m/rad, +-8 deg cruise at 3, 5,
+8 deg/s, fitted with robot_skills' fit_slow_sweep over +-6 deg): gravity 4.06, 4.31, 4.04, 4.58, 4.52, 3.82 N.m, a relative spread
+of 7.1 % (one standard deviation), and a fit residual of 0.10-0.17 N.m RMS. The twin of record gives back its hidden gravity within
+0.01 %: a calibration proven on it says nothing about the real joint's 2 % gate. This module replays the real run's commands on a
+candidate twin and fits the result the same way, so the two can be compared copy for copy.
+
+    rows = replay(candidate("ripple_measured", copy=3))        # the real commands on that twin, read every cycle
+    found = fit(rows)                                          # robot_skills' fit_slow_sweep on the replay's legs
+
+A candidate is a twin (bam_rack_twin TwinParameters) plus what the replay adds on reading (`reading_noise_nm`). Each copy of a
+candidate takes its measured terms from one real run (`copy` 0-5), so a candidate's six copies are the six real runs' conditions.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import math
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+
+FIXTURE = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "can11_gravity_spread_2026-12-11.json"
+JOINT = "can11_hinge"
+ABORT_DEG = 3.0  # the runner's tracking stop (pendulum_gain_ladder.ABORT_DEG)
+
+
+def load(path: Path | str = FIXTURE) -> dict:
+    return json.loads(Path(path).read_text())
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """A twin to replay on, and what the reading adds. `name` says which overlay; `copy` which real run's measured terms it took."""
+
+    name: str
+    copy: int
+    twin: Any
+    reading_noise_nm: float = 0.0
+    seed: int = 0
+
+
+def ripple_of(measured: dict, run: dict):
+    """The real run's rotor-locked ripple at k = 5 per rotor turn, as a bam_rack_twin TorqueRipple (output frame, board zero).
+
+    WHY the sign is the fitted one: TorqueRipple.torque_nm is the torque the MOTOR adds to slide past q, and the board's torque is
+    the motor's, so the board-torque residual the fixture fitted IS torque_nm(q)."""
+    from bam_rack_twin.twin import TorqueRipple  # noqa: PLC0415
+
+    r = run["ripple_k5"]
+    return TorqueRipple(rotor_per_output=float(measured["rotor_per_output"]), harmonics=(int(measured["ripple_harmonic"]),),
+                        cos_nm=(float(r["cos_nm"]),), sin_nm=(float(r["sin_nm"]),))
+
+
+# WHY each candidate (docs/peps/0004 has the evidence):
+#   record           the twin of record as it is (schedule.record_twin(11))
+#   ripple_measured  + the copy's real run's k = 5 rotor ripple (amplitude and phase as fitted on that run)
+#   ripple_noise     + that ripple and the measured torque-reading noise (still windows' torque std, white, per cycle)
+#   noise_only       + the reading noise alone: does noise without the ripple explain the spread?
+CANDIDATE_NAMES = ("record", "ripple_measured", "ripple_noise", "noise_only")
+
+
+def candidate(name: str, copy: int, data: dict | None = None, base: Any = None) -> Candidate:
+    if name not in CANDIDATE_NAMES:
+        raise ValueError(f"unknown candidate {name!r}; known: {CANDIDATE_NAMES}")
+    data = load() if data is None else data
+    if base is None:
+        from bam_rack_twin import schedule  # noqa: PLC0415
+
+        base = schedule.record_twin(11)[1]
+    run = data["real_runs"][copy]
+    twin = base
+    if name in ("ripple_measured", "ripple_noise"):
+        twin = dataclasses.replace(base, torque_ripple=ripple_of(data["measured"], run))
+    noise = float(data["measured"]["reading_noise_nm"]) if name in ("ripple_noise", "noise_only") else 0.0
+    return Candidate(name=name, copy=copy, twin=twin, reading_noise_nm=noise, seed=1000 + copy)
+
+
+def replay(cand: Candidate, data: dict | None = None, *, physics_dt_s: float | None = None, scene_dir: str | None = None) -> dict:
+    """Play the fixture's real commands on `cand.twin` through sim2real's MuJoCo HardwareInterface; every cycle's reading.
+
+    Returns {"rows": [...], "stop": str | None, "bottom_deg": ...}; rows carry t_s, segment, read_deg, speed_deg_s, torque_nm
+    (the torque a board reports: clipped to the cap, plus the candidate's reading noise)."""
+    from robot_msgs.control import HardwareInterface, ServoCommand  # noqa: PLC0415
+
+    from . import pendulum  # noqa: PLC0415
+    from .mujoco import MujocoConfig  # noqa: PLC0415
+    from .pendulum_gain_ladder import _pid  # noqa: PLC0415
+
+    data = load() if data is None else data
+    c = data["commands"]
+    bottom = math.radians(c["bottom_deg"])
+    offset = float(cand.twin.gravity_bottom_rad) - bottom  # the twin's physical frame = board + offset
+    cap, kp, kd = float(c["cap_nm"]), float(c["kp_nm_rad"]), float(c["kd_nm_s_rad"])
+    config = MujocoConfig(period_s=float(c["period_s"]), initial_rad=math.radians(c["start_deg"]), frame_offset_rad=offset,
+                          integral_scale=0.0, watchdog_s=0.5, pid=_pid(kp, kd), cap_nm=cap, physics_dt_s=physics_dt_s,
+                          **({} if scene_dir is None else {"scene_dir": str(scene_dir)}))
+    rng = np.random.default_rng(cand.seed)
+    rows, stop = [], None
+    hw = HardwareInterface.from_robot_description(None, config, config=pendulum.ROBOT_CONFIG, parameters=cand.twin)
+    with hw:
+        for tick, (segment, sent_deg, speed_deg_s) in enumerate(c["ticks"]):
+            sent = math.radians(sent_deg)
+            hw.write(ServoCommand(name=(JOINT,), position=np.array([sent]), velocity=np.array([math.radians(speed_deg_s)]),
+                                  feedforward_effort=np.array([0.0]), stiffness=np.array([kp]), damping=np.array([kd]),
+                                  max_effort=np.array([cap])))
+            s = hw.read()
+            q, v = float(s.position[0]), float(s.velocity[0])
+            torque = max(-cap, min(cap, float(s.effort[0])))
+            if cand.reading_noise_nm:
+                torque += float(rng.normal(0.0, cand.reading_noise_nm))
+            rows.append({"t_s": tick * float(c["period_s"]), "segment": int(segment), "read_deg": math.degrees(q),
+                         "speed_deg_s": math.degrees(v), "torque_nm": torque})
+            if abs(q - sent) > math.radians(ABORT_DEG):
+                stop = f"tracking error at t={tick * float(c['period_s']):.2f} s"
+                break
+    return {"rows": rows, "stop": stop, "bottom_deg": c["bottom_deg"]}
+
+
+def fit(replayed: dict, data: dict | None = None, *, fitter: Any = None) -> Any:
+    """robot_skills' landed slow-sweep fit on a replay (the same legs and band the real runs were fitted with). Needs robot_skills.
+
+    `fitter`: legs -> a fit (default robot_skills.tasks.pendulum_slow_fit.fit_slow_sweep), so a changed fit can be judged on the
+    same replays."""
+    from robot_skills.skills.calibrate.pendulum import sweep_legs  # noqa: PLC0415
+    from robot_skills.skills.calibrate.pendulum_slow import SlowCalibratePendulum  # noqa: PLC0415
+
+    if fitter is None:
+        from robot_skills.tasks.pendulum_slow_fit import fit_slow_sweep as fitter  # noqa: PLC0415
+    data = load() if data is None else data
+    c = data["commands"]
+    p = c["plan_settings"]
+    plan = SlowCalibratePendulum(span_deg=p["span_deg"], run_up_deg=p["run_up_deg"], speeds_deg_s=tuple(p["speeds_deg_s"]),
+                                 cruise_skip=p["cruise_skip"], band_share=p["band_share"], dwell_s=p["dwell_s"],
+                                 transfer_deg_s=p["transfer_deg_s"], max_effort_nm=c["cap_nm"])
+    states, steps, seen = [], [], set()
+    for row in replayed["rows"]:
+        if row["segment"] not in seen:
+            seen.add(row["segment"])
+            steps.append((row["t_s"], c["plan"][row["segment"]]["label"]))
+        states.append(SimpleNamespace(header=SimpleNamespace(stamp=row["t_s"]), name=(JOINT,), position=[math.radians(row["read_deg"])],
+                                      velocity=[math.radians(row["speed_deg_s"])], effort=[row["torque_nm"]]))
+    run = SimpleNamespace(states=states, steps=steps, status="done" if replayed["stop"] is None else "stopped")
+    legs = sweep_legs(plan, run, JOINT, zero_offset_rad=-math.radians(replayed["bottom_deg"]), band_share=plan.band_share)
+    return fitter(legs)
+
+
+def spread(values) -> float:
+    """One standard deviation over the mean (ddof 1): the real runs' and a candidate's copies' are compared on this."""
+    v = np.asarray(values, float)
+    return float(v.std(ddof=1) / v.mean())
+
+
+def copy_result(name: str, copy: int) -> dict:
+    """Replay one copy of a candidate and fit it: what the fit found against the copy's hidden gravity (a process-pool job)."""
+    cand = candidate(name, copy)
+    replayed = replay(cand)
+    found = fit(replayed)
+    return {"candidate": name, "copy": copy, "stop": replayed["stop"], "gravity_nm": float(found.gravity_nm),
+            "hidden_gravity_nm": float(cand.twin.gravity_nm), "residual_rms_nm": float(found.residual_rms_nm),
+            "coulomb_nm": float(found.coulomb_nm)}
+
+
+__all__ = ["CANDIDATE_NAMES", "Candidate", "FIXTURE", "candidate", "copy_result", "fit", "load", "replay", "ripple_of", "spread"]
