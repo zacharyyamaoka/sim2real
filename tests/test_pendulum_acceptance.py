@@ -1152,3 +1152,27 @@ def test_can15_p5_plan_on_the_twin_through_the_rack_judge(tmp_path, fault, statu
     runs = PA.RackSource([st], sessions={"P5": folder}).session("P5", st)
     assert len(runs) == 7 and all(r["started_utc"] for r in runs)
     assert PA.driver("pendulum_can15", "rack", sessions={"P5": folder}).run_gate("P5")["status"] == status
+
+
+# WHY (2026-12-11, the coordinator): ready_to_run(CAN 15)['S3'] pinned JUDGE_ENV to the git archive of 58968c6, the judge with the
+# known false positives, so the production command would score with it. The rack's judge is a FROZEN copy (git archive) of a commit
+# carrying the corrected judge: immutable while the rack runs, and independent of the diverged main checkout's editable install.
+JUDGE_FUNCTIONS = ("camera_fit", "capture_serials", "trace_rows", "camera_track_identity", "_with_identity", "judge_camera_sign",
+                   "judge_camera_zero", "_camera_of_record", "_is_serial")
+
+
+def test_the_s3_judge_command_imports_a_frozen_copy_of_this_judge():
+    import ast
+    import inspect
+    import re
+    command = PA.ready_to_run(PA.station("pendulum_can15"))["S3"]
+    assert PA.JUDGE_ENV in command and "sim2real_58968c6" not in command
+    found = re.search(r"PYTHONPATH=(\S+?/sim2real_([0-9a-f]{7,40})/src)(?::|\s)", PA.JUDGE_ENV)
+    assert found, PA.JUDGE_ENV
+    frozen = Path(found.group(1)) / "sim2real" / "hardware" / "pendulum_acceptance.py"
+    if not frozen.exists():
+        pytest.skip(f"the frozen judge {frozen} is not on this machine")
+    tree = ast.parse(frozen.read_text())
+    theirs = {node.name: ast.get_source_segment(frozen.read_text(), node) for node in tree.body if isinstance(node, ast.FunctionDef)}
+    for name in JUDGE_FUNCTIONS:
+        assert theirs.get(name) == inspect.getsource(getattr(PA, name)).rstrip(), f"{name} differs in {frozen}"
