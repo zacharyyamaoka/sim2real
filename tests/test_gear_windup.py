@@ -17,26 +17,24 @@ def test_stiffness_requires_independent_load_and_windup(loads, twists):
     assert not fit["stiffness_measured"] and fit["stiffness_nm_rad"] is None
 
 
-@pytest.mark.parametrize("hidden_stiffness", [30.0, 120.0])
-def test_measure_effective_stiffness_of_a_loaded_mujoco_gear(hidden_stiffness, tmp_path):
+@pytest.mark.parametrize("can_id,hidden_stiffness", [(15, 30.0), (15, 120.0), (11, 300.0), (11, 1200.0)])
+def test_measure_effective_stiffness_of_a_loaded_mujoco_gear(can_id, hidden_stiffness, monkeypatch):
     pytest.importorskip("gear_backlash")
     pytest.importorskip("bam_rack_twin.schedule")
     from bam_rack_twin.schedule import record_twin
-    from bam_rack_twin.stations import LIVE_RECORD_PATH, load_stations
-    from robot_msgs.control import HardwareInterface
+    from bam_rack_twin import schedule
     from sim2real.hardware import pendulum_acceptance as pa
-    from sim2real.hardware.mujoco import MujocoConfig
+    from sim2real.hardware.gear_windup import rack_windup
 
-    station = pa.station("pendulum_can15")
-    _, record = record_twin(15)
-    # An independently planted gear. The CAN15 pendulum supplies the load; zero bearing friction isolates the mesh.
+    _, record = record_twin(can_id)
+    station = dataclasses.replace(pa.station(f"pendulum_can{can_id}"), gravity_nm=record.gravity_nm,
+                                  bottom_rad=record.gravity_bottom_rad)
+    # An independently planted gear. The pendulum supplies the load; zero bearing friction isolates the mesh.
     copy = dataclasses.replace(record, backlash_rad=0.004, gear_stiffness_nm_rad=hidden_stiffness,
                                rotor_inertia_fraction=0.5, output_friction_fraction=0.0,
                                friction_lugre=None, frictionloss_nm=0.0, damping_nm_s_rad=0.0)
-    pid = next(s for s in load_stations(LIVE_RECORD_PATH) if s.can_id == 15).output_pid()
-    config = MujocoConfig(pid=pid, initial_rad=record.gravity_bottom_rad, cap_nm=station.cap_nm, scene_dir=str(tmp_path))
-    with HardwareInterface.from_robot_description(None, config, config=pa._robot_config(station), parameters=copy) as hw:
-        fit = pendulum_windup(hw, bottom_rad=record.gravity_bottom_rad, gravity_nm=record.gravity_nm, cap_nm=station.cap_nm)
+    monkeypatch.setattr(schedule, "record_twin", lambda station_id: ("hidden validation copy", copy))
+    fit = rack_windup(station, pa._robot_config(station))
     assert fit["stiffness_measured"]
     # The stock mesh limit is soft. The reported spring constant is the effective one under load.
     assert fit["stiffness_nm_rad"] == pytest.approx(hidden_stiffness, rel=0.06)
@@ -90,3 +88,19 @@ def test_drive_reporting_no_torque_cannot_pass_a_geometric_fit():
     hw = SimpleNamespace(read=read, write=write, joint_names=("joint",), period_s=0.01)
     result = pendulum_windup(hw, bottom_rad=0.0, gravity_nm=1.0, cap_nm=1.0)
     assert len(result["holds"]) == 8 and not result["stiffness_measured"]
+
+
+def test_moving_link_cannot_be_scored_as_static_windup():
+    from types import SimpleNamespace
+
+    count = 0
+
+    def read():
+        nonlocal count
+        count += 1
+        angle = 0.01 * count
+        return SimpleNamespace(effort=[1.0], position=[angle], truth=SimpleNamespace(meta={"link_position": angle}))
+
+    hw = SimpleNamespace(read=read, write=lambda cmd: None, joint_names=("joint",), period_s=0.1)
+    result = pendulum_windup(hw, bottom_rad=0.0, gravity_nm=1.0, cap_nm=1.0)
+    assert not result["stiffness_measured"] and result["reason"] == "angles did not settle within the T5 gap resolution"
