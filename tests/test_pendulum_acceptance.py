@@ -850,3 +850,52 @@ def test_shared_gates_require_each_installed_unit_and_simultaneous_motion():
     assert common([3, 4, 5])["status"] == "fail"
     assert common([0.5, 1, 1.5])["status"] == "fail"
     assert common([0, 1, 2], time_factor=0.1)["status"] == "fail"
+
+
+# ---- CAN 15's P5 (2026-12-11, Pendulum M1: the ladder session S3's PreflightCheck reads as warm-up evidence)
+DEV_LADDER_CAN15 = Path("/archive/datasets/bam_rig/rack_2026-12-02/can15/round10/plans_v1/dev.json")
+
+
+def test_can15_p5_plan_is_the_ladder_of_record_one_repeat_per_rung():
+    plan = PA.P5_PLAN_CAN15
+    assert plan["realtime_loop"] == 1 and plan["escalate"] is True and plan["cameras"] == []
+    rungs = [s for s in plan["steps"] if s["kind"] == "waypoints" and not s["label"].startswith("rest-return")]
+    assert [PA.p5_fraction(s) for s in rungs] == [0.1, 0.2, 0.4, 0.6, 0.8, 0.9, 1.0]
+    assert all(f" f{PA.p5_fraction(s):g} " in s["label"] for s in rungs)  # rack_session's night rule reads the fraction in the label
+    assert all(s["can_id"] == 15 and s["cap_nm"] <= PA.station("pendulum_can15").cap_nm for s in plan["steps"] if s["kind"] != "pause")
+    assert plan["steps"][-1]["label"] == "rest-return can15"
+    if DEV_LADDER_CAN15.exists():  # each rung is the 12-02 dev ladder's (round 10, the P5 of record) first repeat, field for field
+        dev = [s for s in json.loads(DEV_LADDER_CAN15.read_text())["steps"] if s["kind"] == "waypoints"]
+        first = [s for s in dev if "repeat 1/5" in s["label"]] + [dev[-1]]
+        drop = ("label",)
+        assert [{k: v for k, v in s.items() if k not in drop} for s in first] == \
+               [{k: v for k, v in s.items() if k not in drop} for s in plan["steps"] if s["kind"] == "waypoints"]
+    from sim2real.hardware import pendulum_can15 as can15
+
+    tape = {k: can15.TAPE_1X[k] for k in ("origin_rad", "amplitude_rad", "dwell_s")}
+    assert PA.P5_TAPE_CAN15 == {**tape, "cap_nm": can15.CAP_NM} and PA.P5_CONTROLLER_CAN15 == can15.CONTROLLER
+    path = Path(PA.P5_PLAN_CAN15_PATH)
+    if path.exists():
+        assert json.loads(path.read_text()) == plan
+
+
+def test_can15_p5_real_command_runs_the_whole_ladder_on_the_rack_supply_tree():
+    command = PA.ready_to_run(PA.station("pendulum_can15"))["P5"]
+    assert "--station can15" in command and PA.P5_PLAN_CAN15_PATH in command and "--out <dir>" in command
+    assert "--speed-fraction 0.1" not in command  # the ladder's own fractions, up to 1.0x (daytime: rack_session's night rule)
+    assert PA.LAUNCHER_TREES[15] in command
+    # the launcher tree's runner takes the rack's own 24 V supply (20-28 V), not the 36 V window of the trees before 12-02
+    session = Path(PA.LAUNCHER_TREES[15]) / "src/dev/bam_rack_twin/bam_rack_twin/hardware/rack_session.py"
+    if session.exists():
+        assert "VOLT_RANGE = (20.0, 28.0)" in session.read_text()
+
+
+@pytest.mark.parametrize("fault, status", [((), "pass"), (("P5",), "fail")])
+def test_can15_p5_plan_on_the_twin_through_the_rack_judge(tmp_path, fault, status):
+    """Sim first: the P5 plan's rungs played on the CAN 15 twin, written in the rack runner's session layout, judged by the rack's P5
+    (every rung complete, peak bus under the board's ceiling). The twin's P5 fault (a rung that did not complete) turns it red."""
+    st = PA.station("pendulum_can15")
+    folder = PA.twin_p5_session(st, tmp_path / "p5", faults=fault)
+    runs = PA.RackSource([st], sessions={"P5": folder}).session("P5", st)
+    assert len(runs) == 7 and all(r["started_utc"] for r in runs)
+    assert PA.driver("pendulum_can15", "rack", sessions={"P5": folder}).run_gate("P5")["status"] == status
