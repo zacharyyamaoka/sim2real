@@ -1,0 +1,22 @@
+.......F                                                                 [100%]
+=================================== FAILURES ===================================
+____________ test_candidate_reproduces_the_real_gain_ladder[record] ____________
+name = 'record'
+    @pytest.mark.skipif(not SLOW, reason="replays every rung on MuJoCo: SIM2REAL_SLOW=1")
+    @pytest.mark.parametrize("name", list(ladder.CANDIDATES))
+    def test_candidate_reproduces_the_real_gain_ladder(name):
+        pytest.importorskip("bam_rack_twin")
+        missed = failures(name)
+>       assert not missed, f"{name} misses the real ladder:\n  " + "\n  ".join(missed)
+E       AssertionError: record misses the real ladder:
+E           r1_127_5dps: hold error 0.2578 deg, real 0.3748 deg (band 25%)
+E           r3_509_10dps_ff_on: twin QUIET (None), real STOPPED
+E           r3_509_10dps_ff_off: twin QUIET (None), real STOPPED
+E           r3_509_10dps_ff_off: oscillation None Hz, real 12.5 Hz (band 20%)
+E           r4_700_5dps: twin QUIET (None), real STOPPED
+E           r4_700_5dps: oscillation None Hz, real 12.5 Hz (band 20%)
+E       assert not ['r1_127_5dps: hold error 0.2578 deg, real 0.3748 deg (band 25%)', 'r3_509_10dps_ff_on: twin QUIET (None), real STOPPE...and 20%)', 'r4_700_5dps: twin QUIET (None), real STOPPED', 'r4_700_5dps: oscillation None Hz, real 12.5 Hz (band 20%)']
+/home/bam/sim2real/.claude/worktrees/m2w3-twin-fidelity/tests/test_pendulum_gain_ladder.py:135: AssertionError
+=========================== short test summary info ============================
+FAILED ../home/bam/sim2real/.claude/worktrees/m2w3-twin-fidelity/tests/test_pendulum_gain_ladder.py::test_candidate_reproduces_the_real_gain_ladder[record]
+1 failed, 7 passed in 28.54s
