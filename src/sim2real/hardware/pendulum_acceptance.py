@@ -2492,6 +2492,11 @@ S3_PLAN_CAN15: dict[str, Any] = {
 }
 S3_PLAN_CAN15_PATH = f"{LANE_D}/plans/dat_s3_can15.json"
 CAMERA_TRACK = f"{LANE_D}/camera_track.py"
+# WHY a frozen tools/camera_track.py for CAN 15's S3 (2026-12-11): Lane D's copy reads tag 2 from one edge of default corners (fit
+# residual 1.22 deg on the archived 2026-11-15 capture against the judge's 0.5) and unwraps across play gaps (301.75 deg); sim2real
+# d5833d0 reads four edges of contour-refined corners, wrapped about the circular mean (0.466 deg). Frozen like the judge (JUDGE_ENV):
+# a read-only copy of that commit's file, so the track step cannot change under a run; the test holds it byte-equal to tools/.
+CAMERA_TRACK_CAN15 = "/archive/datasets/bam_rig/rack_2026-12-11/camera_track_d5833d0/camera_track.py"
 
 # WHY this P5 plan (2026-12-11, Pendulum M1: S3's PreflightCheck reads "a ladder session after the reboot" as its warm-up evidence):
 # CAN 15's P5 of record is round 10's 36 V dev ladder (views/can15_ladder_2016: 0.1-1.0x, five repeats a rung, all complete, judged
@@ -2589,7 +2594,7 @@ def ready_to_run(st: Station) -> dict[str, str]:
     else:
         # WHY no P3 here: tag 2 is a single tag with no plate reference, so the track proves tracking and sign, never a plumb
         out["S3"] = (f"{launch} --plan {S3_PLAN_CAN15_PATH} --out <dir> (records the D405 218622274411), then "
-                     f"{SIM2REAL_PYTHON} {CAMERA_TRACK} <dir> <track.json> --serial 218622274411 --can-id 15 --tag 2, then "
+                     f"{SIM2REAL_PYTHON} {CAMERA_TRACK_CAN15} <dir> <track.json> --serial 218622274411 --can-id 15 --tag 2, then "
                      f"{JUDGE_ENV} {SIM2REAL_PYTHON} -m sim2real.hardware.pendulum_acceptance run pendulum_can15 --backend rack --only S3 "
                      "--session S3=<track.json> --session S8=<the reboot receipt> --session P5=<a ladder session after that reboot> (PreflightCheck's "
                      "READY and warm-up evidence; this driver never moves the rack)")

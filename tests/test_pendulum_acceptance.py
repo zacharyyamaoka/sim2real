@@ -1176,3 +1176,20 @@ def test_the_s3_judge_command_imports_a_frozen_copy_of_this_judge():
     theirs = {node.name: ast.get_source_segment(frozen.read_text(), node) for node in tree.body if isinstance(node, ast.FunctionDef)}
     for name in JUDGE_FUNCTIONS:
         assert theirs.get(name) == inspect.getsource(getattr(PA, name)).rstrip(), f"{name} differs in {frozen}"
+
+
+# WHY (2026-12-11, CAN 15 S3): Lane D's camera_track.py read tag 2 from one edge of default corners (fit residual 1.22 deg on the
+# archived capture, judge limit 0.5) and unwrapped across play gaps (301.75 deg). The fix lives in sim2real tools/camera_track.py; the
+# rack's track step runs a FROZEN copy of it (same reason as the judge's pin: immutable while the rack runs), never Lane D's archive.
+def test_the_can15_s3_track_step_runs_a_frozen_copy_of_tools_camera_track():
+    import re
+    command = PA.ready_to_run(PA.station("pendulum_can15"))["S3"]
+    assert f"{PA.LANE_D}/camera_track.py" not in command
+    found = re.search(r"\s(\S+/camera_track_([0-9a-f]{7,40})/camera_track\.py) <dir> <track\.json> --serial 218622274411 --can-id 15 --tag 2",
+                      command)
+    assert found, command
+    frozen = Path(found.group(1))
+    if not frozen.exists():
+        pytest.skip(f"the frozen track script {frozen} is not on this machine")
+    source = Path(__file__).resolve().parents[1] / "tools" / "camera_track.py"
+    assert frozen.read_bytes() == source.read_bytes(), f"{frozen} differs from {source}"
