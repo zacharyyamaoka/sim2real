@@ -49,3 +49,32 @@ def test_identified_twin_tracks_held_out_motion_and_rejects_the_unidentified_rot
     assert result["t1_t2"]["first_five_x_floor"] < 1.5
     broken = m.unit_twin(m.draw_truth(0), 0, faults=("S6",))
     assert broken["unit_gates"]["T2"]["status"] == "fail"
+
+
+@pytest.mark.parametrize("plan", [["pick_turn"], ["re_reference"]])
+def test_missing_camera_reading_refuses_ready(plan, monkeypatch):
+    plant = m.Plant(m.draw_truth(0), 0)
+    monkeypatch.setattr(plant, "camera", lambda: float("nan"))
+    record = m.ReadyRecord(boot=3, zero=0.1, origin_rad=1.0)
+    ready, result = m.run_plan(plant, plan, record)
+    assert ready is None
+    assert "refused" in result
+
+
+def test_unusable_cached_zero_requires_a_new_reference():
+    record = m.ReadyRecord(boot=3, zero=float("nan"), origin_rad=1.0)
+    assert m.boot_plan(record, 3) == ["re_reference"]
+
+
+def test_camera_loss_during_reference_dwells_refuses_ready(monkeypatch):
+    plant = m.Plant(m.draw_truth(0), 0)
+    camera_dwell = m.camera_dwell
+
+    def missed_frame(*args, **kwargs):
+        encoder, _ = camera_dwell(*args, **kwargs)
+        return encoder, float("nan")
+
+    monkeypatch.setattr(m, "camera_dwell", missed_frame)
+    ready, result = m.run_plan(plant, ["re_reference"], None)
+    assert ready is None
+    assert "refused" in result

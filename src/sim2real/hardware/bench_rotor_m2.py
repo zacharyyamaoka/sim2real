@@ -217,7 +217,7 @@ def boot_plan(record: ReadyRecord | None, boot_stamp: int, *, trust_stale: bool 
     """The homing plan for this boot: [] when the absolute reference is valid (same boot as the READY record), ["pick_turn"] after a
     reboot with an origin of record, ["re_reference"] when there is no record. ``trust_stale`` is the S4 mutation (a boot check that
     never reads the boot stamp)."""
-    if record is None:
+    if record is None or not all(map(math.isfinite, (record.zero, record.origin_rad))):
         return ["re_reference"]
     if record.boot == boot_stamp or trust_stale:
         return []
@@ -235,14 +235,24 @@ def camera_dwell(plant: Plant, q_joint: float, zero: float, *, approach: float, 
 
 def run_plan(plant: Plant, plan: Sequence[str], record: ReadyRecord | None) -> tuple[ReadyRecord | None, dict[str, Any]]:
     """Execute a boot plan on the plant's sensors only; returns the new READY record (None: refused) and what it did."""
+    if record is not None and not all(map(math.isfinite, (record.zero, record.origin_rad))) and plan != ["re_reference"]:
+        return None, {"plan": plan, "refused": "cached reference is not finite"}
     if not plan:
         return record, {"plan": [], "moved": False}
     if plan == ["pick_turn"]:
         assert record is not None
-        log = plant.hold(plant.raw(), 0.6, zero=0.0)
-        cam = float(np.mean(log["cam"][-6:]))
+        start = plant.raw()
+        if not math.isfinite(start):
+            return None, {"plan": plan, "refused": "missing encoder reading before hold"}
+        log = plant.hold(start, 0.6, zero=0.0)
+        samples = log["cam"][-6:]
+        if len(samples) == 0 or not np.all(np.isfinite(samples)):
+            return None, {"plan": plan, "refused": "missing camera reading during hold"}
+        cam = float(np.mean(samples))
         rotor = plant.rotor_abs()
         raw = plant.raw()
+        if not all(map(math.isfinite, (rotor, raw))):
+            return None, {"plan": plan, "refused": "missing encoder reading after hold"}
         candidates = [((rotor - record.origin_rad) % TAU + TAU * k) / RATIO for k in range(int(RATIO))]
         errors = [abs(math.remainder(c - cam, TAU)) for c in candidates]
         best = int(np.argmin(errors))
@@ -256,11 +266,15 @@ def run_plan(plant: Plant, plan: Sequence[str], record: ReadyRecord | None) -> t
                                                                           "moved": False}
     # re_reference: the joint frame from camera dwells approached from both sides (the gear gap cancels in their mean)
     zero = plant.raw() - plant.camera()  # provisional, one frame: good to a few mrad, enough to move
+    if not math.isfinite(zero):
+        return None, {"plan": plan, "refused": "missing camera or encoder reference before motion"}
     rows = [camera_dwell(plant, q, zero, approach=a) for q in (0.0, 0.5) for a in (+1.0, -1.0)]
     offset = float(np.mean([enc - cam for enc, cam in rows]))
     zero += offset
     joint = plant.raw() - zero
     origin = (plant.rotor_abs() - RATIO * joint) % TAU
+    if not all(map(math.isfinite, (zero, origin))):
+        return None, {"plan": plan, "refused": "missing dwell or encoder reference"}
     return ReadyRecord(plant.boot_stamp(), zero, origin), {"plan": plan, "dwells": len(rows), "moved": True,
                                                            "offset_rad": offset}
 
