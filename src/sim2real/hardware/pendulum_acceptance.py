@@ -532,13 +532,15 @@ def _is_serial(value: str) -> bool:
     return value.isdigit() and len(value) >= 8
 
 
-def capture_serials(track: Mapping[str, Any] | None) -> tuple[list[str] | None, str]:
+def capture_serials(track: Mapping[str, Any] | None, *, rehearsal: bool = False) -> tuple[list[str] | None, str]:
     """The physical serials the recorder stored for the session a track was read from: each ``<session>/cameras/*.stamps.npz``'s
     `serial` field (bam_rack_twin.hardware.record writes the RealSense's own serial there), and where they came from. None when no
     capture with a serial is readable. A twin track (session ``twin (...)``) carries its simulated camera in `capture` instead."""
     track = track or {}
     session = str(track.get("session") or "")
     if session.startswith("twin"):  # twin_s3_track: no recording; its camera stand-in is the station's D405 by construction
+        if not rehearsal:  # WHY: on the rack a twin's stand-in is a label like any other, never a recorded serial
+            return None, "a twin-declared session (no recording): its stand-in counts only in a twin rehearsal"
         serials = list((track.get("capture") or {}).get("serials") or [])
         return (sorted({str(x) for x in serials}) or None), "twin stand-in (no recording)"
     folder = Path(session) / "cameras" if session else None
@@ -610,7 +612,7 @@ def trace_rows(st: Station, track: Mapping[str, Any] | None) -> dict | None:
             "source": f"{doc_path} steps[].files (CAN {st.can_id}); cameras/*.stamps.npz serial {serial or None}"}
 
 
-def camera_track_identity(st: Station, track: Mapping[str, Any] | None) -> tuple[list[dict], dict]:
+def camera_track_identity(st: Station, track: Mapping[str, Any] | None, *, rehearsal: bool = False) -> tuple[list[dict], dict]:
     """Whether a camera track is THIS station's: its CAN id, its camera serial, and the physical serial its session's capture
     recorded (capture_serials), against the station's of record. Cases (evidence `case`):
     - `wrong_station`: another CAN id, or the track names another camera's serial -> FAIL;
@@ -619,6 +621,7 @@ def camera_track_identity(st: Station, track: Mapping[str, Any] | None) -> tuple
     - `no_capture`: no readable capture serial backs the track's serial -> not_run, never a pass;
     - `untraceable_rows`: the rows are not derivable from their own session (trace_rows: q exact at wall from the session's encoder
       runs, wall a frame of the named camera's capture) -> FAIL;
+    - `twin_evidence`: a twin-declared session (``twin (...)``, no recording) outside a deliberate rehearsal -> FAIL;
     - `label`: the track names its camera by a label, not a serial -> partial (cannot prove which camera saw the link);
     - `station_serial`: this CAN id, and this station's own D405 serial both named and recorded by the capture -> may pass.
     WHY (2026-12-11): the roadmap coordinator found 58968c6's S3 passing CAN 15's track under the shoulder D405's serial, can_id 11,
@@ -631,8 +634,9 @@ def camera_track_identity(st: Station, track: Mapping[str, Any] | None) -> tuple
         can_id = None if can_id is None or str(can_id).strip() == "" else int(can_id)
     except (TypeError, ValueError):
         can_id = str(can_id)
-    captured, capture_source = capture_serials(track)
-    found = {"can_id": can_id, "serial": serial, "capture_serials": captured, "capture_source": capture_source,
+    twin = str(track.get("session") or "").startswith("twin")
+    captured, capture_source = capture_serials(track, rehearsal=rehearsal)
+    found = {"rehearsal": bool(rehearsal and twin),"can_id": can_id, "serial": serial, "capture_serials": captured, "capture_source": capture_source,
              "station_can_id": st.can_id, "station_serial": st.camera_serial, "source": st.sources.get("camera_serial")}
     name_id, name_cam = "track CAN id == this station's", "track camera serial == this station's D405"
     name_cap = "capture's recorded serial (stamps.npz) == the track's camera serial"
@@ -657,7 +661,13 @@ def camera_track_identity(st: Station, track: Mapping[str, Any] | None) -> tuple
                     measurement("rows' wall == frame stamps of the named camera's capture",
                                 trace["wall_traced"] == trace["rows"] if whole else None, outcome=None if whole else "not_run")]
     untraced = any(m["outcome"] == "fail" for m in trace_ms)
-    if id_m["outcome"] == "fail":
+    # WHY (2026-12-11, the coordinator after Zach's check of 930ca0f): a "twin (...)" session carries its own camera stand-in, so on the
+    # rack it would let twin evidence stand in for a recording. Real proof refuses it; a rehearsal says so explicitly (rehearsal=True)
+    real_m = [measurement("track is a real recording (not a twin session)", not twin)] if twin and not rehearsal else []
+    if real_m:
+        case, reason = "twin_evidence", ("the track declares a twin session (no recording); twin evidence never passes a real S3/P3 "
+                                         "(a deliberate rehearsal passes rehearsal=True and stays labelled twin)")
+    elif id_m["outcome"] == "fail":
         case, reason = "wrong_station", f"the track was recorded for CAN {can_id}, not this station's CAN {st.can_id}"
     elif cam_m["outcome"] == "fail":
         case, reason = "wrong_station", f"the track's camera {serial} is not this station's D405 {st.camera_serial}: another station's view"
@@ -679,16 +689,18 @@ def camera_track_identity(st: Station, track: Mapping[str, Any] | None) -> tuple
         case, reason = "no_capture", f"no recorded capture serial backs the track's camera {serial} ({capture_source}): a label alone never passes"
     else:
         case, reason = "station_serial", f"CAN {st.can_id}'s own D405 {st.camera_serial}, named by the track and recorded by its capture"
-    return [id_m, cam_m, cap_m, *trace_ms], {**found, "trace": trace, "case": case, "reason": reason}
+    return [*real_m, id_m, cam_m, cap_m, *trace_ms], {**found, "trace": trace, "case": case, "reason": reason}
 
 
-def _with_identity(st: Station, track: Mapping[str, Any] | None, out: dict) -> dict:
+def _with_identity(st: Station, track: Mapping[str, Any] | None, out: dict, *, rehearsal: bool = False) -> dict:
     """A camera judge's answer re-judged with the track's station identity measurements (additions only: the same keys, plus
     evidence `identity`). A track that is not this station's fails; missing identity keeps an otherwise passing answer short of pass."""
-    checks, identity = camera_track_identity(st, track)
+    checks, identity = camera_track_identity(st, track, rehearsal=rehearsal)
+    if identity["rehearsal"]:
+        out["evidence"]["mode"] = "twin rehearsal"  # never a real proof: the answer says so wherever it is shown
     if out["status"] == "not_run":
         out["evidence"]["identity"] = identity
-        if identity["case"] in ("wrong_station", "capture_contradicts_label", "untraceable_rows"):  # another station's track fails whatever else it lacks
+        if identity["case"] in ("wrong_station", "capture_contradicts_label", "untraceable_rows", "twin_evidence"):  # another station's track fails whatever else it lacks
             return answer(checks, {**out["evidence"], "identity": identity})
         return out
     judged = answer([*out["measurements"], *checks], {**out["evidence"], "identity": identity})
@@ -699,10 +711,12 @@ def _with_identity(st: Station, track: Mapping[str, Any] | None, out: dict) -> d
     return judged
 
 
-def judge_camera_sign(st: Station, track: Mapping[str, Any] | None, description_sign: int | None = None) -> dict:
+def judge_camera_sign(st: Station, track: Mapping[str, Any] | None, description_sign: int | None = None, *,
+                      rehearsal: bool = False) -> dict:
     """S3 on the rack: the encoder reads and moves the way the camera sees the link move (the strip's angle tracks q: |gain| ~ 1 within
     projection, residual small). Against the description's sign only when a camera-to-description sign of record exists
-    (`description_sign`); without one that measurement is not_run, so S3 is partial, never a pass."""
+    (`description_sign`); without one that measurement is not_run, so S3 is partial, never a pass. The track must be this station's
+    (camera_track_identity); `rehearsal=True` admits a twin track (twin_s3_track) and labels the answer a twin rehearsal."""
     if description_sign is None:
         description_sign = st.camera_sign_of_record
     fit = camera_fit(st, track)
@@ -714,15 +728,15 @@ def judge_camera_sign(st: Station, track: Mapping[str, Any] | None, description_
                                outcome=None if description_sign is not None and sign is not None else "not_run")],
                   {"fit": fit, "camera_sign": sign, "track": (track or {}).get("session"),
                    **({"not_measured": "no camera-to-description sign of record (which way +q turns in this D405's image)"}
-                      if description_sign is None else {})}))
+                      if description_sign is None else {})}), rehearsal=rehearsal)
 
 
-def judge_camera_zero(st: Station, track: Mapping[str, Any] | None) -> dict:
+def judge_camera_zero(st: Station, track: Mapping[str, Any] | None, *, rehearsal: bool = False) -> dict:
     """P3 on the rack: where the strip hangs plumb (the plate's vertical) in the encoder's frame, against the stored hanging zero."""
     if str((track or {}).get("reference", "")).startswith("none"):
         return _with_identity(st, track, not_run(
             "the camera track has no vertical reference (a single tag on the link): it proves tracking, not the hanging zero",
-            track=(track or {}).get("session")))
+            track=(track or {}).get("session")), rehearsal=rehearsal)
     fit = camera_fit(st, track)
     offset = (None if fit is None or fit["plumb_q_deg"] is None
               else fit["plumb_q_deg"] - st.camera_plumb_offset_deg - math.degrees(st.bottom_rad))
@@ -730,7 +744,7 @@ def judge_camera_zero(st: Station, track: Mapping[str, Any] | None) -> dict:
     out["evidence"].update(fit=fit, stored_hanging_zero_deg=round(math.degrees(st.bottom_rad), 4), track=(track or {}).get("session"),
                            plate_tilt_of_record_deg=st.camera_plumb_offset_deg,
                            reference="the plate tags 25 -> 26's perpendicular in the image (its plumbness is not surveyed)")
-    return _with_identity(st, track, out)
+    return _with_identity(st, track, out, rehearsal=rehearsal)
 
 
 def judge_crash_recovery(receipt: Mapping[str, Any] | None, crash_complete: bool | None, recover_complete: bool | None,

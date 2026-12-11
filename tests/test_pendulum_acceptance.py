@@ -386,6 +386,13 @@ def _track(can_id, plumb_deg, gain=0.97, noise=0.05, seed=0, serial="record"):
         for i, x in enumerate(q)]}
 
 
+def _recorded(folder, track, **changes):
+    """A synthetic track backed by a recording the way rack_session + the recorder write one (a session folder with the capture's
+    stamps.npz serial and frame stamps, and the encoder run its rows were read from), so the rack driver judges it as real."""
+    session = _session_with_capture(folder, [track["serial"]], track["rows"], can_id=track["can_id"])
+    return {**{k: v for k, v in track.items() if k != "capture"}, "session": str(session), **changes}
+
+
 def test_s3_and_p3_on_the_rack_read_a_camera_track(tmp_path):
     """camera_track.py's rows (CAN 11's tag strip vs the encoder): S3 = the encoder tracks the camera with the station's camera sign of
     record; P3 = where the strip hangs plumb, less the plate's recorded tilt, vs the stored hanging zero, within 1 deg. Red: the
@@ -394,24 +401,24 @@ def test_s3_and_p3_on_the_rack_read_a_camera_track(tmp_path):
     assert st.camera_sign_of_record == 1 and -3.4 < st.camera_plumb_offset_deg < -3.1  # 2026-12-03, from two sessions (sources)
     plumb = math.degrees(st.bottom_rad) + st.camera_plumb_offset_deg
     good, off, flipped = tmp_path / "good.json", tmp_path / "off.json", tmp_path / "flipped.json"
-    good.write_text(json.dumps(_track(11, plumb + 0.3)))
-    off.write_text(json.dumps(_track(11, plumb + 2.0)))
-    flipped.write_text(json.dumps(_track(11, plumb, gain=-0.97)))
+    good.write_text(json.dumps(_recorded(tmp_path / "g", _track(11, plumb + 0.3))))
+    off.write_text(json.dumps(_recorded(tmp_path / "o", _track(11, plumb + 2.0))))
+    flipped.write_text(json.dumps(_recorded(tmp_path / "f", _track(11, plumb, gain=-0.97))))
     rack = PA.driver("pendulum_can11", "rack", sessions={"S3": good, "P3": good})
     assert rack.run_gate("servo.S3")["status"] == "pass" and rack.run_gate("P3")["status"] == "pass"
     assert PA.driver("pendulum_can11", "rack", sessions={"S3": flipped}).run_gate("servo.S3")["status"] == "fail"
     assert PA.driver("pendulum_can11", "rack", sessions={"P3": off}).run_gate("P3")["status"] == "fail"
     # WHY: without the plate's tilt the same honest track reads 3.2 deg off (the 12-02 P3 FAIL); the tilt is the plate, not the zero
     untilted = dict(_track(11, math.degrees(st.bottom_rad) + 0.3))
-    assert PA.judge_camera_zero(st, untilted)["status"] == "fail"
-    assert PA.judge_camera_sign(st, _track(11, 14.9), description_sign=-1)["status"] == "fail"  # an explicit sign still wins
+    assert PA.judge_camera_zero(st, untilted, rehearsal=True)["status"] == "fail"
+    assert PA.judge_camera_sign(st, _track(11, 14.9), description_sign=-1, rehearsal=True)["status"] == "fail"  # an explicit sign still wins
     assert PA.judge_camera_zero(st, {"rows": []})["status"] == "fail"  # no frames: fail closed
     single = dict(_track(11, 14.9), reference="none (a single tag: no plumb)")
-    assert PA.judge_camera_zero(st, single)["status"] == "not_run"  # no vertical reference: never a P3 pass or fail
+    assert PA.judge_camera_zero(st, single, rehearsal=True)["status"] == "not_run"  # no vertical reference: never a P3 pass or fail
     # a station with no camera sign of record keeps S3 partial (CAN 15 had none until 2026-12-11)
     import dataclasses
     st15 = dataclasses.replace(PA.station("pendulum_can15"), camera_sign_of_record=None)
-    assert PA.judge_camera_sign(st15, _track(15, 8.6))["status"] == "partial"
+    assert PA.judge_camera_sign(st15, _track(15, 8.6), rehearsal=True)["status"] == "partial"
 
 
 def test_can15_s3_on_the_rack_reads_its_tag2_track_against_the_measured_camera_sign(tmp_path):
@@ -420,8 +427,8 @@ def test_can15_s3_on_the_rack_reads_its_tag2_track_against_the_measured_camera_s
     st = PA.station("pendulum_can15")
     assert st.camera_sign_of_record == 1 and "2026-12-11-can15-camera-sign" in st.sources["camera_sign_of_record"]
     good, flipped = tmp_path / "good.json", tmp_path / "flipped.json"
-    good.write_text(json.dumps(dict(_track(15, 8.6), reference="none (a single tag: no plumb)")))
-    flipped.write_text(json.dumps(dict(_track(15, 8.6, gain=-0.97), reference="none (a single tag: no plumb)")))
+    good.write_text(json.dumps(_recorded(tmp_path / "g", dict(_track(15, 8.6), reference="none (a single tag: no plumb)"))))
+    flipped.write_text(json.dumps(_recorded(tmp_path / "f", dict(_track(15, 8.6, gain=-0.97), reference="none (a single tag: no plumb)"))))
     assert PA.driver("pendulum_can15", "rack", sessions={"S3": good}).run_gate("servo.S3")["status"] == "pass"
     assert PA.driver("pendulum_can15", "rack", sessions={"S3": flipped}).run_gate("servo.S3")["status"] == "fail"
     assert PA.driver("pendulum_can15", "rack", sessions={"P3": good}).run_gate("P3")["status"] == "not_run"  # one tag: no plumb
@@ -462,7 +469,7 @@ def test_can15_s3_plan_on_the_twin_through_the_rack_judge(fault, status):
     st = PA.station("pendulum_can15")
     track = PA.twin_s3_track(st, faults=fault)
     assert track["can_id"] == 15 and len(track["rows"]) > 100
-    assert PA.judge_camera_sign(st, track)["status"] == status
+    assert PA.judge_camera_sign(st, track, rehearsal=True)["status"] == status
 
 
 # WHY (2026-12-11, the roadmap coordinator at pinned 58968c6, Zach's finding): judge_camera_sign never checked that a track belongs to
@@ -476,26 +483,26 @@ def _can15_track(**changes):
 
 def test_s3_passes_a_track_from_this_stations_own_d405():
     """Case (b): the recorded physical serial is this station's camera of record -> may pass (CAN 15 and CAN 11 each on their own)."""
-    out = PA.judge_camera_sign(PA.station("pendulum_can15"), _can15_track(serial=WRIST_D405, can_id=15))
+    out = PA.judge_camera_sign(PA.station("pendulum_can15"), _can15_track(serial=WRIST_D405, can_id=15), rehearsal=True)
     assert out["status"] == "pass", out
     assert out["evidence"]["identity"]["case"] == "station_serial"
     st11 = PA.station("pendulum_can11")
     own = _track(11, math.degrees(st11.bottom_rad) + st11.camera_plumb_offset_deg + 0.3)
     assert own["serial"] == SHOULDER_D405
-    assert PA.judge_camera_sign(st11, own)["status"] == "pass"
-    assert PA.judge_camera_zero(st11, dict(own, reference="plate 25 -> 26"))["status"] == "pass"
+    assert PA.judge_camera_sign(st11, own, rehearsal=True)["status"] == "pass"
+    assert PA.judge_camera_zero(st11, dict(own, reference="plate 25 -> 26"), rehearsal=True)["status"] == "pass"
 
 
 def test_s3_fails_a_track_from_the_shoulder_d405():
     """Another station's camera (CAN 11's shoulder D405) cannot prove CAN 15's sign: FAIL, never pass."""
-    out = PA.judge_camera_sign(PA.station("pendulum_can15"), _can15_track(serial=SHOULDER_D405))
+    out = PA.judge_camera_sign(PA.station("pendulum_can15"), _can15_track(serial=SHOULDER_D405), rehearsal=True)
     assert out["status"] == "fail", out
     assert out["evidence"]["identity"]["case"] == "wrong_station"
 
 
 def test_s3_fails_a_track_recorded_for_another_can_id():
     """CAN 15's judge given CAN 11's track id: FAIL."""
-    out = PA.judge_camera_sign(PA.station("pendulum_can15"), _can15_track(can_id=11))
+    out = PA.judge_camera_sign(PA.station("pendulum_can15"), _can15_track(can_id=11), rehearsal=True)
     assert out["status"] == "fail", out
     assert out["evidence"]["identity"]["case"] == "wrong_station"
 
@@ -507,20 +514,20 @@ def test_s3_never_passes_a_track_missing_its_identity(missing):
         track = {k: v for k, v in _can15_track().items() if k not in ("serial", "can_id")}
     else:
         track = _can15_track(**missing)
-    out = PA.judge_camera_sign(PA.station("pendulum_can15"), track)
+    out = PA.judge_camera_sign(PA.station("pendulum_can15"), track, rehearsal=True)
     assert out["status"] in ("not_run", "partial"), out
     assert out["evidence"]["identity"]["case"] == "missing"
 
 
 def test_s3_fails_an_empty_track():
-    out = PA.judge_camera_sign(PA.station("pendulum_can15"), _can15_track(rows=[]))
+    out = PA.judge_camera_sign(PA.station("pendulum_can15"), _can15_track(rows=[]), rehearsal=True)
     assert out["status"] == "fail", out
 
 
 @pytest.mark.parametrize("label", ["D405", "wrist D405 (tag 2)", "rack_wrist_cam"])
 def test_s3_is_partial_when_the_camera_is_a_label_not_a_serial(label):
     """Case (c): a name is not a physical serial, so it cannot prove which camera saw the link: partial, with a reason."""
-    out = PA.judge_camera_sign(PA.station("pendulum_can15"), _can15_track(serial=label))
+    out = PA.judge_camera_sign(PA.station("pendulum_can15"), _can15_track(serial=label), rehearsal=True)
     assert out["status"] == "partial", out
     identity = out["evidence"]["identity"]
     assert identity["case"] == "label" and "serial" in identity["reason"]
@@ -530,16 +537,16 @@ def test_p3_applies_the_same_station_identity():
     """P3 reads the same camera track: another station's serial or CAN id fails; missing identity never passes."""
     st11 = PA.station("pendulum_can11")
     good = dict(_track(11, math.degrees(st11.bottom_rad) + st11.camera_plumb_offset_deg + 0.3), reference="plate 25 -> 26")
-    assert PA.judge_camera_zero(st11, dict(good, serial=WRIST_D405))["status"] == "fail"
-    assert PA.judge_camera_zero(st11, dict(good, can_id=15))["status"] == "fail"
-    assert PA.judge_camera_zero(st11, dict(good, serial=None, can_id=None))["status"] in ("not_run", "partial")
-    assert PA.judge_camera_zero(st11, dict(good, serial="shoulder D405"))["status"] == "partial"
+    assert PA.judge_camera_zero(st11, dict(good, serial=WRIST_D405), rehearsal=True)["status"] == "fail"
+    assert PA.judge_camera_zero(st11, dict(good, can_id=15), rehearsal=True)["status"] == "fail"
+    assert PA.judge_camera_zero(st11, dict(good, serial=None, can_id=None), rehearsal=True)["status"] in ("not_run", "partial")
+    assert PA.judge_camera_zero(st11, dict(good, serial="shoulder D405"), rehearsal=True)["status"] == "partial"
 
 
 def test_the_rack_driver_hands_a_track_without_a_can_id_to_the_judge(tmp_path):
     """The rack driver no longer blanks a track whose can_id is missing: the judge sees it and reads it as missing evidence."""
     path = tmp_path / "track.json"
-    path.write_text(json.dumps(_can15_track(can_id=None)))
+    path.write_text(json.dumps(_recorded(tmp_path, _can15_track(), can_id=None)))
     out = PA.driver("pendulum_can15", "rack", sessions={"S3": path}).run_gate("servo.S3")
     assert out["status"] in ("not_run", "partial"), out
 
