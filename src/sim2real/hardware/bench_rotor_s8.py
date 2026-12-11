@@ -185,6 +185,7 @@ class S8Driver:
         self.bench, self.fault = bench, fault
         self.record: m2.ReadyRecord | None = None
         self.ready_stamp: dict | None = None  # the boot stamp read when READY was last established
+        self.acknowledged_stamp: dict | None = None
         self.events: list[dict] = []
 
     # ---- the boot check
@@ -204,25 +205,39 @@ class S8Driver:
         return self.decide_boot()["verdict"]
 
     def detect_power_cycle(self) -> bool:
-        return self.board_boot_verdict() == "REBOOTED"
+        if self.acknowledged_stamp is None:
+            return self.board_boot_verdict() == "REBOOTED"
+        before = self._stamp_type.from_dict(self.acknowledged_stamp)
+        now = self._stamp_type.from_dict(self.bench.read_stamp())
+        return self._classify(before, now).verdict.value == "REBOOTED"
 
     def acknowledge_power_cycle(self) -> None:
-        self.ready_stamp = self.bench.read_stamp()
+        # Acknowledging a power event does not establish a home in the new encoder frame.
+        self.acknowledged_stamp = self.bench.read_stamp()
         self.events.append({"event": "power cycle acknowledged", "t_s": round(self.bench.now_s(), 4)})
 
     def clock_s(self) -> float:
         return self.bench.now_s()
 
     # ---- the bring-up verbs
+    def homing_reference_valid(self) -> bool:
+        """Stationary sensor and board reads only, including on repeated warm preflight ticks."""
+        return self.record is not None and self.board_boot_verdict() == "SAME_BOOT" and m2.reference_observation(self.bench.plant, self.record) == "valid"
+
     def home(self) -> bool:
         """The plan follows the boot verdict: SAME_BOOT keeps the frame, REBOOTED picks the rotor turn from the origin of record,
         anything else (no record, DIFFERENT_BOARD, UNKNOWN) re-references from camera dwells."""
         boot = self.decide_boot()
         verdict = boot["verdict"]
-        if self.record is not None and verdict == "SAME_BOOT":
-            plan: list[str] = []
-        elif self.record is not None and verdict == "REBOOTED":
-            plan = ["pick_turn"]
+        if not boot["stamp"].get("board_id") or boot["stamp"].get("uptime_ms") is None:
+            self.events.append({"event": "home", "verdict": verdict, "refused": "missing board identity or uptime", "ready": False})
+            return False
+        if self.record is not None and verdict in ("SAME_BOOT", "REBOOTED"):
+            observation = m2.reference_observation(self.bench.plant, self.record)
+            if observation in ("missing", "ambiguous"):
+                self.events.append({"event": "home", "verdict": verdict, "refused": observation, "ready": False})
+                return False
+            plan = [] if verdict == "SAME_BOOT" and observation == "valid" else ["pick_turn"]
         else:
             plan = ["re_reference"]
         record = self.record
@@ -232,13 +247,19 @@ class S8Driver:
             record = m2.ReadyRecord(record.boot, record.zero, (record.origin_rad + math.pi) % m2.TAU)  # half a rotor turn
         started = self.bench.plant.t
         new, did = m2.run_plan(self.bench.plant, plan, record)
+        stamp = self.bench.read_stamp()
+        if new is not None:
+            decision = self._classify(self._stamp_type.from_dict(boot["stamp"]), self._stamp_type.from_dict(stamp))
+            if decision.verdict.value != "SAME_BOOT":
+                new, did = None, {"refused": "board changed during homing"}
         self.events.append({"event": "home", "verdict": verdict, "plan": plan, "took_s": round(self.bench.plant.t - started, 4),
                             **{k: v for k, v in did.items() if k != "plan"}, "ready": new is not None})
         if new is None:
             self.record = None
             return False
         self.record = new
-        self.ready_stamp = self.bench.read_stamp()
+        self.ready_stamp = stamp
+        self.acknowledged_stamp = stamp
         return True
 
     def calibrate(self) -> bool:
@@ -247,8 +268,8 @@ class S8Driver:
     def execute_joint_trajectory(self, name: str, time_factor: float) -> dict:
         """driver_moteus M1's warm-up on this plant: 0 -> +5 deg -> 0 (raised cosine, a 1 s leg at time factor 1); ok when it
         ran with every sample finite (its return is evidence only, see WHY below)."""
-        if self.record is None:
-            return {"ok": False, "reason": "not homed"}
+        if not self.homing_reference_valid():
+            return {"ok": False, "reason": "homing reference is missing, changed or ambiguous"}
         if not (isinstance(time_factor, (int, float)) and 0.0 < float(time_factor) <= 1.0):
             return {"ok": False, "reason": f"time_factor {time_factor!r} not in (0, 1]"}
         from driver_moteus.acceptance import BOARD_MAX_BUS_V  # noqa: PLC0415
@@ -286,7 +307,7 @@ class S8Driver:
             after = bt.run_until_done()
         except Exception as error:  # noqa: BLE001 - a driver error inside the tree is a failed bring-up
             return f"FAILURE ({type(error).__name__}: {error})"
-        status = getattr(after, "status", None) or ("SUCCESS" if after.blackboard.get("last_active_s") is not None else "FAILURE")
+        status = after.status_of(bt.root_path)
         self.events.append({"event": "PreflightCheck", "status": status,
                             "blackboard": {k: after.blackboard.get(k) for k in ("homed", "board_boot", "power_cycle_flag",
                                                                                  "electrical_checked", "warmed_up")}})

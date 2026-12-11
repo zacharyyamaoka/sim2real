@@ -33,7 +33,9 @@ def test_repeat_boots_home_to_the_hidden_truth(seed):
 def test_a_boot_check_that_trusts_a_stale_record_goes_red():
     result = m.boots(m.draw_truth(0), 0, trust_stale=True)
     assert result["status"] == "fail"
-    assert result["truth_max_rotor_error_mrad"] > 100.0
+    assert any(r.get("refused") == "cached home: wrong turn" for r in result["rows"])
+    assert result["homes"] < result["boots"]
+    assert result["truth_max_rotor_error_mrad"] < 1.0  # only independently corroborated homes are counted
 
 
 def test_a_receipt_over_no_plants_is_refused():
@@ -93,8 +95,9 @@ def test_home_on_the_wrong_output_revolution_fails_even_when_repeatable(monkeypa
 
     monkeypatch.setattr(m, "run_plan", slipped_plan)
     result = m.boots(m.draw_truth(0), 0, sequence="WWWW")
-    assert result["homes"] == 5
-    assert result["wrong_turn_boots"] == list(range(5))
+    assert result["homes"] == 3
+    assert result["wrong_turn_boots"] == [0, 2, 4]  # corrupted immediately after each fresh reference
+    assert [r["boot"] for r in result["rows"] if r.get("refused") == "cached home: wrong turn"] == [1, 3]
     assert result["status"] == "fail"
 
 

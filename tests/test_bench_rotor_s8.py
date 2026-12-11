@@ -48,8 +48,8 @@ def test_long_cut_still_rebooted(boot_stamp):
 
 
 @pytest.mark.parametrize("fault, must_fail", [
-    ("false_same_boot", {"reboot detected", "|joint - camera| after bring-up"}),
-    ("counter_survives", {"reboot detected", "|joint - camera| after bring-up"}),
+    ("false_same_boot", {"reboot detected"}),
+    ("counter_survives", {"reboot detected"}),
     ("stale_zero", {"|joint - camera| after bring-up"}),
     ("slipped_origin", {"PreflightCheck"}),
     ("different_board", {"reboot detected"}),
@@ -58,6 +58,11 @@ def test_negative_controls_go_red_for_their_reason(boot_stamp, fault, must_fail)
     run = s8.s8_run(0, off_s=2.0, fault=fault, boot_stamp_module=boot_stamp)
     assert run["status"] == "fail"
     assert must_fail <= _failed(run), (fault, run["measurements"])
+    if fault in ("false_same_boot", "counter_survives"):
+        # The boot detector still fails. The independent angle now recovers the shifted frame.
+        assert [e["plan"] for e in run["events"] if e["event"] == "home"][-1] == ["pick_turn"]
+        assert abs(run["sim_validity"]["lost_rotor_turns"]) >= 1
+        assert run["after"]["frame_error_deg"] <= 1.0
     if fault == "counter_survives":
         assert run["boot_decision"]["verdict"] == "SAME_BOOT"  # classify_boot is honest; the broken sim never reached the board
     if fault == "different_board":
@@ -86,3 +91,70 @@ def test_acceptance_file_is_partial_twin_and_never_writes_latest(boot_stamp, tmp
     with pytest.raises(FileExistsError):
         s8.save_stamped(data)
     assert math.isfinite(data["duration_s"])
+
+
+@pytest.mark.parametrize("turns", [-10, -1, 1, 10])
+def test_stock_preflight_repairs_signed_turn_then_stays_quiet(boot_stamp, turns):
+    from dataclasses import replace
+    bench = s8.Bench(3, boot_stamp_module=boot_stamp)
+    driver = s8.S8Driver(bench)
+    assert driver.preflight({}) == "SUCCESS"
+    driver.record = replace(driver.record, zero=driver.record.zero + turns * s8.m2.SECTOR_RAD)
+    before = bench.plant.t
+    assert driver.preflight(s8.READY_BLACKBOARD) == "SUCCESS"
+    assert bench.plant.t > before
+    assert abs(bench.plant.raw() - driver.record.zero - bench.plant.camera()) < s8.m2.SECTOR_RAD / 4
+    assert [e["plan"] for e in driver.events if e["event"] == "home"][-1] == ["pick_turn"]
+    recovered = bench.plant.t
+    for _ in range(3):
+        assert driver.preflight(s8.READY_BLACKBOARD) == "SUCCESS"
+    assert bench.plant.t == recovered
+
+
+@pytest.mark.parametrize("sensor,reading", [("raw", None), ("camera", float("nan")), ("rotor_abs", None), ("ambiguous", None),
+                                          ("board_id", ""), ("uptime_ms", None)])
+def test_warm_unknown_or_ambiguous_reference_refuses_without_motion(boot_stamp, monkeypatch, sensor, reading):
+    bench = s8.Bench(3, boot_stamp_module=boot_stamp)
+    driver = s8.S8Driver(bench)
+    assert driver.preflight(s8.FIRST_BOOT_BLACKBOARD) == "SUCCESS"
+    start = bench.plant.t
+    if sensor == "ambiguous":
+        camera = bench.plant.camera
+        monkeypatch.setattr(bench.plant, "camera", lambda: camera() + s8.m2.SECTOR_RAD / 2)
+    elif sensor in ("board_id", "uptime_ms"):
+        read_stamp = bench.read_stamp
+        monkeypatch.setattr(bench, "read_stamp", lambda: read_stamp() | {sensor: reading})
+    else:
+        monkeypatch.setattr(bench.plant, sensor, lambda: reading)
+    assert driver.preflight(s8.READY_BLACKBOARD) == "FAILURE"
+    assert bench.plant.t == start
+
+
+@pytest.mark.parametrize("cut_after", ["home", "last rung"])
+def test_interruption_after_home_or_final_ramp_refuses_ready_and_recovers(boot_stamp, monkeypatch, cut_after):
+    bench = s8.Bench(3, boot_stamp_module=boot_stamp)
+    driver = s8.S8Driver(bench)
+    if cut_after == "home":
+        home = driver.home
+
+        def interrupted_home():
+            ok = home()
+            if ok and bench.board_boots == 1:
+                bench.power_cut(2.0)
+            return ok
+
+        monkeypatch.setattr(driver, "home", interrupted_home)
+    else:
+        execute = driver.execute_joint_trajectory
+
+        def interrupted_ramp(name, time_factor):
+            reply = execute(name, time_factor)
+            if time_factor == 1.0 and bench.board_boots == 1:
+                bench.power_cut(2.0)
+            return reply
+
+        monkeypatch.setattr(driver, "execute_joint_trajectory", interrupted_ramp)
+    assert driver.preflight({}) == "FAILURE"
+    assert driver.board_boot_verdict() == "REBOOTED"
+    assert driver.preflight(s8.READY_BLACKBOARD) == "SUCCESS"
+    assert driver.homing_reference_valid()

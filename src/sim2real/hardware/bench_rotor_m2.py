@@ -217,7 +217,7 @@ def boot_plan(record: ReadyRecord | None, boot_stamp: int, *, trust_stale: bool 
     """The homing plan for this boot: [] when the absolute reference is valid (same boot as the READY record), ["pick_turn"] after a
     reboot with an origin of record, ["re_reference"] when there is no record. ``trust_stale`` is the S4 mutation (a boot check that
     never reads the boot stamp)."""
-    if record is None or not all(map(math.isfinite, (record.zero, record.origin_rad))):
+    if record is None or not all(value is not None and math.isfinite(value) for value in (record.zero, record.origin_rad)):
         return ["re_reference"]
     if record.boot == boot_stamp or trust_stale:
         return []
@@ -233,11 +233,33 @@ def camera_dwell(plant: Plant, q_joint: float, zero: float, *, approach: float, 
     return float(np.mean(log["q"][int(0.4 / CONTROL_DT):])), float(np.mean(log["cam"][keep]))
 
 
+def reference_observation(plant: Plant, record: ReadyRecord | None) -> str:
+    """Compare stationary independent output angle, single-turn phase and the unwrapped cached frame."""
+    if record is None:
+        return "missing"
+    raw, camera, rotor = plant.raw(), plant.camera(), plant.rotor_abs()
+    samples = (raw, camera, rotor, record.zero, record.origin_rad)
+    if not all(value is not None and math.isfinite(value) for value in samples):
+        return "missing"
+    # The turn selector already requires a candidate within a quarter rotor sector. Apply the same
+    # geometric ambiguity test before reusing a home, without inventing a deployment accuracy target.
+    phase = (rotor - record.origin_rad) / RATIO
+    if abs(math.remainder(camera - phase, SECTOR_RAD)) > SECTOR_RAD / 4:
+        return "ambiguous"
+    difference = raw - record.zero - camera
+    if abs(math.remainder(difference, SECTOR_RAD)) > SECTOR_RAD / 4:
+        return "ambiguous"
+    return "valid" if round(difference / SECTOR_RAD) == 0 else "wrong turn"
+
+
 def run_plan(plant: Plant, plan: Sequence[str], record: ReadyRecord | None) -> tuple[ReadyRecord | None, dict[str, Any]]:
     """Execute a boot plan on the plant's sensors only; returns the new READY record (None: refused) and what it did."""
-    if record is not None and not all(map(math.isfinite, (record.zero, record.origin_rad))) and plan != ["re_reference"]:
+    if record is not None and not all(value is not None and math.isfinite(value) for value in (record.zero, record.origin_rad)) and plan != ["re_reference"]:
         return None, {"plan": plan, "refused": "cached reference is not finite"}
     if not plan:
+        observation = reference_observation(plant, record)
+        if observation != "valid":
+            return None, {"plan": [], "moved": False, "refused": f"cached home: {observation}"}
         return record, {"plan": [], "moved": False}
     # A power cycle resets the encoder frame. All samples behind a READY record must share its boot.
     boot = plant.boot_stamp()
@@ -269,9 +291,10 @@ def run_plan(plant: Plant, plan: Sequence[str], record: ReadyRecord | None) -> t
         return ReadyRecord(boot, zero, record.origin_rad), {"plan": plan, "turn": best, "residual_rad": errors[best],
                                                                           "moved": False}
     # re_reference: the joint frame from camera dwells approached from both sides (the gear gap cancels in their mean)
-    zero = plant.raw() - plant.camera()  # provisional, one frame: good to a few mrad, enough to move
-    if not math.isfinite(zero):
+    raw, camera = plant.raw(), plant.camera()
+    if any(value is None or not math.isfinite(value) for value in (raw, camera)):
         return None, {"plan": plan, "refused": "missing camera or encoder reference before motion"}
+    zero = raw - camera  # provisional, one frame: good to a few mrad, enough to move
     rows = []
     for q in (0.0, 0.5):
         for approach in (+1.0, -1.0):
