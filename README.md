@@ -12,7 +12,7 @@ every page is a `.base` dashboard or an analysis over datasets the producers wri
   T1-T11), pidtuna, traj_compare, Rerun recordings.
 - **Catalog:** robotparts.dev holds the part, its datasheet and the published summary; this repo holds the drill-down.
 
-The [pendulum gear-stiffness check](reports/pendulum-gear-windup.html) shows measured twist under load in MuJoCo and which rack twins expose an independent output angle. The [station S6 simulation receipts](reports/pendulum-station-s6.html) compare four hidden gears and six faults with the two deployment-selected transmissions.
+The [pendulum gear-stiffness check](reports/pendulum-gear-windup.html) shows measured twist under load in MuJoCo and which rack twins expose an independent output angle. The [station S6 simulation receipts](reports/pendulum-station-s6.html) compare four hidden gears and six faults with the two deployment-selected transmissions. The [CAN11 P4 tracking report](reports/can11-p4-tracking.html) compares the deployed 1× tape with the corrected simulation and archived encoder trace.
 
 [Installed-station coverage and the 24 V rack simulation](reports/rack-motion-coverage.html).
 
