@@ -383,10 +383,60 @@ def test_s3_and_p3_on_the_rack_read_a_camera_track(tmp_path):
     assert PA.judge_camera_zero(st, {"rows": []})["status"] == "fail"  # no frames: fail closed
     single = dict(_track(11, 14.9), reference="none (a single tag: no plumb)")
     assert PA.judge_camera_zero(st, single)["status"] == "not_run"  # no vertical reference: never a P3 pass or fail
-    # a station with no camera sign of record keeps S3 partial (CAN 15 until its tag-2 clip is recorded)
-    st15 = PA.station("pendulum_can15")
-    assert st15.camera_sign_of_record is None
+    # a station with no camera sign of record keeps S3 partial (CAN 15 had none until 2026-12-11)
+    import dataclasses
+    st15 = dataclasses.replace(PA.station("pendulum_can15"), camera_sign_of_record=None)
     assert PA.judge_camera_sign(st15, _track(15, 8.6))["status"] == "partial"
+
+
+def test_can15_s3_on_the_rack_reads_its_tag2_track_against_the_measured_camera_sign(tmp_path):
+    """CAN 15's camera sign of record is the one measured from November's D405 218622274411 video (bam_dev_pkgs calibration
+    2026-12-11-can15-camera-sign.json), never the config's nominal sign. Its tag-2 track passes S3; the flipped-motor track fails."""
+    st = PA.station("pendulum_can15")
+    assert st.camera_sign_of_record == 1 and "2026-12-11-can15-camera-sign" in st.sources["camera_sign_of_record"]
+    good, flipped = tmp_path / "good.json", tmp_path / "flipped.json"
+    good.write_text(json.dumps(dict(_track(15, 8.6), reference="none (a single tag: no plumb)")))
+    flipped.write_text(json.dumps(dict(_track(15, 8.6, gain=-0.97), reference="none (a single tag: no plumb)")))
+    assert PA.driver("pendulum_can15", "rack", sessions={"S3": good}).run_gate("servo.S3")["status"] == "pass"
+    assert PA.driver("pendulum_can15", "rack", sessions={"S3": flipped}).run_gate("servo.S3")["status"] == "fail"
+    assert PA.driver("pendulum_can15", "rack", sessions={"P3": good}).run_gate("P3")["status"] == "not_run"  # one tag: no plumb
+
+
+def test_can15_s3_plan_is_slow_inside_the_window_and_cap_and_records_the_d405():
+    st = PA.station("pendulum_can15")
+    plan = PA.S3_PLAN_CAN15
+    assert plan["cameras"] == ["218622274411"] and plan["realtime_loop"] == 1 and plan["escalate"] is True
+    stairs = [s for s in plan["steps"] if s["kind"] == "staircase"]
+    assert stairs and all(s["can_id"] == 15 for s in stairs)
+    window = (-2.85, 3.32)  # bam_dev_pkgs one_dof_test_rack config/hardware.py wrist_pendulum board_window_rad
+    for step in stairs:
+        assert step["cap_nm"] <= st.cap_nm == 1.5 and step["speed_rad_s"] <= 0.2
+        guard = step["amplitude_rad"] + 0.15  # the runner's staircase travel guard, about the resting q0 (the bottom)
+        assert window[0] < st.bottom_rad - guard and st.bottom_rad + guard < window[1]
+    # the archive copy the real command reads is this plan, byte for byte in content
+    path = Path(PA.S3_PLAN_CAN15_PATH)
+    if path.exists():
+        assert json.loads(path.read_text()) == plan
+
+
+def test_can15_s3_real_command_records_tracks_and_judges():
+    command = PA.ready_to_run(PA.station("pendulum_can15"))["S3"]
+    assert "--station can15" in command and "--speed-fraction 0.1" in command and "rig.slice" in command
+    assert PA.S3_PLAN_CAN15_PATH in command
+    assert "camera_track.py <dir> <track.json> --serial 218622274411 --can-id 15 --tag 2" in command
+    assert "run pendulum_can15 --backend rack --only S3 --session S3=<track.json>" in command
+    assert "--session S8=<the reboot receipt> --session P5=" in command  # PreflightCheck's READY + warm-up evidence on the rack
+    assert "P3" not in PA.ready_to_run(PA.station("pendulum_can15"))  # a single tag has no plumb
+
+
+@pytest.mark.parametrize("fault, status", [((), "pass"), (("S3",), "fail")])
+def test_can15_s3_plan_on_the_twin_through_the_rack_judge(fault, status):
+    """Sim first: the S3 plan's staircases played on the CAN 15 twin, its camera stand-in made into a camera_track.py track, scored
+    by the rack's S3 judge. The twin's S3 fault (the board's output sign flipped) turns it red."""
+    st = PA.station("pendulum_can15")
+    track = PA.twin_s3_track(st, faults=fault)
+    assert track["can_id"] == 15 and len(track["rows"]) > 100
+    assert PA.judge_camera_sign(st, track)["status"] == status
 
 
 def test_p9_on_the_rack_reads_a_crash_receipt_and_the_next_session(tmp_path):

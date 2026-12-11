@@ -267,7 +267,15 @@ def _can15() -> Station:
         tape_rad=tape["amplitude_rad"], tape_leg_s=leg_s, kt_nm_a=module.KT_NM_A, winding_ohm=0.983, torque_noise_nm=0.002,
         bus_supply_v=float(module.BUS_V), max_bus_voltage_v=44.0, max_tracking_error_deg=1.5, winding_cap_c=120.0,
         stop_allocation_mrad=_allocation(module.CAN_ID),
+        # WHY measured, not the config's nominal +1 (2026-12-11, Pendulum M1 S3 prerequisite (b)): the sign S3 judges against must come
+        # from camera evidence, or S3 checks the config against itself
+        camera_sign_of_record=1,
         sources={
+            "camera_sign_of_record": "+1 from D405 218622274411, tag 2 (+board q turns it clockwise in the image): bam_dev_pkgs a1ccac052 "
+                                     "src/deployments/one_dof_test_rack/calibration/2026-12-11-can15-camera-sign.json; 6b41bc35a's method on "
+                                     "the 2026-11-15 video (4 clean bring-up runs all +; 25/25 held-out round 0 plays favour +1, median "
+                                     "14.1 vs 59.6 deg; reversed-motor control flips 25/25); evidence /archive/datasets/bam_rig/"
+                                     "pendulum_m1_sim/can15-camera-sign-2026-12-11. Valid while that camera stays where it was in November",
             "board_uuid": "read-only uuid read 2026-12-02 (CAN 15 answers 3d5b7053-3d4b-4ec5-82a6-5e78b8e27973) = the rack record's can15",
             "firmware": "1.1.2 (moteus_servo diagnostics 2026-12-02: latest)",
             "gravity/bottom/inertia/coulomb/damping": f"pendulum_can15.TWIN_VALUES: the campaign twin {module.TWIN} (bam_rack_twin.pendulum_twin, "
@@ -2096,6 +2104,48 @@ LAUNCHER_TREES = {11: "/archive/datasets/bam_rig/rack_2026-12-02/lane_e_rt/tree_
                   15: "/archive/datasets/bam_rig/rack_2026-12-02/lane_e_rt/tree_can15_b92731d29"}
 
 
+# WHY its own plan (2026-12-11, Pendulum M1 S3 prerequisite (a)): CAN 15's holds plans (dat_holds_can15*.json) record no camera, and S3
+# on the rack is the encoder against the D405's view of tag 2. Same shape as dat_holds_can11.json (the staircases whose holds give the
+# still frames camera_fit reads), at CAN 15's own cap (0.5 N.m: its holds plans' cap, completed on the rack 2026-12-02 in
+# can15_holds_2127; under the 1.5 N.m cap of record) and the camera that sees tag 2 (218622274411, rack-image-orientation centers.json).
+S3_PLAN_CAN15: dict[str, Any] = {
+    "cameras": ["218622274411"], "camera_mode": "mp4", "width": 1280, "height": 720, "fps": 15, "countdown_s": 5.0, "escalate": True,
+    "realtime_loop": 1,
+    "steps": [
+        {"kind": "staircase", "can_id": 15, "cap_nm": 0.5, **STAIRCASE_P1, "label": "DAT S3 staircase can15 (+-1 rad, 0.2 rad/s, 1.5 s holds; D405 218622274411)"},
+        {"kind": "pause", "seconds": 2.0},
+        {"kind": "staircase", "can_id": 15, "cap_nm": 0.5, **STAIRCASE_HOME, "label": "DAT S3 staircase can15 (+-0.5 rad, 0.2 rad/s, 1.5 s holds; D405 218622274411)"},
+    ],
+}
+S3_PLAN_CAN15_PATH = f"{LANE_D}/plans/dat_s3_can15.json"
+CAMERA_TRACK = f"{LANE_D}/camera_track.py"
+SIM2REAL_PYTHON = "/home/bam/bam_ws/src/core/sim2real/.venv/bin/python"
+# the DAT runner beside sim2real (this module's docstring: robot_skills, robot_bt, robot_diagnostics, robot_metrics are not in its .venv)
+JUDGE_ENV = ("env -u VIRTUAL_ENV PYTHONPATH=/home/bam/bam_ws/src/core/sim2real/src:/home/bam/bam_ws/src/core/robot_skills/src:"
+             "/home/bam/bam_ws/src/core/robot_bt/src:/home/bam/bam_ws/src/core/robot_diagnostics/src:/home/bam/robot_metrics/src")
+
+
+def twin_s3_track(st: Station, faults: Iterable[str] = ()) -> dict:
+    """S3_PLAN_CAN15 played on the twin, as camera_track.py would write it: each staircase's encoder reading (q, board frame) against the
+    camera stand-in (the physical angle, turned by the station's camera sign of record), one row per 15 fps frame. Proves the plan, the
+    track and the rack's S3 judge together before the rack moves; the twin's S3 fault (the board's output sign flipped) must read red."""
+    plant = TwinStation(st, faults=set(faults))
+    sign = st.camera_sign_of_record or 1
+    rows, wall = [], 0.0
+    for step in (s for s in S3_PLAN_CAN15["steps"] if s["kind"] == "staircase"):
+        run = plant.staircase(step["label"], step["amplitude_rad"], step["steps"], step["speed_rad_s"], step["hold_s"])
+        t, q = np.asarray(run["t"]), np.asarray(run["q"])
+        qd = np.gradient(q, t)
+        every = max(1, int(round((1.0 / S3_PLAN_CAN15["fps"]) / plant.period_s)))  # type: ignore[attr-defined]
+        for i in range(0, len(t), every):
+            rows.append({"wall": wall + float(t[i]), "strip_deg": sign * math.degrees(float(run["q_camera"][i])), "tags": 1,
+                         "q_rad": float(q[i]), "qd_rad_s": float(qd[i])})
+        wall += float(t[-1]) + 2.0
+    return {"schema": "rack-camera-track/1", "session": f"twin ({', '.join(sorted(faults)) or 'nominal'})", "serial": "218622274411",
+            "can_id": st.can_id, "method": "twin: the physical angle as the camera stand-in", "reference": "none (a single tag: no plumb)",
+            "frames_with_tags": len(rows), "rows": rows}
+
+
 def ready_to_run(st: Station) -> dict[str, str]:
     """The exact command that measures each motion gate on the rack today (THESE MOVE THE RACK, except S8 and P7's reads): Lane E's
     launcher (the arm-sharing protocol, real-time loop; in its own unit) on Lane D's plans, or Lane D's no-motion scripts. A gate missing
@@ -2118,6 +2168,12 @@ def ready_to_run(st: Station) -> dict[str, str]:
         sweep = "/archive/datasets/bam_rig/rack_2026-11-30/can11_speed_sweep_v2"
         out["P4"] = out["P5"] = f"{launch.replace('--speed-fraction 0.1', '')} --plan {sweep}/plans/can11_speed_sweep_v2_real.json --out <dir>"
     else:
+        # WHY no P3 here: tag 2 is a single tag with no plate reference, so the track proves tracking and sign, never a plumb
+        out["S3"] = (f"{launch} --plan {S3_PLAN_CAN15_PATH} --out <dir> (records the D405 218622274411), then "
+                     f"{SIM2REAL_PYTHON} {CAMERA_TRACK} <dir> <track.json> --serial 218622274411 --can-id 15 --tag 2, then "
+                     f"{JUDGE_ENV} {SIM2REAL_PYTHON} -m sim2real.hardware.pendulum_acceptance run pendulum_can15 --backend rack --only S3 "
+                     "--session S3=<track.json> --session S8=<the reboot receipt> --session P5=<a ladder session after that reboot> (PreflightCheck's "
+                     "READY and warm-up evidence; this driver never moves the rack)")
         out["P9"] = (f"{unit} python3 {LANE_D}/p9_crash.py 15 <B dir> {LANE_D}/receipts/<receipt>.json --recover-session <C dir>; "
                      f"{launch} --plan {LANE_D}/plans/dat_b_can15.json --out <B dir>; later {launch} --plan {LANE_D}/plans/dat_c_can15.json --out <C dir>")
         out["S9"] = f"{launch} --max-session-s 2400 --plan {LANE_D}/plans/dat_s9_can15_f0.1.json --out <dir>"
@@ -2537,7 +2593,7 @@ if __name__ == "__main__":
     raise SystemExit(_main())
 
 
-__all__ = ["SWEEP_HOME", "judge_sweep_homes", "sweep_home", "triangle_targets", "REASSEMBLED_UTC", "judge_thermal_run", "judge_crash_recovery", "camera_fit", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
+__all__ = ["S3_PLAN_CAN15", "S3_PLAN_CAN15_PATH", "twin_s3_track", "SWEEP_HOME", "judge_sweep_homes", "sweep_home", "triangle_targets", "REASSEMBLED_UTC", "judge_thermal_run", "judge_crash_recovery", "camera_fit", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
            "judge_staircase_homes", "staircase_holds", "staircase_targets", "write_session", "PendulumAcceptance", "RackSource", "SLOTS", "Station", "TwinSource", "TwinStation", "answer",
            "driver", "judge_bus", "judge_config", "judge_faults", "judge_gravity", "judge_hanging_zero", "judge_homing", "judge_identity",
            "judge_ready", "judge_servo_gates", "judge_sign", "judge_stamped_state", "judge_thermal", "judge_tracking", "measurement",
