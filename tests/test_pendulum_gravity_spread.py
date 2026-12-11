@@ -79,6 +79,7 @@ CANDIDATES = {
     "record": known("finds its hidden gravity on every copy: spread 0.00 %, residual 0.001 N.m"),
     "ripple_measured": known("spread 6.1 % passes; residual 0.090 N.m is 34 % under the real 0.137 without the reading noise"),
     "ripple_noise": None,
+    "ripple_noise_friction": None,  # + the real joint's measured friction curve (PEP 0004, "Friction"): must keep the spread
     "noise_only": known("spread 0.70 %: white reading noise alone averages out over ~1,600 rows"),
     "ripple_fixed": known("spread 0.72 % with a -3.5 % bias: a ripple whose phase stays put biases gravity, it does not spread it"),
     "zero_error": known("spread 0.70 %, the same as noise_only: G = hypot(a, b) of the [sin, cos] fit does not move with the zero"),
@@ -124,3 +125,42 @@ def test_misses_is_red_on_a_twin_that_recovers_gravity_exactly():
               for i, r in enumerate(real)]
     assert misses(copied) == []  # the real runs themselves pass
     assert not math.isnan(spread.spread([c["gravity_nm"] for c in copied]))
+
+
+# ── the measured friction curve (fast) ──────────────────────────────────────────────────────────────────────────────────────
+# WHY (Zach, 2026-12-10: "make sure you are achiving everything perflect in sim first"): the realistic twin's friction was the twin
+# of record's LuGre, static 0.60 rising to Coulomb 0.75 above a 17 deg/s Stribeck speed; the real joint is the opposite, strongest
+# at the slowest speed and weakening (friction_ff/analysis/sweep_fit.json, pooled over 3 real runs: 0.7565 / 0.7417 / 0.7195 N.m
+# at 3 / 5 / 8 deg/s, line intercept 0.7786). The measured curve must reproduce those numbers; the twin of record must not change.
+
+REAL_FRICTION_AT_DEG_S = {3.0: 0.7565, 5.0: 0.7417, 8.0: 0.7195}
+REAL_INTERCEPT_NM = 0.7786
+
+
+def _record():
+    pytest.importorskip("bam_rack_twin")
+    from bam_rack_twin import schedule
+
+    return schedule.record_twin(11)[1]
+
+
+def test_the_measured_friction_reproduces_the_real_curve_at_the_sweep_speeds():
+    twin = spread.with_measured_friction(_record())
+    for speed_deg_s, real_nm in REAL_FRICTION_AT_DEG_S.items():
+        assert spread.steady_friction_nm(twin, math.radians(speed_deg_s)) == pytest.approx(real_nm, abs=0.002), speed_deg_s
+    assert spread.coulomb_at_sweep_speeds(twin, tuple(REAL_FRICTION_AT_DEG_S)) == pytest.approx(REAL_INTERCEPT_NM, abs=0.002)
+
+
+def test_the_twin_of_record_is_unchanged_and_its_sweep_coulomb_is_its_static_friction():
+    record = _record()
+    assert (record.friction_lugre.static_nm, record.friction_lugre.coulomb_nm) == pytest.approx((0.59985, 0.74981), abs=1e-4)
+    # inside the envelope the record meets its static 0.60, not its 0.75 asymptote (the wave 6 -21 %)
+    assert spread.coulomb_at_sweep_speeds(record, (3.0, 5.0, 8.0)) == pytest.approx(0.588, abs=0.002)
+
+
+def test_the_friction_candidate_is_ripple_noise_plus_the_measured_curve():
+    pytest.importorskip("bam_rack_twin")
+    plain, friction = spread.candidate("ripple_noise", 2), spread.candidate("ripple_noise_friction", 2)
+    assert friction.twin.torque_ripple == plain.twin.torque_ripple and friction.reading_noise_nm == plain.reading_noise_nm
+    assert friction.twin.friction_lugre == spread.with_measured_friction(plain.twin).friction_lugre
+    assert friction.twin.friction_lugre != plain.twin.friction_lugre
