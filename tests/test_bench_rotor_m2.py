@@ -39,3 +39,13 @@ def test_a_boot_check_that_trusts_a_stale_record_goes_red():
 def test_a_receipt_over_no_plants_is_refused():
     with pytest.raises(ValueError):
         m.receipt([])
+
+
+def test_identified_twin_tracks_held_out_motion_and_rejects_the_unidentified_rotor():
+    pytest.importorskip("bam_rack_twin.backlash")
+    result = m.unit_twin(m.draw_truth(0), 0)
+    assert result["status"] == "pass"
+    assert result["t1_t2"]["floor"]["repeats"] == 40
+    assert result["t1_t2"]["first_five_x_floor"] < 1.5
+    broken = m.unit_twin(m.draw_truth(0), 0, faults=("S6",))
+    assert broken["unit_gates"]["T2"]["status"] == "fail"

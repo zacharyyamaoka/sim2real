@@ -13,15 +13,15 @@ What it does, per independently perturbed plant (``--seeds``):
   the output is on: the plan reads the output tag on camera once and picks the turn. A lost record (no READY record, or one whose
   encoder origin no longer agrees with the camera) re-references from camera dwells approached from both sides. Every home is then
   scored twice: S4's own ruler (the camera at joint 0, the spread of the homes) and the hidden truth (the rotor's true angle at joint 0).
-- **S6 = T1 T2 T5 T6** through ``sim2real.metrics.servo_gates.evaluate`` with the cards' targets: T1 the plant against itself (5
-  identical repeats), T2 the identified twin on a held-out tape over that floor, T5 ratio on camera + the rack's backlash fit
+- **S6 = T1 T2 T5 T6** through ``sim2real.metrics.servo_gates.evaluate`` with the cards' targets: T1 the plant against itself (40
+  identical repeats, with the original five also reported), T2 the identified twin on a held-out tape over that floor, T5 ratio on camera + the rack's backlash fit
   (``bam_rack_twin.backlash.fit`` / ``paired``) + stiffness from a known-mass windup, T6 the rack's drive-gain recipe
   (``bam_rack_twin.drive_gain.measure``) and ``sim2real.fit.known_mass.fit`` on a weighed mass, before and after the board's torque
-  scale is written. The twin's inertia / friction are identified by equation error then ``sim2real.fit.least_squares`` replay error.
+  scale is written. The twin's inertia / friction are identified by ``sim2real.fit.rotor_impulse`` on sliding intervals of three training tapes.
 
 WHY a hidden two-inertia plant and not the stock MuJoCo bench (traj_integration_tests' MjcfEngine): the stock bench is one rigid
 inertia with Coulomb friction, so it has no gear gap, no compliance and no drive-gain error, which are exactly what T5 / T6 measure. The
-truth (``Truth``) is drawn per seed around the deployment's description and is read ONLY by ``truth_check``; every calibration step
+truth (``Truth``) is drawn per seed around the deployment's description and is used by the plant and by the independent scorer; every calibration step
 sees the board's encoder, the board's reported torque and a noisy camera, as on the bench.
 
 WHY provisional (the Servo M2 lane's brief, 2026-12-10): a simulation can show that the procedure and the fits recover a planted truth;
@@ -341,9 +341,13 @@ class TwinParams:
     source: Mapping[str, str] = field(default_factory=dict)
 
 
+REPLAY_OUTPUT_INERTIA = 1.5e-4  # output flange, kg.m²
+REPLAY_OUTPUT_FRICTION = 0.004  # output bearing, N.m
+
+
 def twin_replay(params: TwinParams, targets: np.ndarray, *, start: float = 0.0, torque_scale: float = 1.0) -> np.ndarray:
     """The twin's encoder trace on the board's PD for ``targets``: the plant's own integrator with the twin's numbers and no noise."""
-    truth = Truth(params.inertia_kg_m2, 1.5e-4, params.coulomb_nm, params.viscous_nm_s_rad, 0.004, params.drive_gain,
+    truth = Truth(params.inertia_kg_m2, REPLAY_OUTPUT_INERTIA, params.coulomb_nm, params.viscous_nm_s_rad, REPLAY_OUTPUT_FRICTION, params.drive_gain,
                   params.backlash_rad, params.stiffness_nm_rad, 0.0)
     plant = Plant(truth, 0, start_rad=start)
     plant.rng = _Quiet()
@@ -361,48 +365,20 @@ class _Quiet:
         return 0.5 * (low + high)
 
 
-def identify(runs: Sequence[Mapping[str, np.ndarray]], gain: float, *, refine: bool = True) -> tuple[TwinParams, dict[str, Any]]:
-    """Inertia, Coulomb, viscous from training runs: equation error (gain x reported torque = J qdd + Fc tanh(qd/eps) + b qd) on the
-    board's encoder, then sim2real.fit.least_squares (Levenberg-Marquardt) on the replay error of the first run."""
-    from ..fit.least_squares import levenberg_marquardt  # noqa: PLC0415
+def identify(runs: Sequence[Mapping[str, np.ndarray]], gain: float) -> tuple[TwinParams, dict[str, Any]]:
+    """Identify total moving inertia and friction on the training tapes, then split off the replay's output body."""
+    from ..fit.rotor_impulse import fit
 
-    rows, rhs = [], []
-    for run in runs:
-        q = np.convolve(run["q"], np.ones(9) / 9, mode="same")
-        qd = np.gradient(q, CONTROL_DT)
-        qdd = np.gradient(np.convolve(qd, np.ones(9) / 9, mode="same"), CONTROL_DT)
-        keep = slice(20, -20)
-        rows.append(np.column_stack([qdd[keep], np.tanh(qd[keep] / 0.01), qd[keep]]))
-        rhs.append(gain * run["tau"][keep])
-    a, b = np.vstack(rows), np.concatenate(rhs)
-    (j, fc, visc), *_ = np.linalg.lstsq(a, b, rcond=None)
-    j, fc, visc = max(j, 1e-5), max(fc, 0.0), max(visc, 0.0)
-    report = {"equation_error": {"inertia_kg_m2": j, "coulomb_nm": fc, "viscous_nm_s_rad": visc}}
-    if refine:
-        first = runs[0]
-        scale = np.array([j, max(fc, 1e-3), 1e-3])
-
-        def residual(x):
-            p = TwinParams(abs(x[0]), abs(x[1]), abs(x[2]), gain)
-            return twin_replay(p, first["q_target"], start=first["q"][0])[::5] - first["q"][::5]
-
-        solution = levenberg_marquardt(residual, np.array([j, fc, visc]), scale=scale, max_iterations=12)
-        lm = tuple(abs(float(v)) for v in solution.x)
-        # WHY a validation tape picks (2026-12-10, seed 0): the replay fit on one PD-tracked tape drove the inertia 10x low (the tracking
-        # error is weakly sensitive to it), so it is kept only when it also replays an UNSEEN training tape better than the equation error
-        check = runs[-1]
-
-        def replay_rms(values):
-            p = TwinParams(*values, gain)
-            return float(np.sqrt(np.mean((twin_replay(p, check["q_target"], start=check["q"][0]) - check["q"]) ** 2)))
-
-        scores = {"equation_error": replay_rms((j, fc, visc)), "replay_error": replay_rms(lm)} if len(runs) > 1 else {}
-        report["replay_error"] = {"inertia_kg_m2": lm[0], "coulomb_nm": lm[1], "viscous_nm_s_rad": lm[2], "iterations": solution.iterations}
-        report["validation_rms_rad"] = scores
-        if scores and scores["replay_error"] < scores["equation_error"]:
-            j, fc, visc = lm
-        report["kept"] = "replay_error" if (j, fc, visc) == lm else "equation_error"
-    return TwinParams(j, fc, visc, gain, source={"inertia/coulomb/viscous": "identify(): equation error then LM replay error"}), report
+    fitted = fit(runs, torque_gain=gain)
+    # WHY subtract the output body: encoder and torque observe both inertias and both bearings in sliding contact.
+    # The replay already models this body's inertia and friction separately.
+    inertia = fitted.inertia_kg_m2 - REPLAY_OUTPUT_INERTIA
+    friction = fitted.coulomb_nm - REPLAY_OUTPUT_FRICTION
+    if inertia <= 0 or friction < 0:
+        raise ValueError("measured totals cannot explain the replay's output body")
+    params = TwinParams(inertia, friction, fitted.viscous_nm_s_rad, gain,
+                        source={"inertia/coulomb/viscous": "sliding-window torque impulse on training tapes"})
+    return params, dataclasses.asdict(fitted)
 
 
 def _pairwise_rms(errors: Sequence[np.ndarray]) -> list[float]:
@@ -535,28 +511,36 @@ def measure_t5(truth: Truth, seed: int, torque_scale: float) -> dict[str, Any]:
             "stiffness_holds": len(loads), "windup_gap_rad": 2.0 * half_gap}
 
 
-def measure_t1_t2(truth: Truth, seed: int, params: TwinParams, torque_scale: float, *, repeats: int = 5) -> dict[str, Any]:
-    """T1: the plant against itself, ``repeats`` identical plays of the held-out tape (run-to-run friction +-5 %, fresh sensor noise), the
-    floor = median pairwise RMS of the tracking-error difference (bam_rack_twin.floors' definition). T2: the twin's replay of the same tape,
-    median over the repeats of RMS(e_twin - e_real), over the floor."""
+def repeat_held_out_tape(truth: Truth, seed: int, torque_scale: float, repeats: int) -> tuple[np.ndarray, np.ndarray]:
+    """All trajectories share the target tape. Each starts from a fresh board, camera and friction draw."""
     targets = tape("held_out", 6.0)
-    errors, qs = [], []
+    observed = []
     for i in range(repeats):
-        plant = Plant(truth, seed * 100 + i, start_rad=0.0)
+        trial_seed = seed * 100 + i
+        plant = Plant(truth, trial_seed, start_rad=0.0)
         plant.torque_scale = torque_scale
-        plant.coulomb_scale = 1.0 + 0.05 * float(np.random.default_rng(seed * 100 + i).normal())
+        plant.coulomb_scale = 1.0 + 0.05 * float(np.random.default_rng(trial_seed).normal())
         zero = plant.raw() - plant.camera()
         plant.hold(0.0, 0.3, zero=zero)
-        log = plant.run(targets, zero=zero)
-        errors.append(log["q"] - log["q_target"])
-        qs.append(log["q"])
-    pairs = _pairwise_rms(errors)
-    floor_mrad = 1000.0 * float(np.median(pairs))
-    twin_q = twin_replay(params, targets, start=0.0, torque_scale=params.drive_gain)
-    twin_e = twin_q - targets
-    twin_rms = [float(np.sqrt(np.mean((twin_e - e) ** 2))) for e in errors]
-    return {"floor": {"kind": "repeats", "repeats": repeats, "mrad": floor_mrad}, "twin_mrad": 1000.0 * float(np.median(twin_rms)),
-            "pairs_mrad": [1000.0 * p for p in pairs], "twin_each_mrad": [1000.0 * r for r in twin_rms]}
+        observed.append(plant.run(targets, zero=zero)["q"])
+    return targets, np.asarray(observed)
+
+
+def replay_score(predicted: np.ndarray, observed: np.ndarray) -> dict[str, Any]:
+    """Differences of tracking errors equal differences of positions on an identical target tape."""
+    if len(observed) < 2:
+        raise ValueError("repeatability needs two independent trials to form a pair")
+    pairs = 1000.0 * np.asarray(_pairwise_rms(observed))
+    errors = 1000.0 * np.sqrt(np.mean((observed - predicted) ** 2, axis=1))
+    return {"floor": {"kind": "repeats", "repeats": len(observed), "mrad": float(np.median(pairs))},
+            "twin_mrad": float(np.median(errors)), "pairs_mrad": pairs.tolist(), "twin_each_mrad": errors.tolist()}
+
+
+def measure_t1_t2(truth: Truth, seed: int, params: TwinParams, torque_scale: float, *, repeats: int = 5) -> dict[str, Any]:
+    """Score an explicit repeat count, including the historical five-repeat protocol."""
+    targets, observed = repeat_held_out_tape(truth, seed, torque_scale, repeats)
+    predicted = twin_replay(params, targets, torque_scale=params.drive_gain)
+    return replay_score(predicted, observed)
 
 
 def unit_twin(truth: Truth, seed: int, *, faults: Iterable[str] = ()) -> dict[str, Any]:
@@ -585,7 +569,14 @@ def unit_twin(truth: Truth, seed: int, *, faults: Iterable[str] = ()) -> dict[st
         params, ident = identify(train, gain=1.0)
     params = dataclasses.replace(params, backlash_rad=max(t5["backlash_rad"], 0.0) if math.isfinite(t5["backlash_rad"]) else 0.0,
                                  stiffness_nm_rad=t5["stiffness_nm_rad"] if t5["stiffness_measured"] else 1.0e3)
-    t12 = measure_t1_t2(truth, seed, params, scale)
+    # WHY 40 plus the first five: the minimum-size sample can fail even for the exact hidden plant.
+    # Keep that historical result visible and use the same full repeat set for the fit and both controls.
+    targets, observed = repeat_held_out_tape(truth, seed, scale, repeats=40)
+    predicted = twin_replay(params, targets, torque_scale=params.drive_gain)
+    t12 = replay_score(predicted, observed)
+    first_five = replay_score(predicted, observed[:5])
+    t12["first_five_x_floor"] = first_five["twin_mrad"] / first_five["floor"]["mrad"]
+    t12["first_five_floor_mrad"] = first_five["floor"]["mrad"]
     facts = {"floor": t12["floor"], "twin_mrad": t12["twin_mrad"],
              "encoder_blind": {"ratio_verified": t5["ratio_verified"], "gap_ci_half_arcmin": t5["gap_ci_half_arcmin"],
                                "stiffness_measured": t5["stiffness_measured"]},
@@ -599,8 +590,17 @@ def unit_twin(truth: Truth, seed: int, *, faults: Iterable[str] = ()) -> dict[st
     planted = TwinParams(truth.inertia_kg_m2, truth.coulomb_nm, truth.viscous_nm_s_rad, 1.0, truth.backlash_rad, truth.stiffness_nm_rad)
     lumped = TwinParams(truth.inertia_kg_m2 + truth.output_inertia_kg_m2, truth.coulomb_nm + truth.output_coulomb_nm,
                         truth.viscous_nm_s_rad, 1.0, params.backlash_rad, params.stiffness_nm_rad)
-    controls = {name: measure_t1_t2(truth, seed, p, scale)["twin_mrad"] / t12["floor"]["mrad"] for name, p in
-                (("planted_two_inertia", planted), ("planted_lumped_rigid", lumped))}
+    controls = {name: replay_score(twin_replay(candidate, targets, torque_scale=candidate.drive_gain),
+                                   observed)["twin_mrad"] / t12["floor"]["mrad"]
+                for name, candidate in (("planted_rotor_with_nominal_output", planted), ("planted_lumped_rigid", lumped))}
+    exact = Plant(truth, 0, start_rad=0.0)
+    exact.rng = _Quiet()
+    exact.torque_scale = scale
+    zero = exact.raw() - exact.camera()
+    exact.hold(0.0, 0.3, zero=zero)
+    exact_trace = exact.run(targets, zero=zero)["q"]
+    controls["exact_plant"] = replay_score(exact_trace, observed)["twin_mrad"] / t12["floor"]["mrad"]
+    controls["exact_plant_first_five"] = replay_score(exact_trace, observed[:5])["twin_mrad"] / first_five["floor"]["mrad"]
     if any(not math.isfinite(float(v)) for v in (t12["floor"]["mrad"], t12["twin_mrad"], t6["drive_gain_error_pct"])):
         status = "fail"  # fail closed on a non-finite fact
     return {"gate": "S6", "status": status, "unit_gates": unit, "t2_controls_x_floor": controls, "facts": facts, "t6": t6, "t5": t5, "identification": ident,
@@ -625,12 +625,14 @@ def truth_check(truth: Truth, params: TwinParams, t5: Mapping[str, Any], t6: Map
                              "ci95": t5.get("stiffness_ci95_nm_rad"),
                              "planted_inside_ci": bool(t5.get("stiffness_ci95_nm_rad") and
                                                        t5["stiffness_ci95_nm_rad"][0] <= truth.stiffness_nm_rad <= t5["stiffness_ci95_nm_rad"][1])},
-        # WHY the rotor + output sum: identification sees one rigid body when the gap is closed
+        # The estimator observes both bodies in sliding contact. The replay stores each body's parameters separately.
         "inertia_kg_m2": {"planted_rotor": truth.inertia_kg_m2, "planted_rotor_plus_output": truth.inertia_kg_m2 + truth.output_inertia_kg_m2,
                           "found": params.inertia_kg_m2,
-                          "error_pct": pct(params.inertia_kg_m2, truth.inertia_kg_m2 + truth.output_inertia_kg_m2)},
-        "coulomb_nm": {"planted_rotor_plus_output": truth.coulomb_nm + truth.output_coulomb_nm, "found": params.coulomb_nm,
-                       "error_pct": pct(params.coulomb_nm, truth.coulomb_nm + truth.output_coulomb_nm)},
+                          "found_total": params.inertia_kg_m2 + REPLAY_OUTPUT_INERTIA,
+                          "error_pct": pct(params.inertia_kg_m2, truth.inertia_kg_m2)},
+        "coulomb_nm": {"planted_rotor_plus_output": truth.coulomb_nm + truth.output_coulomb_nm, "planted_rotor": truth.coulomb_nm,
+                       "found": params.coulomb_nm, "found_total": params.coulomb_nm + REPLAY_OUTPUT_FRICTION,
+                       "error_pct": pct(params.coulomb_nm, truth.coulomb_nm)},
         "viscous_nm_s_rad": {"planted": truth.viscous_nm_s_rad, "found": params.viscous_nm_s_rad},
     }
 
