@@ -2533,9 +2533,13 @@ P5_PLAN_CAN15: dict[str, Any] = _p5_plan_can15()
 P5_PLAN_CAN15_PATH = "/archive/datasets/bam_rig/rack_2026-12-11/can15_bringup_p5/plans/dat_p5_can15.json"
 SIM2REAL_PYTHON = "/home/bam/bam_ws/src/core/sim2real/.venv/bin/python"
 # the DAT runner beside sim2real (this module's docstring: robot_skills, robot_bt, robot_diagnostics, robot_metrics are not in its .venv).
-# WHY a pinned sim2real (git archive of 58968c6, the first commit carrying CAN 15's S3) and not the main checkout's src: that checkout's
-# local main had diverged from origin/main on 2026-12-11 (9 local / 70 remote commits), so it lacked this judge's camera sign
-JUDGE_ENV = ("env -u VIRTUAL_ENV PYTHONPATH=/archive/datasets/bam_rig/rack_2026-12-11/sim2real_58968c6/src:/home/bam/bam_ws/src/core/robot_skills/src:"
+# WHY a pinned sim2real (a git archive of a commit, read-only on /archive) and not the main checkout's src: that checkout's local main
+# had diverged from origin/main on 2026-12-11 (9 local / 70 remote commits), and the rack's judge must not change under a run.
+# WHY f1a4198 and not 58968c6 (2026-12-11, the roadmap coordinator / Zach): 58968c6's S3 passed other stations' tracks (the shoulder
+# D405's serial, can_id 11, no identity, relabelled 12-02 shoulder tracks). f1a4198 is the first origin/main commit whose judge holds a
+# track to this station (camera_track_identity: CAN id, the capture's stamps.npz serial, rows traced to the session's encoder runs, no
+# twin evidence). A commit cannot name its own sha, so the pin is the judge commit; the test holds the frozen judge's source to this one
+JUDGE_ENV = ("env -u VIRTUAL_ENV PYTHONPATH=/archive/datasets/bam_rig/rack_2026-12-11/sim2real_f1a4198/src:/home/bam/bam_ws/src/core/robot_skills/src:"
              "/home/bam/bam_ws/src/core/robot_bt/src:/home/bam/bam_ws/src/core/robot_diagnostics/src:/home/bam/robot_metrics/src")
 
 
