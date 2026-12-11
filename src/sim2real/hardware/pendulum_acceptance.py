@@ -2236,8 +2236,12 @@ MOTION = {"S3", "S4", "S6", "S7", "S8", "S9", "P1", "P2", "P3", "P6", "P7", "P8"
 
 
 LANE_D = "/archive/datasets/bam_rig/rack_2026-12-02/acceptance_laned"
+# WHY CAN 15's tree is the 12-09 rack-own-24v one (2026-12-11): tree_can15_b92731d29 was SUPERSEDED on 12-02 (its SUPERSEDED file: a
+# same-station want bug), and every tree before 12-09 checks the bus against the arm's 36 V window (VOLT_RANGE 30-44 V), so on the
+# rack's own 24 V supply its preflight refuses every session. tree_can11_98de9ed7d (bam_ws claude/rack-own-24v-1202) is the runner
+# Milestone 2 uses on this rack: VOLT_RANGE (20, 28), OWN_SUPPLY, -if01; its rack_session takes --station can15 the same way.
 LAUNCHER_TREES = {11: "/archive/datasets/bam_rig/rack_2026-12-02/lane_e_rt/tree_can11_963291413",
-                  15: "/archive/datasets/bam_rig/rack_2026-12-02/lane_e_rt/tree_can15_b92731d29"}
+                  15: "/archive/datasets/bam_rig/rack_2026-12-09/tree_can11_98de9ed7d"}
 
 
 # WHY its own plan (2026-12-11, Pendulum M1 S3 prerequisite (a)): CAN 15's holds plans (dat_holds_can15*.json) record no camera, and S3
@@ -2255,6 +2259,45 @@ S3_PLAN_CAN15: dict[str, Any] = {
 }
 S3_PLAN_CAN15_PATH = f"{LANE_D}/plans/dat_s3_can15.json"
 CAMERA_TRACK = f"{LANE_D}/camera_track.py"
+
+# WHY this P5 plan (2026-12-11, Pendulum M1: S3's PreflightCheck reads "a ladder session after the reboot" as its warm-up evidence):
+# CAN 15's P5 of record is round 10's 36 V dev ladder (views/can15_ladder_2016: 0.1-1.0x, five repeats a rung, all complete, judged
+# P5 on 12-02). One repeat a rung proves the same thing (every rung completes, peak bus under the board's ceiling) in a fifth of
+# the time: each step here is that ladder's first repeat, field for field (its origin, minimum-jerk A -> B -> A legs, 1.5 N.m cap,
+# the r8-can14-b2 controller), then its rest-return. The origin is in the board frame of 12-02 (bottom ~0.15-0.18 rad), so it is
+# flown only after a homing that finds the bottom there (the CAN 15 session's frame gate, can15_bringup_p5/go.sh).
+P5_RUNGS_CAN15 = ((0.1, 3.050), (0.2, 1.525), (0.4, 0.763), (0.6, 0.509), (0.8, 0.382), (0.9, 0.339), (1.0, 0.305))  # (fraction, leg s)
+
+
+# pendulum_can15's TAPE_1X / CONTROLLER / CAP_NM, as plain numbers (WHY not imported: pendulum_can15 imports this module, so a
+# module-level import here is circular; tests/test_pendulum_acceptance.py holds them equal)
+P5_TAPE_CAN15 = {"origin_rad": 1.8497, "amplitude_rad": -3.3997, "dwell_s": 1.0, "cap_nm": 1.5}
+P5_CONTROLLER_CAN15 = {"version": "r8-can14-b2", "kp_scale": 2.0, "kd_scale": 1.5,
+                       "ff": {"ff_gravity_nm": 0.114, "ff_gravity_bottom_rad": 0.15, "ff_drive_torque_nm": 5.0169,
+                              "ff_inertia_kg_m2": 0.004419, "ff_coulomb_nm": 0.0819, "ff_viscous_nm_per_rad_s": 0.00929,
+                              "send_time_setpoint": 1.0, "stop_at_rest": 1.0, "trajectory_limits": "none"}}
+
+
+def _p5_plan_can15() -> dict[str, Any]:
+    tape, controller = P5_TAPE_CAN15, P5_CONTROLLER_CAN15
+    common = {"kp_scale_cmd": controller["kp_scale"], "kd_scale_cmd": controller["kd_scale"], **controller["ff"]}
+    steps: list[dict[str, Any]] = []
+    for fraction, leg in P5_RUNGS_CAN15:
+        steps.append({"kind": "waypoints", "can_id": 15, "cap_nm": tape["cap_nm"], "origin_rad": tape["origin_rad"],
+                      "waypoints": f"{tape['amplitude_rad']:.4f}:{leg:.3f}:{tape['dwell_s']:.2f};0.0000:{leg:.3f}:{tape['dwell_s']:.2f}",
+                      "label": f"DAT P5 can15 f{fraction:g} ladder (round 10 dev, repeat 1) {controller['version']}", **common,
+                      # the ladder's own schedule record (rack_session's dry run requires all six; the 12-02 dev ladder's repeat 1)
+                      "schedule": {"digest": "67ea07e9c88c0ae2", "version": "onedof-pendulum-ladder/1",
+                                   "trajectory": f"can15_f{fraction:g}_repeat", "run": "1", "split": "repeat", "mode": controller["version"]}})
+        steps.append({"kind": "pause", "seconds": 2.0})
+    steps.append({"kind": "waypoints", "can_id": 15, "cap_nm": tape["cap_nm"], "origin_rad": 0.15, "waypoints": "0.0000:0.500:0.00",
+                  "label": "rest-return can15", **common})
+    return {"cameras": [], "camera_mode": "mp4", "width": 1280, "height": 720, "fps": 15, "countdown_s": 5.0, "escalate": True,
+            "realtime_loop": 1, "steps": steps}
+
+
+P5_PLAN_CAN15: dict[str, Any] = _p5_plan_can15()
+P5_PLAN_CAN15_PATH = "/archive/datasets/bam_rig/rack_2026-12-11/can15_bringup_p5/plans/dat_p5_can15.json"
 SIM2REAL_PYTHON = "/home/bam/bam_ws/src/core/sim2real/.venv/bin/python"
 # the DAT runner beside sim2real (this module's docstring: robot_skills, robot_bt, robot_diagnostics, robot_metrics are not in its .venv).
 # WHY a pinned sim2real (git archive of 58968c6, the first commit carrying CAN 15's S3) and not the main checkout's src: that checkout's
@@ -2315,8 +2358,42 @@ def ready_to_run(st: Station) -> dict[str, str]:
         out["P9"] = (f"{unit} python3 {LANE_D}/p9_crash.py 15 <B dir> {LANE_D}/receipts/<receipt>.json --recover-session <C dir>; "
                      f"{launch} --plan {LANE_D}/plans/dat_b_can15.json --out <B dir>; later {launch} --plan {LANE_D}/plans/dat_c_can15.json --out <C dir>")
         out["S9"] = f"{launch} --max-session-s 2400 --plan {LANE_D}/plans/dat_s9_can15_f0.1.json --out <dir>"
+        # WHY the whole ladder, not 0.1x: P5 is the regen check up to the 1.0x rung (rack_session refuses it 21:00-06:00 MST)
+        out["P5"] = (f"{launch.replace(' --speed-fraction 0.1', '')} --max-session-s 900 --plan {P5_PLAN_CAN15_PATH} --out <dir> (daytime; "
+                     "after a READY bring-up on this boot: /archive/datasets/bam_rig/rack_2026-12-11/can15_bringup_p5/go.sh runs it)")
         out["P10"] = f"{launch.replace('--speed-fraction 0.1', '')} --max-session-s 7800 --plan {LANE_D}/plans/dat_p10_can15_f1.0.json --out <dir> (daytime)"
     return out
+
+
+def p5_fraction(step: Mapping[str, Any]) -> float:
+    """A ladder step's speed fraction, from its schedule's trajectory name (can15_f0.4_repeat -> 0.4)."""
+    return float(step["schedule"]["trajectory"].split("_f", 1)[1].split("_", 1)[0])
+
+
+def twin_p5_session(st: "Station", out_dir: str | Path, faults: Iterable[str] = (), *, start_wall: float = 1.0e9) -> Path:
+    """P5_PLAN_CAN15 played on the CAN 15 twin and written in the rack runner's session layout (write_session), each run with its wall
+    clock, so the rack's P5 judge (RackSource.speed_ladder) reads it like a real session. Each rung is the twin's tape (a raised-cosine
+    0 -> A -> 0 from the bottom) at the plan's amplitude and leg: the same peak speed and travel as the runner's minimum-jerk A -> B -> A.
+    The twin's P5 fault: the 1.0x rung does not complete (the runner's travel or fault stop)."""
+    plant = TwinStation(st)
+    plant.home()
+    runs, wall = [], float(start_wall)
+    rungs = [s for s in P5_PLAN_CAN15["steps"] if s["kind"] == "waypoints" and "schedule" in s]
+    for step in rungs:
+        amplitude, leg = (float(v) for v in step["waypoints"].split(";")[0].split(":")[:2])
+        run = plant.tape(step["label"], amplitude, leg, time_factor=p5_fraction(step))
+        t = np.asarray(run["t"], float)
+        run = {**run, "kind": "waypoints", "args": {"can_id": st.can_id, "cap_nm": step["cap_nm"]}, "wall": wall + t - t[0]}
+        if "P5" in set(faults) and step is rungs[-1]:
+            run["reason"] = "travel guard"
+        runs.append(run)
+        wall += float(t[-1] - t[0]) + 2.0
+    folder = write_session(out_dir, st.can_id, runs, start_wall=float(start_wall))
+    for npz, run in zip(sorted((folder / "runs").glob("s*_can*_*.npz")), runs):  # write_session keeps no reason past "complete"
+        meta = json.loads(npz.with_suffix(".json").read_text())
+        meta["reason"] = run["reason"]
+        npz.with_suffix(".json").write_text(json.dumps(meta, indent=1))
+    return folder
 
 
 def write_session(out_dir: str | Path, can_id: int, runs: Iterable[Mapping[str, Any]], *, start_wall: float | None = None) -> Path:
@@ -2733,7 +2810,7 @@ if __name__ == "__main__":
     raise SystemExit(_main())
 
 
-__all__ = ["S3_PLAN_CAN15", "S3_PLAN_CAN15_PATH", "twin_s3_track", "SWEEP_HOME", "judge_sweep_homes", "sweep_home", "triangle_targets", "REASSEMBLED_UTC", "judge_thermal_run", "judge_crash_recovery", "camera_fit", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
+__all__ = ["S3_PLAN_CAN15", "S3_PLAN_CAN15_PATH", "twin_s3_track", "P5_PLAN_CAN15", "P5_PLAN_CAN15_PATH", "twin_p5_session", "p5_fraction", "SWEEP_HOME", "judge_sweep_homes", "sweep_home", "triangle_targets", "REASSEMBLED_UTC", "judge_thermal_run", "judge_crash_recovery", "camera_fit", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
            "judge_staircase_homes", "staircase_holds", "staircase_targets", "write_session", "PendulumAcceptance", "RackSource", "SLOTS", "Station", "TwinSource", "TwinStation", "answer",
            "driver", "judge_bus", "judge_config", "judge_faults", "judge_gravity", "judge_hanging_zero", "judge_homing", "judge_identity",
            "judge_ready", "judge_servo_gates", "judge_sign", "judge_stamped_state", "judge_thermal", "judge_tracking", "measurement",
