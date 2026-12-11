@@ -542,6 +542,86 @@ def test_the_rack_driver_hands_a_track_without_a_can_id_to_the_judge(tmp_path):
     assert out["status"] in ("not_run", "partial"), out
 
 
+# WHY (2026-12-11, Zach's replay of the three real 2026-12-02 SHOULDER tracks through 58968c6's RackSource): native on CAN 11 they
+# pass S3/P3 and intact on CAN 15 they fail, but relabelled can_id -> 15 they PASSED CAN 15's S3, and relabelled can_id AND serial to
+# the wrist D405's they still passed. Each session's capture (cameras/*.stamps.npz, written by the recorder) stores the physical serial
+# 218622276036. A row label alone cannot prove identity: S3 holds the track's label to the capture it was read from, and the capture to
+# the station's camera of record. Read-only fixtures: the archived tracks and their sessions (referenced, never copied).
+DEC2_TRACKS = Path("/archive/datasets/bam_rig/rack_2026-12-02/acceptance_laned/tracks")
+DEC2 = ["can11_holdsA.json", "can11_b123_rt_2155.json", "can11_heldout_b5.json"]
+needs_dec2 = pytest.mark.skipif(not all((DEC2_TRACKS / name).is_file() for name in DEC2), reason="the archived 2026-12-02 tracks")
+
+
+def _dec2(name, tmp_path, **relabel):
+    """The archived track, relabelled (a copy in tmp_path; its `session` still points at the real archived capture)."""
+    track = json.loads((DEC2_TRACKS / name).read_text())
+    assert Path(track["session"], "cameras").is_dir()
+    path = tmp_path / name
+    path.write_text(json.dumps({**track, **relabel}))
+    return path
+
+
+def _gate(deployment, gate, path):
+    return PA.driver(deployment, "rack", sessions={gate: path}).run_gate("servo.S3" if gate == "S3" else gate)
+
+
+@needs_dec2
+@pytest.mark.parametrize("name", DEC2)
+def test_dec2_shoulder_tracks_pass_can11_and_fail_can15_intact(name, tmp_path):
+    path = _dec2(name, tmp_path)
+    assert _gate("pendulum_can11", "S3", path)["status"] == "pass"
+    assert _gate("pendulum_can15", "S3", path)["status"] == "fail"
+
+
+@needs_dec2
+@pytest.mark.parametrize("name", DEC2)
+def test_dec2_shoulder_tracks_relabelled_can_id_only_fail_can15(name, tmp_path):
+    """(a) can_id-only forgery: the label still names the shoulder D405, so CAN 15's S3 (and P3) FAIL."""
+    path = _dec2(name, tmp_path, can_id=15)
+    assert _gate("pendulum_can15", "S3", path)["status"] == "fail"
+    assert _gate("pendulum_can15", "P3", path)["status"] == "fail"
+
+
+@needs_dec2
+@pytest.mark.parametrize("name", DEC2)
+def test_dec2_shoulder_tracks_forged_can_id_and_serial_fail_can15(name, tmp_path):
+    """(b) can_id AND serial relabelled to the wrist's: the capture's stamps.npz says 218622276036, contradicting the label: FAIL."""
+    path = _dec2(name, tmp_path, can_id=15, serial=WRIST_D405)
+    s3 = _gate("pendulum_can15", "S3", path)
+    assert s3["status"] == "fail", s3["evidence"].get("identity")
+    identity = s3["evidence"]["identity"]
+    assert identity["case"] == "capture_contradicts_label" and identity["capture_serials"] == [SHOULDER_D405]
+    assert _gate("pendulum_can15", "P3", path)["status"] == "fail"
+
+
+def _session_with_capture(tmp_path, serials):
+    """A session folder holding one recorder capture per serial (cameras/cam_<serial>.stamps.npz with its `serial` field)."""
+    session = tmp_path / "session"
+    (session / "cameras").mkdir(parents=True)
+    for serial in serials:
+        np.savez(session / "cameras" / f"cam_{serial}.stamps.npz", wall=np.arange(3.0), serial=np.array(serial))
+    return session
+
+
+def test_s3_judges_the_capture_serial_from_the_sessions_stamps(tmp_path):
+    """(c) S3 reads the physical serial the recorder stored (stamps.npz `serial`), not the row label: the wrist D405's capture with
+    the wrist label passes; the shoulder's capture under a wrist label fails; no capture at all is never a pass."""
+    st = PA.station("pendulum_can15")
+    wrist = _session_with_capture(tmp_path / "w", [WRIST_D405])
+    shoulder = _session_with_capture(tmp_path / "s", [SHOULDER_D405])
+    track = PA.twin_s3_track(st)
+    own = PA.judge_camera_sign(st, dict(track, session=str(wrist), serial=WRIST_D405))
+    assert own["status"] == "pass" and own["evidence"]["identity"]["capture_serials"] == [WRIST_D405]
+    forged = PA.judge_camera_sign(st, dict(track, session=str(shoulder), serial=WRIST_D405))
+    assert forged["status"] == "fail" and forged["evidence"]["identity"]["case"] == "capture_contradicts_label"
+    nothing = PA.judge_camera_sign(st, dict(track, session=str(tmp_path / "no_such_session"), serial=WRIST_D405))
+    assert nothing["status"] in ("not_run", "partial") and nothing["evidence"]["identity"]["case"] == "no_capture"
+    unreadable = _session_with_capture(tmp_path / "u", [])
+    np.savez(unreadable / "cameras" / "cam_x.stamps.npz", wall=np.arange(3.0))  # a capture that recorded no serial
+    blank = PA.judge_camera_sign(st, dict(track, session=str(unreadable), serial=WRIST_D405))
+    assert blank["status"] in ("not_run", "partial") and blank["evidence"]["identity"]["case"] == "no_capture"
+
+
 def test_p9_on_the_rack_reads_a_crash_receipt_and_the_next_session(tmp_path):
     """p9_crash.py: our own session SIGKILLed mid-hold, clear_faults, then the next session (the next preflight). Partial (the guard trip
     is not injected on the rack); red when the recovery failed (P9's fault: recover_to_ready returns False) or the next session did not run."""
