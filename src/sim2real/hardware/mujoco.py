@@ -318,11 +318,28 @@ class RackTwinBackend:
                 # the velocity, starting where the rotor is; bam_sim's moteus model does exactly that for a None position, as
                 # bam_rack_twin's JointTwin.replay sends a velocity-mode tape (tests/test_velocity_tape_replay.py: bit for bit)
                 board["position"] = (math.nan,)
+            if self._pll is not None:
+                # WHY (PEP 0003's left item, 2026-12-11): the twin's PLL correction was built with the board's configured gains;
+                # the board's PID runs at kp * kp_scale on the estimate, so the correction scales with each command
+                # (bam_rack_twin JointEffects reads these keys; bam_dev_pkgs 6e9901d73)
+                self._pll["kp_scale"], self._pll["kd_scale"] = float(board["kp_scale"][0]), float(board["kd_scale"][0])
             self._adapter.apply_device_commands({joint: board})
             self._latched = True
             self._deadline = self._steps + self._watchdog_steps
         if not stamped:
             self._advance_to(start + self._period_steps)
+
+    @property
+    def board_gains_out(self) -> tuple[float, float]:
+        """The board's configured position gains in the output frame (kp N.m/rad, kd N.m.s/rad): what a scale of 1 is."""
+        return self._kp_out, self._kd_out
+
+    @property
+    def pll_scales(self) -> tuple[float, float] | None:
+        """The (kp, kd) scales the twin's encoder-PLL correction runs at now; None when the twin has no PLL."""
+        if self._pll is None:
+            return None
+        return float(self._pll.get("kp_scale", 1.0)), float(self._pll.get("kd_scale", 1.0))
 
     def advance(self, t: float) -> None:
         """clock="stamps" only: move the plant to the step of stamp `t` (a row's sample time), firing the watchdog on the way."""
