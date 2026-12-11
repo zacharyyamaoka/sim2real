@@ -596,6 +596,50 @@ def test_dec2_shoulder_tracks_forged_can_id_and_serial_fail_can15(name, tmp_path
     assert _gate("pendulum_can15", "P3", path)["status"] == "fail"
 
 
+# WHY (2026-12-11, Zach, verified on the archive): in the three 12-02 sessions every one of the 2,116 track rows' q_rad is the session's
+# own encoder run NPZ (session.json steps[].files) linearly interpolated at the row's wall time, bit for bit, and every row's wall is a
+# frame stamp of the recorded camera's stamps.npz (qd is NOT exact, so it is not asserted). That is a second, capture-backed identity
+# oracle beside the stamps serial: rows not derivable from their own session's encoder run are forged.
+@needs_dec2
+@pytest.mark.parametrize("name", DEC2)
+def test_dec2_rows_trace_bit_for_bit_to_their_own_encoder_runs(name, tmp_path):
+    out = _gate("pendulum_can11", "S3", _dec2(name, tmp_path))
+    assert out["status"] == "pass"
+    trace = out["evidence"]["identity"]["trace"]
+    rows = len(json.loads((DEC2_TRACKS / name).read_text())["rows"])
+    assert trace["rows"] == trace["q_traced"] == trace["wall_traced"] == rows
+
+
+@needs_dec2
+@pytest.mark.parametrize("name", DEC2)
+def test_dec2_rows_with_q_shifted_one_sample_fail(name, tmp_path):
+    """A forged row set: every native label intact, q_rad taken from the next row (shifted by one sample): not derivable: FAIL."""
+    track = json.loads((DEC2_TRACKS / name).read_text())
+    q = [r["q_rad"] for r in track["rows"]]
+    rows = [dict(r, q_rad=q[i + 1]) for i, r in enumerate(track["rows"][:-1])]
+    out = _gate("pendulum_can11", "S3", _dec2(name, tmp_path, rows=rows))
+    assert out["status"] == "fail" and out["evidence"]["identity"]["case"] == "untraceable_rows"
+    assert _gate("pendulum_can11", "P3", _dec2(name, tmp_path, rows=rows))["status"] == "fail"
+
+
+@needs_dec2
+@pytest.mark.parametrize("name", DEC2)
+def test_dec2_rows_with_walls_off_the_camera_stamps_fail(name, tmp_path):
+    track = json.loads((DEC2_TRACKS / name).read_text())
+    rows = [dict(r, wall=r["wall"] + 1e-3) for r in track["rows"]]
+    out = _gate("pendulum_can11", "S3", _dec2(name, tmp_path, rows=rows))
+    assert out["status"] == "fail" and out["evidence"]["identity"]["case"] == "untraceable_rows"
+
+
+@needs_dec2
+@pytest.mark.parametrize("name", DEC2)
+def test_dec2_can15_labels_on_can11_rows_trace_to_nothing(name, tmp_path):
+    """CAN 15's labels on CAN 11's rows: no CAN 15 encoder run and no wrist capture in that session back a single row: FAIL."""
+    out = _gate("pendulum_can15", "S3", _dec2(name, tmp_path, can_id=15, serial=WRIST_D405))
+    assert out["status"] == "fail"
+    assert out["evidence"]["identity"]["trace"]["q_traced"] == 0
+
+
 def _session_with_capture(tmp_path, serials):
     """A session folder holding one recorder capture per serial (cameras/cam_<serial>.stamps.npz with its `serial` field)."""
     session = tmp_path / "session"
