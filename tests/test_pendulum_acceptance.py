@@ -673,6 +673,35 @@ def test_s3_judges_the_capture_serial_from_the_sessions_stamps(tmp_path):
     assert blank["status"] in ("not_run", "partial") and blank["evidence"]["identity"]["case"] == "no_capture"
 
 
+# WHY (2026-12-11, the coordinator, after Zach verified 930ca0f): a track whose session says "twin (...)" carried its own camera
+# stand-in and passed through the rack entry point, so twin evidence could stand in for a real proof. On the rack (and in the judge by
+# default) a twin-declared track FAILS; a deliberate rehearsal is an explicit flag and stays labelled twin.
+def test_the_rack_driver_fails_a_twin_declared_track(tmp_path):
+    st = PA.station("pendulum_can15")
+    path = tmp_path / "twin.json"
+    path.write_text(json.dumps(PA.twin_s3_track(st)))
+    out = PA.driver("pendulum_can15", "rack", sessions={"S3": path}).run_gate("servo.S3")
+    assert out["status"] == "fail" and out["evidence"]["identity"]["case"] == "twin_evidence"
+    # real rows dressed as a twin session with the wrist's stand-in: still a fail
+    forged = tmp_path / "forged.json"
+    forged.write_text(json.dumps(dict(PA.twin_s3_track(st), session="twin (forged)", capture={"serials": [WRIST_D405]})))
+    assert PA.driver("pendulum_can15", "rack", sessions={"S3": forged}).run_gate("servo.S3")["status"] == "fail"
+
+
+def test_the_judge_fails_a_twin_track_unless_rehearsal_is_asked_for():
+    st = PA.station("pendulum_can15")
+    assert PA.judge_camera_sign(st, PA.twin_s3_track(st))["status"] == "fail"
+    assert PA.judge_camera_zero(PA.station("pendulum_can11"), PA.twin_s3_track(PA.station("pendulum_can11")))["status"] == "fail"
+
+
+def test_a_twin_rehearsal_still_passes_and_stays_labelled_twin():
+    st = PA.station("pendulum_can15")
+    out = PA.judge_camera_sign(st, PA.twin_s3_track(st), rehearsal=True)
+    assert out["status"] == "pass"
+    assert out["evidence"]["identity"]["rehearsal"] is True and out["evidence"]["mode"] == "twin rehearsal"
+    assert PA.judge_camera_sign(st, PA.twin_s3_track(st, faults=("S3",)), rehearsal=True)["status"] == "fail"
+
+
 def test_p9_on_the_rack_reads_a_crash_receipt_and_the_next_session(tmp_path):
     """p9_crash.py: our own session SIGKILLed mid-hold, clear_faults, then the next session (the next preflight). Partial (the guard trip
     is not injected on the rack); red when the recovery failed (P9's fault: recover_to_ready returns False) or the next session did not run."""
