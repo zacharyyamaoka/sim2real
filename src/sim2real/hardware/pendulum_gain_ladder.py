@@ -334,12 +334,14 @@ CANDIDATES: dict[str, dict] = {
     "record_i20": {"current_limit": BOARD_CURRENT_LIMIT},
     # a feedback-estimate lag: the board's PLL at 28 Hz instead of its configured 200 (motor_position.sources.0.pll_filter_hz).
     # Reproduces the noisy rungs' onset (3.42 / 2.88 / 0.19 s vs real 3.19 / 3.02 / 0.19 s) and their 12.5 Hz; wrong on the 509
-    # slow return from 2.9 deg (twin noisy, real quiet) and 31 % low on the 127 hold error. The lag is 7x the configured one: a
+    # slow return from 2.9 deg (twin noisy, real quiet) and 31 % low on the 127 hold error. On 700 the twin stops on a runaway
+    # ("tracking error at t=3.42 s", torque at the cap) where the real joint swung -0.134..+0.044 deg: the onset compares a runaway
+    # abort with a first swing, and the ruler checks neither amplitude nor stop kind. The lag is 7x the configured one: a
     # stand-in for a lag the twin does not model, not a measured setting
     "lag28": {"encoder_pll_hz": 28.0, "current_limit": BOARD_CURRENT_LIMIT},
     # the gear gap with the encoder on the motor (two-mass, link-side friction) and the configured 200 Hz PLL: every verdict right,
-    # but only at 4x the datasheet rotor inertia (0.12 of the axis, vs 0.025-0.037 from JMC + AD60), onsets 40 s late and the
-    # oscillation 2.9 Hz, not 12.5
+    # but only at 4x the datasheet rotor inertia (0.12 of the axis, vs 0.025-0.037 from JMC + AD60), stops 40.7 / 43.6 / 7.6 s late
+    # (43.69 / 43.76 / 10.81 s vs real 3.02 / 0.19 / 3.19 s) and the 700 oscillation 2.94 Hz (6.25 Hz with the other current limit), not 12.5
     "gap3_rotor12": {"encoder_pll_hz": 200.0, "backlash_rad": GAP_3_ARCMIN_RAD, "rotor_inertia_fraction": 0.12,
                      "output_friction_fraction": 1.0, "current_limit": BOARD_CURRENT_LIMIT},
 }

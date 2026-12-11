@@ -131,8 +131,8 @@ def failures(name: str) -> list[str]:
 KNOWN = {
     "record": "the twin of record holds every gain quietly (the optimism this ruler exists to catch) and is 31 % low on the 127 hold",
     "record_i20": "as the record: the board's 20 A current limit changes no ladder rung",
-    "lag28": "noisy on the 509 slow return from 2.9 deg (real quiet); 31 % low on the 127 hold and 27 % on the 254.6 5 deg/s hold",
-    "gap3_rotor12": "right verdicts, wrong signature: 700 oscillates at 6 Hz, the 509 slew onset comes 43 s late with no frequency; "
+    "lag28": "noisy on the 509 slow return from 2.9 deg (real quiet); 31 % low on the 127 hold and 27 % on the 254.6 5 deg/s hold; its 700 onset is a runaway abort, not a limit cycle",
+    "gap3_rotor12": "right verdicts, wrong signature: 700 oscillates at 2.94 Hz (6.25 Hz with the other current limit), the noisy rungs stop 40.7 / 43.6 / 7.6 s late; "
                     "31 % low on the 127 hold",
 }
 
