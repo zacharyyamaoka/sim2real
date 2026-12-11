@@ -11,7 +11,8 @@ A candidate passes when, on every rung of the fixture:
   3. where the real oscillation has a frequency (700, and 509.3 in its 10 deg/s slew), the twin's is within FREQUENCY_BAND (20 %) of it.
      WHY 20 %: the real 700 limit cycle ran 12-13 Hz in its move and 9.5-10 Hz once its hold began.
 
-Slow (each candidate replays ~4 min of plan on MuJoCo at 30 kHz, in parallel): SIM2REAL_SLOW=1.
+No candidate passes yet: each is xfail(strict=True) with what it gets wrong, so the day one passes the marker must come off (a strict
+xfail that passes is a failure). Slow (each candidate replays ~4 min of plan on MuJoCo at 30 kHz, in parallel): SIM2REAL_SLOW=1.
 
     env -u VIRTUAL_ENV MUJOCO_GL=egl SIM2REAL_SLOW=1 PYTHONPATH=/home/bam/sim2real/src:/home/bam/dataclass_values/src \
         /home/bam/bam_ws/src/dev/bam_rack_twin/.venv/bin/python -m pytest -q /home/bam/sim2real/tests/test_pendulum_gain_ladder.py
@@ -127,8 +128,17 @@ def failures(name: str) -> list[str]:
     return out
 
 
+KNOWN = {
+    "record": "the twin of record holds every gain quietly (the optimism this ruler exists to catch) and is 31 % low on the 127 hold",
+    "record_i20": "as the record: the board's 20 A current limit changes no ladder rung",
+    "lag28": "noisy on the 509 slow return from 2.9 deg (real quiet); 31 % low on the 127 hold and 27 % on the 254.6 5 deg/s hold",
+    "gap3_rotor12": "right verdicts, wrong signature: 700 oscillates at 6 Hz, the 509 slew onset comes 43 s late with no frequency; "
+                    "31 % low on the 127 hold",
+}
+
+
 @pytest.mark.skipif(not SLOW, reason="replays every rung on MuJoCo: SIM2REAL_SLOW=1")
-@pytest.mark.parametrize("name", list(ladder.CANDIDATES))
+@pytest.mark.parametrize("name", [pytest.param(n, marks=pytest.mark.xfail(strict=True, reason=KNOWN[n])) for n in ladder.CANDIDATES])
 def test_candidate_reproduces_the_real_gain_ladder(name):
     pytest.importorskip("bam_rack_twin")
     missed = failures(name)

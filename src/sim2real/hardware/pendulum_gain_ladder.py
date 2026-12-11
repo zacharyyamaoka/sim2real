@@ -321,9 +321,27 @@ def replay(rung: Rung, twin: Any, *, keep_rows: bool = False, guards: bool = Tru
 
 # ── the candidate twins (opt-in overlays on bam_rack_twin's twin of record; nothing else in sim2real reads these) ─────────────
 #
+# WHY none is "the realistic twin" yet (docs/peps/0003): no overlay found so far passes tests/test_pendulum_gain_ladder.py. Each is
+# kept, named and scored so a consumer that wants a harsher plant than the record can opt into one knowing what it gets wrong.
+GAP_3_ARCMIN_RAD = math.radians(3.0 / 60.0)  # robotparts stepperonline-ad60-g10-d14: "BACKLASH@NO-LOAD(arcmin) 3"
+# WHY: the twin of record's current_limit (0.732 N.m/A x 4.0 A = 2.93 N.m) is the old 4 A schedule's; the board holds
+# servo.max_current_A 20 (config_writes/*-before-whole.cfg, 2026-12-10), so the record cannot hold the link past ~39 deg
+BOARD_CURRENT_LIMIT = (0.731975004868032, 20.0)
 CANDIDATES: dict[str, dict] = {
-    # the twin of record as it is (bam_rack_twin record_twin(11)): the red baseline
+    # the twin of record as it is (bam_rack_twin record_twin(11)): quiet at every gain; the red baseline
     "record": {},
+    # the record with the board's own 20 A current limit (no dynamics change on the ladder: every rung within 0.0001 deg)
+    "record_i20": {"current_limit": BOARD_CURRENT_LIMIT},
+    # a feedback-estimate lag: the board's PLL at 28 Hz instead of its configured 200 (motor_position.sources.0.pll_filter_hz).
+    # Reproduces the noisy rungs' onset (3.42 / 2.88 / 0.19 s vs real 3.19 / 3.02 / 0.19 s) and their 12.5 Hz; wrong on the 509
+    # slow return from 2.9 deg (twin noisy, real quiet) and 31 % low on the 127 hold error. The lag is 7x the configured one: a
+    # stand-in for a lag the twin does not model, not a measured setting
+    "lag28": {"encoder_pll_hz": 28.0, "current_limit": BOARD_CURRENT_LIMIT},
+    # the gear gap with the encoder on the motor (two-mass, link-side friction) and the configured 200 Hz PLL: every verdict right,
+    # but only at 4x the datasheet rotor inertia (0.12 of the axis, vs 0.025-0.037 from JMC + AD60), onsets 40 s late and the
+    # oscillation 2.9 Hz, not 12.5
+    "gap3_rotor12": {"encoder_pll_hz": 200.0, "backlash_rad": GAP_3_ARCMIN_RAD, "rotor_inertia_fraction": 0.12,
+                     "output_friction_fraction": 1.0, "current_limit": BOARD_CURRENT_LIMIT},
 }
 
 

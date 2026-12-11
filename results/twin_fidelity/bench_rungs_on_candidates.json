@@ -1,0 +1,386 @@
+{
+ "rows": [
+  {
+   "candidate": "record",
+   "rung": "B1.PendulumHold",
+   "holds": [
+    {
+     "angle_deg": 0.0,
+     "hold_error_deg": 0.0005,
+     "gate_deg": 0.1,
+     "passed": true
+    },
+    {
+     "angle_deg": 45.0,
+     "hold_error_deg": 4.8098,
+     "gate_deg": 0.1,
+     "passed": false
+    },
+    {
+     "angle_deg": 90.0,
+     "hold_error_deg": 49.8098,
+     "gate_deg": 0.1,
+     "passed": false
+    }
+   ],
+   "saturation_share_pct": 66.375,
+   "completed_s": 8.0,
+   "worst_0.2s_torque_std_nm": 3.865,
+   "real_runner_would_stop": true,
+   "passed": false
+  },
+  {
+   "candidate": "record_i20",
+   "rung": "B1.PendulumHold",
+   "holds": [
+    {
+     "angle_deg": 0.0,
+     "hold_error_deg": 0.0005,
+     "gate_deg": 0.1,
+     "passed": true
+    },
+    {
+     "angle_deg": 45.0,
+     "hold_error_deg": 0.0333,
+     "gate_deg": 0.1,
+     "passed": true
+    },
+    {
+     "angle_deg": 90.0,
+     "hold_error_deg": 0.0488,
+     "gate_deg": 0.1,
+     "passed": true
+    }
+   ],
+   "saturation_share_pct": 0.0,
+   "completed_s": 8.0,
+   "worst_0.2s_torque_std_nm": 0.418,
+   "real_runner_would_stop": false,
+   "passed": true
+  },
+  {
+   "candidate": "lag28",
+   "rung": "B1.PendulumHold",
+   "holds": [
+    {
+     "angle_deg": 0.0,
+     "hold_error_deg": 0.0005,
+     "gate_deg": 0.1,
+     "passed": true
+    },
+    {
+     "angle_deg": 45.0,
+     "hold_error_deg": NaN,
+     "gate_deg": 0.1,
+     "passed": false
+    },
+    {
+     "angle_deg": 90.0,
+     "hold_error_deg": NaN,
+     "gate_deg": 0.1,
+     "passed": false
+    }
+   ],
+   "saturation_share_pct": 9.836,
+   "completed_s": 2.44,
+   "worst_0.2s_torque_std_nm": 6.067,
+   "real_runner_would_stop": true,
+   "passed": false
+  },
+  {
+   "candidate": "gap3_rotor12",
+   "rung": "B1.PendulumHold",
+   "holds": [
+    {
+     "angle_deg": 0.0,
+     "hold_error_deg": 0.029,
+     "gate_deg": 0.1,
+     "passed": true
+    },
+    {
+     "angle_deg": 45.0,
+     "hold_error_deg": 0.0448,
+     "gate_deg": 0.1,
+     "passed": true
+    },
+    {
+     "angle_deg": 90.0,
+     "hold_error_deg": 0.0605,
+     "gate_deg": 0.1,
+     "passed": true
+    }
+   ],
+   "saturation_share_pct": 0.0,
+   "completed_s": 8.0,
+   "worst_0.2s_torque_std_nm": 1.565,
+   "real_runner_would_stop": true,
+   "passed": true
+  },
+  {
+   "candidate": "record",
+   "rung": "B2.PendulumAToB",
+   "fraction": 0.25,
+   "peak_speed_deg_s": 20.4,
+   "settle_errors_deg": [
+    0.0005,
+    0.0006,
+    0.0006,
+    0.0005,
+    0.0004
+   ],
+   "settle_worst_deg": 0.0006,
+   "settle_gate_deg": 0.03,
+   "saturation_share_pct": 0.0,
+   "completed_s": 20.49,
+   "worst_0.2s_torque_std_nm": 0.262,
+   "real_runner_would_stop": false,
+   "passed": true
+  },
+  {
+   "candidate": "record",
+   "rung": "B2.PendulumAToB",
+   "fraction": 0.5,
+   "peak_speed_deg_s": 40.8,
+   "settle_errors_deg": [
+    0.0055,
+    0.0055,
+    0.0055,
+    0.0054,
+    0.0053
+   ],
+   "settle_worst_deg": 0.0055,
+   "settle_gate_deg": 0.03,
+   "saturation_share_pct": 0.0,
+   "completed_s": 12.89,
+   "worst_0.2s_torque_std_nm": 0.305,
+   "real_runner_would_stop": false,
+   "passed": true
+  },
+  {
+   "candidate": "record",
+   "rung": "B2.PendulumAToB",
+   "fraction": 1.0,
+   "peak_speed_deg_s": 81.7,
+   "settle_errors_deg": [
+    0.0137,
+    0.014,
+    0.0139,
+    0.0136,
+    0.0132
+   ],
+   "settle_worst_deg": 0.014,
+   "settle_gate_deg": 0.03,
+   "saturation_share_pct": 0.0,
+   "completed_s": 9.1,
+   "worst_0.2s_torque_std_nm": 0.417,
+   "real_runner_would_stop": false,
+   "passed": true
+  },
+  {
+   "candidate": "record_i20",
+   "rung": "B2.PendulumAToB",
+   "fraction": 0.25,
+   "peak_speed_deg_s": 20.4,
+   "settle_errors_deg": [
+    0.0005,
+    0.0006,
+    0.0006,
+    0.0005,
+    0.0004
+   ],
+   "settle_worst_deg": 0.0006,
+   "settle_gate_deg": 0.03,
+   "saturation_share_pct": 0.0,
+   "completed_s": 20.49,
+   "worst_0.2s_torque_std_nm": 0.262,
+   "real_runner_would_stop": false,
+   "passed": true
+  },
+  {
+   "candidate": "record_i20",
+   "rung": "B2.PendulumAToB",
+   "fraction": 0.5,
+   "peak_speed_deg_s": 40.8,
+   "settle_errors_deg": [
+    0.0055,
+    0.0055,
+    0.0055,
+    0.0054,
+    0.0053
+   ],
+   "settle_worst_deg": 0.0055,
+   "settle_gate_deg": 0.03,
+   "saturation_share_pct": 0.0,
+   "completed_s": 12.89,
+   "worst_0.2s_torque_std_nm": 0.305,
+   "real_runner_would_stop": false,
+   "passed": true
+  },
+  {
+   "candidate": "record_i20",
+   "rung": "B2.PendulumAToB",
+   "fraction": 1.0,
+   "peak_speed_deg_s": 81.7,
+   "settle_errors_deg": [
+    0.0137,
+    0.014,
+    0.0139,
+    0.0136,
+    0.0132
+   ],
+   "settle_worst_deg": 0.014,
+   "settle_gate_deg": 0.03,
+   "saturation_share_pct": 0.0,
+   "completed_s": 9.1,
+   "worst_0.2s_torque_std_nm": 0.417,
+   "real_runner_would_stop": false,
+   "passed": true
+  },
+  {
+   "candidate": "lag28",
+   "rung": "B2.PendulumAToB",
+   "fraction": 0.25,
+   "peak_speed_deg_s": 1094.6,
+   "settle_errors_deg": [
+    NaN,
+    NaN,
+    NaN,
+    NaN,
+    NaN
+   ],
+   "settle_worst_deg": NaN,
+   "settle_gate_deg": 0.03,
+   "saturation_share_pct": 20.661,
+   "completed_s": 1.21,
+   "worst_0.2s_torque_std_nm": 2.251,
+   "real_runner_would_stop": true,
+   "passed": false
+  },
+  {
+   "candidate": "lag28",
+   "rung": "B2.PendulumAToB",
+   "fraction": 0.5,
+   "peak_speed_deg_s": 1128.0,
+   "settle_errors_deg": [
+    NaN,
+    NaN,
+    NaN,
+    NaN,
+    NaN
+   ],
+   "settle_worst_deg": NaN,
+   "settle_gate_deg": 0.03,
+   "saturation_share_pct": 30.952,
+   "completed_s": 0.84,
+   "worst_0.2s_torque_std_nm": 2.669,
+   "real_runner_would_stop": true,
+   "passed": false
+  },
+  {
+   "candidate": "lag28",
+   "rung": "B2.PendulumAToB",
+   "fraction": 1.0,
+   "peak_speed_deg_s": 1103.6,
+   "settle_errors_deg": [
+    NaN,
+    NaN,
+    NaN,
+    NaN,
+    NaN
+   ],
+   "settle_worst_deg": NaN,
+   "settle_gate_deg": 0.03,
+   "saturation_share_pct": 36.111,
+   "completed_s": 0.72,
+   "worst_0.2s_torque_std_nm": 1.721,
+   "real_runner_would_stop": true,
+   "passed": false
+  },
+  {
+   "candidate": "gap3_rotor12",
+   "rung": "B2.PendulumAToB",
+   "fraction": 0.25,
+   "peak_speed_deg_s": 46.6,
+   "settle_errors_deg": [
+    0.0001,
+    0.0002,
+    0.0001,
+    0.0001,
+    0.0273
+   ],
+   "settle_worst_deg": 0.0273,
+   "settle_gate_deg": 0.03,
+   "saturation_share_pct": 0.049,
+   "completed_s": 20.49,
+   "worst_0.2s_torque_std_nm": 2.198,
+   "real_runner_would_stop": true,
+   "passed": true
+  },
+  {
+   "candidate": "gap3_rotor12",
+   "rung": "B2.PendulumAToB",
+   "fraction": 0.5,
+   "peak_speed_deg_s": 60.9,
+   "settle_errors_deg": [
+    0.004,
+    0.0041,
+    0.0041,
+    0.004,
+    0.0274
+   ],
+   "settle_worst_deg": 0.0274,
+   "settle_gate_deg": 0.03,
+   "saturation_share_pct": 0.0,
+   "completed_s": 12.89,
+   "worst_0.2s_torque_std_nm": 2.163,
+   "real_runner_would_stop": true,
+   "passed": true
+  },
+  {
+   "candidate": "gap3_rotor12",
+   "rung": "B2.PendulumAToB",
+   "fraction": 1.0,
+   "peak_speed_deg_s": 81.8,
+   "settle_errors_deg": [
+    0.0057,
+    0.0057,
+    0.0057,
+    0.0057,
+    0.0281
+   ],
+   "settle_worst_deg": 0.0281,
+   "settle_gate_deg": 0.03,
+   "saturation_share_pct": 0.0,
+   "completed_s": 9.1,
+   "worst_0.2s_torque_std_nm": 2.144,
+   "real_runner_would_stop": true,
+   "passed": true
+  }
+ ],
+ "candidates": {
+  "record": {},
+  "record_i20": {
+   "current_limit": [
+    0.731975004868032,
+    20.0
+   ]
+  },
+  "lag28": {
+   "encoder_pll_hz": 28.0,
+   "current_limit": [
+    0.731975004868032,
+    20.0
+   ]
+  },
+  "gap3_rotor12": {
+   "encoder_pll_hz": 200.0,
+   "backlash_rad": 0.0008726646259971648,
+   "rotor_inertia_fraction": 0.12,
+   "output_friction_fraction": 1.0,
+   "current_limit": [
+    0.731975004868032,
+    20.0
+   ]
+  }
+ }
+}
