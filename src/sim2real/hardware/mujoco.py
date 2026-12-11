@@ -267,7 +267,8 @@ class RackTwinBackend:
             tau += float(self._pll["tau"])
         meta = {"board_mode": float(self.board_mode)}
         if self.twin.gap_joint is not None:
-            meta["link_position"] = q + float(observations[self.twin.gap_joint]["position"][0])
+            # The output camera sees the two physical hinges, independently of the motor encoder PLL.
+            meta["link_position"] = float(observation["position"][0]) - self._offset + float(observations[self.twin.gap_joint]["position"][0])
         stamp = self._steps * self._dt
         self._seq += 1
         truth = GroundTruth(name=(self.joint,), position=np.array([q]), velocity=np.array([qd]), effort=np.array([tau]), source="mujoco",

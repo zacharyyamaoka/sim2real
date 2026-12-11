@@ -272,7 +272,7 @@ def evaluate(facts: Mapping[str, Any], targets: ServoTargets, *, allocation_mrad
     else:
         parts = {
             "ratio": bool(blind.get("ratio_verified")),
-            "gap": gate(blind.get("gap_ci_half_arcmin") or math.inf, targets.gap_ci_half_arcmin).passes,
+            "gap": gate(blind.get("gap_ci_half_arcmin"), targets.gap_ci_half_arcmin).passes,
             "stiffness": bool(blind.get("stiffness_measured")),
         }
         status = "pass" if all(parts.values()) else ("partial" if any(parts.values()) or blind.get("gap_ci_half_arcmin") else "fail")

@@ -1444,24 +1444,29 @@ class TwinSource:
         record = self._repeats(st, twin_gravity, twin_coulomb, 1, 999)[0]
         twin_mrad = 1000.0 * float(np.sqrt(np.mean((record - mean) ** 2)))
         gain_error = None
+        blind = {}
         if gate == "S6":
+            from .gear_windup import pendulum_windup, rack_windup
+
             gravity = self.gravity(st)
             measured = next((m["value"] for m in gravity["measurements"] if m["name"] == "m*g*r"), None)
             gain_error = None if measured is None else 100.0 * (measured - st.gravity_nm) / st.gravity_nm
-        # T5 on the twin: the ratio and the gear gap seen by the camera across a reversal (the analytical twin has no gap)
-        plant = self.plant(st)
-        self.ensure_homed(st)
-        run = plant.tape("reversal", 0.2, 1.0, dwell_s=0.2)
-        moving = np.abs(np.diff(run["q_camera"])) > 1e-5
-        slope = float(np.polyfit(run["q"][1:][moving], run["q_camera"][1:][moving], 1)[0]) if moving.sum() > 10 else math.nan
-        lost = float(np.max(np.abs((run["q"] - run["q"][0]) - (run["q_camera"] - run["q_camera"][0])))) / DEG * 60.0
+            if self.backend == "mujoco":
+                blind = rack_windup(st, _robot_config(st))
+            else:
+                blind = pendulum_windup(self.plant(st).hw, bottom_rad=st.bottom_rad, gravity_nm=st.gravity_nm, cap_nm=st.cap_nm)
+            motor_per_output = blind["motor_per_output"]
+            blind["ratio_verified"] = motor_per_output is not None and abs(motor_per_output - 1.0) < 0.01
+            gap_half = blind["windup_gap_ci_half_rad"]
+            blind["gap_ci_half_arcmin"] = None if gap_half is None else math.degrees(gap_half) * 60.0
         return {"floor": {"kind": "repeats", "repeats": len(real), "mrad": floor_mrad}, "twin_mrad": twin_mrad,
-                "encoder_blind": {"ratio_verified": bool(abs(slope - 1.0) < 0.01), "gap_ci_half_arcmin": min(lost, 60.0),
-                                  "stiffness_measured": bool(math.isfinite(slope))},
-                "drive_gain_error_pct": gain_error}
+                "encoder_blind": blind, "drive_gain_error_pct": gain_error}
 
     def unit_twin(self, st: Station) -> dict:
-        return judge_servo_gates(self.twin_facts(st, "S6"), ("T1", "T2", "T5", "T6"), st.stop_allocation_mrad)
+        facts = self.twin_facts(st, "S6")
+        result = judge_servo_gates(facts, ("T1", "T2", "T5", "T6"), st.stop_allocation_mrad)
+        result["evidence"]["windup"] = facts["encoder_blind"]
+        return result
 
     def station_fidelity(self, st: Station) -> dict:
         return judge_servo_gates(self.twin_facts(st, "P6"), ("T2",), st.stop_allocation_mrad)

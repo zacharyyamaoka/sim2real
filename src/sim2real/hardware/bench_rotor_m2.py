@@ -520,21 +520,12 @@ def measure_t5(truth: Truth, seed: int, torque_scale: float) -> dict[str, Any]:
             loads.append(MASS_KG * G * MASS_RADIUS_M * math.sin(cam_mean))
             twists.append(float(np.mean(hold["q"][600:])) - cam_mean)
     plant.mass_on = False
-    loads_a, twists_a = np.asarray(loads), np.asarray(twists)
-    design = np.column_stack([np.ones_like(loads_a), np.sign(loads_a), loads_a])
-    (c0, half_gap, compliance), *_ = np.linalg.lstsq(design, twists_a, rcond=None)
-    residual = twists_a - design @ np.array([c0, half_gap, compliance])
-    dof = max(1, len(loads) - 3)
-    covariance = np.linalg.pinv(design.T @ design) * float(residual @ residual) / dof
-    half = 1.96 * math.sqrt(max(covariance[2, 2], 0.0))
-    # measured = the compliance's 95 % CI is finite and excludes zero (a statistical test, not a physical threshold)
-    measured = bool(math.isfinite(half) and compliance - half > 0)
-    stiffness = 1.0 / compliance if compliance > 0 else math.inf
-    stiffness_ci = [1.0 / (compliance + half), 1.0 / (compliance - half)] if measured else [math.nan, math.nan]
+    from .gear_windup import fit_windup
+
+    windup = fit_windup(loads, twists)
     return {"ratio_slope": slope, "ratio_verified": bool(ratio_verified), "backlash_rad": float(np.mean(pairs)) if pairs.size else math.nan,
             "backlash_fit_rad": central["backlash_rad"], "pairs": pairs.size, "gap_ci95_rad": ci, "gap_ci_half_arcmin": half_arcmin,
-            "stiffness_nm_rad": stiffness, "stiffness_ci95_nm_rad": stiffness_ci, "stiffness_measured": measured,
-            "stiffness_holds": len(loads), "windup_gap_rad": 2.0 * half_gap}
+            **windup, "stiffness_holds": len(loads)}
 
 
 def repeat_held_out_tape(truth: Truth, seed: int, torque_scale: float, repeats: int) -> tuple[np.ndarray, np.ndarray]:
@@ -637,8 +628,8 @@ def unit_twin(truth: Truth, seed: int, *, faults: Iterable[str] = ()) -> dict[st
 def truth_check(truth: Truth, params: TwinParams, t5: Mapping[str, Any], t6: Mapping[str, Any]) -> dict[str, Any]:
     """The scorer's view: every recovered number beside the planted one (the only place Truth is read)."""
 
-    def pct(found: float, planted: float) -> float:
-        return 100.0 * (found - planted) / planted if planted else math.nan
+    def pct(found: float | None, planted: float) -> float:
+        return 100.0 * (found - planted) / planted if found is not None and planted else math.nan
 
     raw_scale = t6["raw"]["known_mass_scale"]
     return {

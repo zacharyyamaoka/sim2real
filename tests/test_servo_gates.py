@@ -107,6 +107,13 @@ def test_t4_by_side_and_the_direct_drive():
     assert {g.id: g for g in _evaluate(21, {"stop": {**stop, "approach": approach}, "encoder_blind": direct})}["T4"].status == "pass"
 
 
+def test_t5_accepts_zero_gap_uncertainty_only_when_measured():
+    blind = {"ratio_verified": True, "stiffness_measured": True, "gap_ci_half_arcmin": 0.0}
+    t5 = lambda values: next(g for g in _evaluate(11, {"encoder_blind": values}) if g.id == "T5")
+    assert t5(blind).status == "pass"
+    assert t5({**blind, "gap_ci_half_arcmin": None}).status == "partial"
+
+
 def test_t5_to_t11_read_their_own_targets():
     facts = {"encoder_blind": {"direct_drive": False, "ratio_verified": True, "gap_ci_half_arcmin": 1.9, "stiffness_measured": True},
              "drive_gain_error_pct": -4.9, "envelope": {"speed_error_pct": 4.0, "limits_reproduced": True},

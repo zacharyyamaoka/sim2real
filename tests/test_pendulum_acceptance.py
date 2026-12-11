@@ -74,13 +74,18 @@ CASES = ([(station, g) for station in ("pendulum_can11", "pendulum_can15") for g
 
 
 def test_each_injected_fault_turns_its_gate_red_mutation_score_100():
-    """Nominal: every gate passes on the twin (P11 is partial: own computer, fleet viewer and remote control have no check). With
-    its injected fault in the twin, the same gate fails. The score is printed."""
+    """Each fault fails its own check. The rigid twin also lacks the output channel needed for nominal S6."""
     caught, missed = 0, []
     for deployment, gate in CASES:
         nominal = PA.driver(deployment, "twin").run_gate(gate)
         faulted = PA.driver(deployment, "twin", faults=[gate]).run_gate(gate)
-        want = "partial" if gate == "P11" else "pass"
+        if gate == "S6":
+            # A rigid hinge has no observable gear windup. The separate friction fault must still be detected by T2.
+            assert nominal["evidence"]["T2"]["status"] == "pass"
+            assert nominal["evidence"]["T5"]["status"] == "fail"
+            assert nominal["evidence"]["windup"]["stiffness_measured"] is False
+            assert faulted["evidence"]["T2"]["status"] == "fail"
+        want = {"P11": "partial", "S6": "fail"}.get(gate, "pass")
         ok = nominal["status"] == want and faulted["status"] == "fail"
         caught += ok
         if not ok:
@@ -92,11 +97,11 @@ def test_each_injected_fault_turns_its_gate_red_mutation_score_100():
 def test_whole_twin_dat_of_pendulum_can11_end_to_end():
     """The servo sub-assembly first (its isolated gates are stored), then the pendulum: every gate measured on the twin.
 
-    The pendulum is amber, never green: P11's own computer, fleet viewer and remote control have no check yet."""
+    The rigid analytical twin cannot measure gear stiffness, so S6 fails and its later servo stages do not run."""
     servo, pendulum = run_ladder(("pendulum_can11", "pendulum"), robot=PA.driver("pendulum_can11", "twin"))
-    assert servo.deployment == "pendulum_can11/servo" and servo.verdict == "green" and servo.mode == "twin"
-    assert pendulum.mode == "twin" and pendulum.verdict == "amber", pendulum.verdict_reason
-    assert {g.id for g in pendulum.gates if g.status != "pass"} == {"P11"} and pendulum.gate("P11").status == "partial"
+    assert servo.deployment == "pendulum_can11/servo" and servo.verdict == "red" and servo.mode == "twin"
+    assert pendulum.mode == "twin" and pendulum.verdict == "red", pendulum.verdict_reason
+    assert {g.id for g in pendulum.gates if g.status != "pass"} == {"servo.S6", "servo.S8", "servo.S9", "P11"} and pendulum.gate("P11").status == "partial"
     s7 = pendulum.gate("servo.S7")  # isolated: read from the servo's stored twin result, with its stamp
     assert s7.status == "pass" and s7.evidence["from"] == "pendulum_can11/servo" and s7.evidence["from_mode"] == "twin"
     p4 = pendulum.gate("P4")
@@ -112,7 +117,8 @@ def test_a_twin_fault_through_the_whole_dat_turns_the_verdict_red(gate):
     run_acceptance_test(("pendulum_can11/servo", "servo"), robot=PA.driver("pendulum_can11/servo", "twin"))
     planned = gate if gate.startswith("P") else f"servo.{gate}"
     result = run_acceptance_test(("pendulum_can11", "pendulum"), robot=PA.driver("pendulum_can11", "twin", faults=[gate]), save=False)
-    failed = [g for g in result.gates if g.status == "fail"]
+    # An isolated child failure is carried into the final report after ticking the local tree.
+    failed = [g for g in result.gates if g.status == "fail" and "from" not in g.evidence]
     assert result.verdict == "red" and failed
     first = failed[0]
     assert G.STAGES.index(first.stage) <= G.STAGES.index(result.gate(planned).stage)
