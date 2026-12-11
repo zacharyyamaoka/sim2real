@@ -532,13 +532,41 @@ def _is_serial(value: str) -> bool:
     return value.isdigit() and len(value) >= 8
 
 
+def capture_serials(track: Mapping[str, Any] | None) -> tuple[list[str] | None, str]:
+    """The physical serials the recorder stored for the session a track was read from: each ``<session>/cameras/*.stamps.npz``'s
+    `serial` field (bam_rack_twin.hardware.record writes the RealSense's own serial there), and where they came from. None when no
+    capture with a serial is readable. A twin track (session ``twin (...)``) carries its simulated camera in `capture` instead."""
+    track = track or {}
+    session = str(track.get("session") or "")
+    if session.startswith("twin"):  # twin_s3_track: no recording; its camera stand-in is the station's D405 by construction
+        serials = list((track.get("capture") or {}).get("serials") or [])
+        return (sorted({str(x) for x in serials}) or None), "twin stand-in (no recording)"
+    folder = Path(session) / "cameras" if session else None
+    if folder is None or not folder.is_dir():
+        return None, f"no capture folder at {folder}"
+    found = set()
+    for stamps in sorted(folder.glob("*.stamps.npz")):
+        try:
+            with np.load(stamps, allow_pickle=False) as data:
+                if "serial" in data.files and str(data["serial"]).strip():
+                    found.add(str(data["serial"]).strip())
+        except (OSError, ValueError):
+            continue
+    return (sorted(found) or None), f"{folder}/*.stamps.npz serial"
+
+
 def camera_track_identity(st: Station, track: Mapping[str, Any] | None) -> tuple[list[dict], dict]:
-    """Whether a camera track is THIS station's: its recorded CAN id and its recorded physical camera serial against the station's of
-    record. Four cases (evidence `case`): `wrong_station` (another CAN id, or another camera's serial: FAIL), `missing` (no CAN id or
-    no serial: not_run, never a pass), `label` (a camera name, not a serial: cannot prove which camera saw it, partial), and
-    `station_serial` (this CAN id and this station's own serial: may pass).
-    WHY (2026-12-11, the roadmap coordinator's finding at 58968c6, Zach's): the S3 judge passed CAN 15's track relabelled with the
-    shoulder D405's serial, with can_id 11, and with neither; a sign proven on another station's camera proves nothing here."""
+    """Whether a camera track is THIS station's: its CAN id, its camera serial, and the physical serial its session's capture
+    recorded (capture_serials), against the station's of record. Cases (evidence `case`):
+    - `wrong_station`: another CAN id, or the track names another camera's serial -> FAIL;
+    - `capture_contradicts_label`: the capture the track was read from recorded a different serial than the track names -> FAIL;
+    - `missing`: no CAN id or no camera serial on the track -> not_run, never a pass;
+    - `no_capture`: no readable capture serial backs the track's serial -> not_run, never a pass;
+    - `label`: the track names its camera by a label, not a serial -> partial (cannot prove which camera saw the link);
+    - `station_serial`: this CAN id, and this station's own D405 serial both named and recorded by the capture -> may pass.
+    WHY (2026-12-11): the roadmap coordinator found 58968c6's S3 passing CAN 15's track under the shoulder D405's serial, can_id 11,
+    or neither; Zach then forged the three real 12-02 shoulder tracks (can_id -> 15, and can_id + serial -> the wrist's) and both passed.
+    A row label alone proves nothing: the recorder's own stamps.npz serial is the physical evidence."""
     track = track or {}
     can_id, serial = track.get("can_id"), track.get("serial")
     serial = None if serial is None or str(serial).strip() == "" else str(serial).strip()
@@ -546,32 +574,40 @@ def camera_track_identity(st: Station, track: Mapping[str, Any] | None) -> tuple
         can_id = None if can_id is None or str(can_id).strip() == "" else int(can_id)
     except (TypeError, ValueError):
         can_id = str(can_id)
-    found = {"can_id": can_id, "serial": serial, "station_can_id": st.can_id, "station_serial": st.camera_serial,
-             "source": st.sources.get("camera_serial")}
-    if can_id is None:
-        id_m = measurement("track CAN id == this station's", None, outcome="not_run")
+    captured, capture_source = capture_serials(track)
+    found = {"can_id": can_id, "serial": serial, "capture_serials": captured, "capture_source": capture_source,
+             "station_can_id": st.can_id, "station_serial": st.camera_serial, "source": st.sources.get("camera_serial")}
+    name_id, name_cam = "track CAN id == this station's", "track camera serial == this station's D405"
+    name_cap = "capture's recorded serial (stamps.npz) == the track's camera serial"
+    id_m = (measurement(name_id, None, outcome="not_run") if can_id is None else measurement(name_id, can_id == st.can_id))
+    labelled = serial is not None and _is_serial(serial)
+    if serial is None or st.camera_serial is None or not labelled:
+        cam_m = measurement(name_cam, serial, outcome="not_run")  # missing, or a label: unprovable, never a pass
     else:
-        id_m = measurement("track CAN id == this station's", can_id == st.can_id)
-    if serial is None or st.camera_serial is None:
-        cam_m = measurement("track camera serial == this station's D405", serial, outcome="not_run")
-    elif _is_serial(serial):
-        cam_m = measurement("track camera serial == this station's D405", serial == st.camera_serial)
+        cam_m = measurement(name_cam, serial == st.camera_serial)
+    if not labelled or captured is None:
+        cap_m = measurement(name_cap, captured, outcome="not_run")
     else:
-        cam_m = measurement("track camera serial == this station's D405", serial, outcome="not_run")  # a label: unprovable, never a pass
-    if "fail" in (id_m["outcome"], cam_m["outcome"]):
-        case, reason = "wrong_station", ("the track was recorded for CAN %s, not this station's CAN %s" % (can_id, st.can_id)
-                                         if id_m["outcome"] == "fail" else
-                                         f"the track's camera {serial} is not this station's D405 {st.camera_serial}: another station's view")
+        cap_m = measurement(name_cap, serial in captured)
+    if id_m["outcome"] == "fail":
+        case, reason = "wrong_station", f"the track was recorded for CAN {can_id}, not this station's CAN {st.can_id}"
+    elif cam_m["outcome"] == "fail":
+        case, reason = "wrong_station", f"the track's camera {serial} is not this station's D405 {st.camera_serial}: another station's view"
+    elif cap_m["outcome"] == "fail":
+        case, reason = "capture_contradicts_label", (f"the track names camera {serial} but its capture recorded {', '.join(captured)} "
+                                                     f"({capture_source}): the label is not what was recorded")
     elif st.camera_serial is None:
         case, reason = "missing", f"CAN {st.can_id} has no camera of record: no serial to hold the track to"
     elif can_id is None or serial is None:
         case, reason = "missing", "the track records no " + " and no ".join(
             n for n, v in (("CAN id", can_id), ("camera serial", serial)) if v is None) + ": missing evidence never passes"
-    elif not _is_serial(serial):
+    elif not labelled:
         case, reason = "label", f"the track names its camera {serial!r}, a label and not a physical serial: it cannot prove which camera saw the link"
+    elif captured is None:
+        case, reason = "no_capture", f"no recorded capture serial backs the track's camera {serial} ({capture_source}): a label alone never passes"
     else:
-        case, reason = "station_serial", f"CAN {st.can_id}'s own D405 {st.camera_serial}"
-    return [id_m, cam_m], {**found, "case": case, "reason": reason}
+        case, reason = "station_serial", f"CAN {st.can_id}'s own D405 {st.camera_serial}, named by the track and recorded by its capture"
+    return [id_m, cam_m, cap_m], {**found, "case": case, "reason": reason}
 
 
 def _with_identity(st: Station, track: Mapping[str, Any] | None, out: dict) -> dict:
@@ -580,11 +616,11 @@ def _with_identity(st: Station, track: Mapping[str, Any] | None, out: dict) -> d
     checks, identity = camera_track_identity(st, track)
     if out["status"] == "not_run":
         out["evidence"]["identity"] = identity
-        if identity["case"] == "wrong_station":  # another station's track is a fail whatever else it lacks
+        if identity["case"] in ("wrong_station", "capture_contradicts_label"):  # another station's track fails whatever else it lacks
             return answer(checks, {**out["evidence"], "identity": identity})
         return out
     judged = answer([*out["measurements"], *checks], {**out["evidence"], "identity": identity})
-    if identity["case"] == "missing" and judged["status"] != "fail":
+    if identity["case"] in ("missing", "no_capture") and judged["status"] != "fail":
         # WHY not_run and not partial: with no CAN id or serial nothing says this track was taken on this station at all, so the gate
         # was not run here; a label (case `label`) at least names a camera, so it stays partial
         judged["status"] = "not_run"
@@ -2434,7 +2470,8 @@ def twin_s3_track(st: Station, faults: Iterable[str] = ()) -> dict:
                          "q_rad": float(q[i]), "qd_rad_s": float(qd[i])})
         wall += float(t[-1]) + 2.0
     return {"schema": "rack-camera-track/1", "session": f"twin ({', '.join(sorted(faults)) or 'nominal'})", "serial": st.camera_serial,
-            "can_id": st.can_id, "method": "twin: the physical angle as the camera stand-in", "reference": "none (a single tag: no plumb)",
+            "can_id": st.can_id, "method": "twin: the physical angle as the camera stand-in",
+            "capture": {"serials": [st.camera_serial] if st.camera_serial else [], "source": "the twin's camera stand-in is the station's D405"}, "reference": "none (a single tag: no plumb)",
             "frames_with_tags": len(rows), "rows": rows}
 
 
@@ -2921,7 +2958,7 @@ if __name__ == "__main__":
     raise SystemExit(_main())
 
 
-__all__ = ["S3_PLAN_CAN15", "S3_PLAN_CAN15_PATH", "twin_s3_track", "P5_PLAN_CAN15", "P5_PLAN_CAN15_PATH", "twin_p5_session", "p5_fraction", "SWEEP_HOME", "judge_sweep_homes", "sweep_home", "triangle_targets", "REASSEMBLED_UTC", "judge_thermal_run", "judge_crash_recovery", "camera_fit", "camera_track_identity", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
+__all__ = ["S3_PLAN_CAN15", "S3_PLAN_CAN15_PATH", "twin_s3_track", "P5_PLAN_CAN15", "P5_PLAN_CAN15_PATH", "twin_p5_session", "p5_fraction", "SWEEP_HOME", "judge_sweep_homes", "sweep_home", "triangle_targets", "REASSEMBLED_UTC", "judge_thermal_run", "judge_crash_recovery", "camera_fit", "capture_serials", "camera_track_identity", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
            "judge_staircase_homes", "staircase_holds", "staircase_targets", "write_session", "PendulumAcceptance", "RackSource", "SLOTS", "Station", "TwinSource", "TwinStation", "answer",
            "driver", "judge_bus", "judge_config", "judge_faults", "judge_gravity", "judge_hanging_zero", "judge_homing", "judge_identity",
            "judge_ready", "judge_servo_gates", "judge_sign", "judge_stamped_state", "judge_thermal", "judge_tracking", "measurement",
