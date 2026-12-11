@@ -2120,8 +2120,10 @@ S3_PLAN_CAN15: dict[str, Any] = {
 S3_PLAN_CAN15_PATH = f"{LANE_D}/plans/dat_s3_can15.json"
 CAMERA_TRACK = f"{LANE_D}/camera_track.py"
 SIM2REAL_PYTHON = "/home/bam/bam_ws/src/core/sim2real/.venv/bin/python"
-# the DAT runner beside sim2real (this module's docstring: robot_skills, robot_bt, robot_diagnostics, robot_metrics are not in its .venv)
-JUDGE_ENV = ("env -u VIRTUAL_ENV PYTHONPATH=/home/bam/bam_ws/src/core/sim2real/src:/home/bam/bam_ws/src/core/robot_skills/src:"
+# the DAT runner beside sim2real (this module's docstring: robot_skills, robot_bt, robot_diagnostics, robot_metrics are not in its .venv).
+# WHY a pinned sim2real (git archive of 58968c6, the first commit carrying CAN 15's S3) and not the main checkout's src: that checkout's
+# local main had diverged from origin/main on 2026-12-11 (9 local / 70 remote commits), so it lacked this judge's camera sign
+JUDGE_ENV = ("env -u VIRTUAL_ENV PYTHONPATH=/archive/datasets/bam_rig/rack_2026-12-11/sim2real_58968c6/src:/home/bam/bam_ws/src/core/robot_skills/src:"
              "/home/bam/bam_ws/src/core/robot_bt/src:/home/bam/bam_ws/src/core/robot_diagnostics/src:/home/bam/robot_metrics/src")
 
 
