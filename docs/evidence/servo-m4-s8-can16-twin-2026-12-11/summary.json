@@ -1,0 +1,158 @@
+{
+  "gate": "S8",
+  "status": "pass",
+  "worst_frame_error_deg": 0.1494820760325652,
+  "runs": [
+    {
+      "seed": 0,
+      "off_s": 0.2,
+      "status": "pass",
+      "boot": "REBOOTED",
+      "boot_code": "CounterDropped",
+      "lost_turns": -2.0,
+      "frame_error_deg": 0.13691418695759808,
+      "truth_output_minus_joint_deg": -0.13333900798132964,
+      "homes": [
+        [
+          "re_reference"
+        ],
+        [
+          "pick_turn"
+        ]
+      ],
+      "elapsed_s": 42.258
+    },
+    {
+      "seed": 1,
+      "off_s": 2.0,
+      "status": "pass",
+      "boot": "REBOOTED",
+      "boot_code": "CounterDropped",
+      "lost_turns": -4.0,
+      "frame_error_deg": 0.06454673994446627,
+      "truth_output_minus_joint_deg": -0.050797010778605094,
+      "homes": [
+        [
+          "re_reference"
+        ],
+        [
+          "pick_turn"
+        ]
+      ],
+      "elapsed_s": 42.258
+    },
+    {
+      "seed": 2,
+      "off_s": 30.0,
+      "status": "pass",
+      "boot": "REBOOTED",
+      "boot_code": "CounterDropped",
+      "lost_turns": -1.0,
+      "frame_error_deg": 0.12638471039505442,
+      "truth_output_minus_joint_deg": -0.11766045339767806,
+      "homes": [
+        [
+          "re_reference"
+        ],
+        [
+          "pick_turn"
+        ]
+      ],
+      "elapsed_s": 42.266
+    },
+    {
+      "seed": 3,
+      "off_s": 600.0,
+      "status": "pass",
+      "boot": "REBOOTED",
+      "boot_code": "CounterDropped",
+      "lost_turns": -1.0,
+      "frame_error_deg": 0.1494820760325652,
+      "truth_output_minus_joint_deg": -0.12616277326653694,
+      "homes": [
+        [
+          "re_reference"
+        ],
+        [
+          "pick_turn"
+        ]
+      ],
+      "elapsed_s": 42.258
+    },
+    {
+      "seed": 4,
+      "off_s": 4000.0,
+      "status": "pass",
+      "boot": "REBOOTED",
+      "boot_code": "CounterDropped",
+      "lost_turns": 7.0,
+      "frame_error_deg": 0.13154726862997432,
+      "truth_output_minus_joint_deg": -0.12331713139269644,
+      "homes": [
+        [
+          "re_reference"
+        ],
+        [
+          "pick_turn"
+        ]
+      ],
+      "elapsed_s": 42.258
+    }
+  ],
+  "controls": {
+    "false_same_boot": "fail",
+    "counter_survives": "fail",
+    "stale_zero": "fail",
+    "slipped_origin": "fail",
+    "different_board": "fail"
+  },
+  "replug_control": {
+    "seed": 0,
+    "verdict": "SAME_BOOT",
+    "preflight": "SUCCESS",
+    "re_homes": 0,
+    "frame_error_deg": 0.13930969740805804,
+    "ok": true
+  },
+  "acceptance_file": "/home/bam/.local/share/robot_acceptance_twin/can16-bench-rotor/2026-12-11T03-59-24.380355Z.json",
+  "provenance": {
+    "bench_rotor_s8.py": {
+      "sha256": "cfb8907cb0143f4e2c5bea7c24ccbcccf4fe2433a4ac0449fc6d837a26ebad35",
+      "repo_head": "3a732a249e320f4468f74dbcc90f14e276add84e",
+      "tracked": false
+    },
+    "bench_rotor_m2.py": {
+      "sha256": "59ddfa77915e6ea60909324e52e921f804b2e9fb1bf1bf4af580eb534aebf4f5",
+      "tracked": false,
+      "note": "Servo M2's in-flight file (sim2real-cf), imported read-only"
+    },
+    "moteus_servo.boot_stamp": {
+      "repo": "bam_dev_pkgs",
+      "ref": "origin/main",
+      "commit": "db442b828af7c9d749e34d156fefde1e59ce3ec7",
+      "blob": "6d1dab885c11a61e22bb5532f66eb542b435cb1d",
+      "path": "src/core/mdp/agent/actuators/moteus_servo/src/moteus_servo/boot_stamp.py"
+    },
+    "driver_moteus": {
+      "path": "/home/bam/driver_moteus/src/driver_moteus",
+      "head": "ce449e2a474ad7fa198cc4677736d8fe49b88c23",
+      "dirty_files": 1
+    },
+    "robot_skills": {
+      "path": "/home/bam/bam_ws/src/core/robot_skills/src/robot_skills",
+      "head": "5dbc2b72dc451e5abe2cc3cf43c3e2987293aa5e",
+      "dirty_files": 22
+    },
+    "robot_bt": {
+      "path": "/home/bam/bam_ws/src/core/robot_bt/src/robot_bt",
+      "head": "0273bfa20e9275f2d93621a713dcf9beed0d3af7",
+      "dirty_files": 0
+    },
+    "robot_diagnostics": {
+      "path": "/home/bam/bam_ws/src/core/robot_diagnostics/src/robot_diagnostics",
+      "head": "ab262dbb82b7639b21bf32afc14df2a4ce903487",
+      "dirty_files": 0
+    },
+    "python": "3.14.6"
+  }
+}

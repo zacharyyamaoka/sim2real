@@ -1,0 +1,2472 @@
+[
+  {
+    "status": "pass",
+    "evidence": {
+      "boot": "REBOOTED",
+      "preflight": "SUCCESS",
+      "elapsed_s": 42.258
+    },
+    "measurements": [
+      {
+        "name": "reboot detected",
+        "value": true,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "pass"
+      },
+      {
+        "name": "PreflightCheck",
+        "value": true,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "pass"
+      },
+      {
+        "name": "|joint - camera| after bring-up",
+        "value": 0.136914,
+        "unit": "deg",
+        "low": null,
+        "high": 1.0,
+        "outcome": "pass"
+      }
+    ],
+    "seed": 0,
+    "off_s": 0.2,
+    "fault": null,
+    "elapsed_s": 42.258,
+    "travel_rad": 2.353,
+    "first_bringup": "SUCCESS",
+    "boot_decision": {
+      "verdict": "REBOOTED",
+      "code": "CounterDropped",
+      "message": "the counter dropped from 7676 to 0 ms: the board rebooted",
+      "elapsed_s": 5.217999999993481,
+      "expected_ms": 12893.99999999348,
+      "residual_ms": -12893.99999999348,
+      "tolerance_ms": 72.17999999993481,
+      "clock": "boottime"
+    },
+    "stamp_before": {
+      "schema": "boot-stamp/1",
+      "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+      "uptime_ms": 12694,
+      "host_wall_s": 1797000012.694,
+      "host_boottime_s": 86412.694,
+      "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+      "round_trip_s": 0.0,
+      "counter_bits": 32,
+      "subject": "twin/can16"
+    },
+    "stamp_after": {
+      "schema": "boot-stamp/1",
+      "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+      "uptime_ms": 0,
+      "host_wall_s": 1797000012.894,
+      "host_boottime_s": 86412.894,
+      "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+      "round_trip_s": 0.0,
+      "counter_bits": 32,
+      "subject": "twin/can16"
+    },
+    "before_cut": {
+      "frame_error_deg": 0.1460824045601949,
+      "camera_rad": -0.021814104129494652,
+      "encoder_joint_rad": -0.019264485190688872,
+      "truth_output_minus_joint_deg": -0.13495526217978063,
+      "truth_rotor_minus_joint_deg": -0.0022815101216996266
+    },
+    "after": {
+      "frame_error_deg": 0.13691418695759808,
+      "camera_rad": -0.021682414820046625,
+      "encoder_joint_rad": -0.01929281146494546,
+      "truth_output_minus_joint_deg": -0.13333900798132964,
+      "truth_rotor_minus_joint_deg": -0.0006571019621188713
+    },
+    "sim_validity": {
+      "stale_frame_jump_deg": -71.999,
+      "lost_rotor_turns": -2.0,
+      "board_counter_restarted": true,
+      "board_boots": 2,
+      "plant_boots": 2,
+      "camera_still_rad": 2.312845
+    },
+    "events": [
+      {
+        "event": "boot check",
+        "t_s": 0.0,
+        "verdict": "UNKNOWN",
+        "classify_boot": {
+          "verdict": "UNKNOWN",
+          "code": "NoRecord",
+          "message": "no earlier read of this board to compare with",
+          "elapsed_s": null,
+          "expected_ms": null,
+          "residual_ms": null,
+          "tolerance_ms": null,
+          "clock": ""
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000000.0,
+          "host_boottime_s": 86400.0,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": null
+      },
+      {
+        "event": "boot check",
+        "t_s": 0.0,
+        "verdict": "UNKNOWN",
+        "classify_boot": {
+          "verdict": "UNKNOWN",
+          "code": "NoRecord",
+          "message": "no earlier read of this board to compare with",
+          "elapsed_s": null,
+          "expected_ms": null,
+          "residual_ms": null,
+          "tolerance_ms": null,
+          "clock": ""
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000000.0,
+          "host_boottime_s": 86400.0,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": null
+      },
+      {
+        "event": "boot check",
+        "t_s": 0.0,
+        "verdict": "UNKNOWN",
+        "classify_boot": {
+          "verdict": "UNKNOWN",
+          "code": "NoRecord",
+          "message": "no earlier read of this board to compare with",
+          "elapsed_s": null,
+          "expected_ms": null,
+          "residual_ms": null,
+          "tolerance_ms": null,
+          "clock": ""
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000000.0,
+          "host_boottime_s": 86400.0,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": null
+      },
+      {
+        "event": "home",
+        "verdict": "UNKNOWN",
+        "plan": [
+          "re_reference"
+        ],
+        "took_s": 7.676,
+        "dwells": 4,
+        "moved": true,
+        "offset_rad": 0.0003605105887676688,
+        "ready": true
+      },
+      {
+        "event": "boot check",
+        "t_s": 7.676,
+        "verdict": "SAME_BOOT",
+        "classify_boot": {
+          "verdict": "SAME_BOOT",
+          "code": "SameBoot",
+          "message": "counter advanced 0 ms over 0 ms of host time (residual +0.0 ms, tolerance 20.0 ms): the board kept power",
+          "elapsed_s": 0.0,
+          "expected_ms": 7676.0,
+          "residual_ms": 0.0,
+          "tolerance_ms": 20.0,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 7676,
+          "host_wall_s": 1797000007.676,
+          "host_boottime_s": 86407.676,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 7676,
+          "host_wall_s": 1797000007.676,
+          "host_boottime_s": 86407.676,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "PreflightCheck",
+        "status": "SUCCESS",
+        "blackboard": {
+          "homed": true,
+          "board_boot": "UNKNOWN",
+          "power_cycle_flag": null,
+          "electrical_checked": true,
+          "warmed_up": false
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 12.894,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 7676 to 0 ms: the board rebooted",
+          "elapsed_s": 5.217999999993481,
+          "expected_ms": 12893.99999999348,
+          "residual_ms": -12893.99999999348,
+          "tolerance_ms": 72.17999999993481,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000012.894,
+          "host_boottime_s": 86412.894,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 7676,
+          "host_wall_s": 1797000007.676,
+          "host_boottime_s": 86407.676,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 12.894,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 7676 to 0 ms: the board rebooted",
+          "elapsed_s": 5.217999999993481,
+          "expected_ms": 12893.99999999348,
+          "residual_ms": -12893.99999999348,
+          "tolerance_ms": 72.17999999993481,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000012.894,
+          "host_boottime_s": 86412.894,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 7676,
+          "host_wall_s": 1797000007.676,
+          "host_boottime_s": 86407.676,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 12.894,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 7676 to 0 ms: the board rebooted",
+          "elapsed_s": 5.217999999993481,
+          "expected_ms": 12893.99999999348,
+          "residual_ms": -12893.99999999348,
+          "tolerance_ms": 72.17999999993481,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000012.894,
+          "host_boottime_s": 86412.894,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 7676,
+          "host_wall_s": 1797000007.676,
+          "host_boottime_s": 86407.676,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 12.894,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 7676 to 0 ms: the board rebooted",
+          "elapsed_s": 5.217999999993481,
+          "expected_ms": 12893.99999999348,
+          "residual_ms": -12893.99999999348,
+          "tolerance_ms": 72.17999999993481,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000012.894,
+          "host_boottime_s": 86412.894,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 7676,
+          "host_wall_s": 1797000007.676,
+          "host_boottime_s": 86407.676,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "home",
+        "verdict": "REBOOTED",
+        "plan": [
+          "pick_turn"
+        ],
+        "took_s": 0.6,
+        "turn": 3,
+        "residual_rad": 0.001611219640982764,
+        "moved": false,
+        "ready": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.1,
+        "peak_tracking_error_deg": 1.4168,
+        "returned_deg": 0.6106,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.25,
+        "peak_tracking_error_deg": 1.6652,
+        "returned_deg": 0.9327,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.5,
+        "peak_tracking_error_deg": 1.6922,
+        "returned_deg": 1.0275,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.75,
+        "peak_tracking_error_deg": 1.6918,
+        "returned_deg": 1.0499,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 1.0,
+        "peak_tracking_error_deg": 1.7018,
+        "returned_deg": 1.057,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "boot check",
+        "t_s": 55.152,
+        "verdict": "SAME_BOOT",
+        "classify_boot": {
+          "verdict": "SAME_BOOT",
+          "code": "SameBoot",
+          "message": "counter advanced 41658 ms over 41658 ms of host time (residual +0.0 ms, tolerance 436.6 ms): the board kept power",
+          "elapsed_s": 41.6579999999085,
+          "expected_ms": 42256.9999999085,
+          "residual_ms": 9.150244295597076e-08,
+          "tolerance_ms": 436.579999999085,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 42257,
+          "host_wall_s": 1797000055.152,
+          "host_boottime_s": 86455.1519999999,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 599,
+          "host_wall_s": 1797000013.494,
+          "host_boottime_s": 86413.49399999999,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "power cycle acknowledged",
+        "t_s": 55.152
+      },
+      {
+        "event": "PreflightCheck",
+        "status": "SUCCESS",
+        "blackboard": {
+          "homed": true,
+          "board_boot": "REBOOTED",
+          "power_cycle_flag": false,
+          "electrical_checked": true,
+          "warmed_up": false
+        }
+      }
+    ]
+  },
+  {
+    "status": "pass",
+    "evidence": {
+      "boot": "REBOOTED",
+      "preflight": "SUCCESS",
+      "elapsed_s": 42.258
+    },
+    "measurements": [
+      {
+        "name": "reboot detected",
+        "value": true,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "pass"
+      },
+      {
+        "name": "PreflightCheck",
+        "value": true,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "pass"
+      },
+      {
+        "name": "|joint - camera| after bring-up",
+        "value": 0.064547,
+        "unit": "deg",
+        "low": null,
+        "high": 1.0,
+        "outcome": "pass"
+      }
+    ],
+    "seed": 1,
+    "off_s": 2.0,
+    "fault": null,
+    "elapsed_s": 42.258,
+    "travel_rad": 2.192,
+    "first_bringup": "SUCCESS",
+    "boot_decision": {
+      "verdict": "REBOOTED",
+      "code": "CounterDropped",
+      "message": "the counter dropped from 6888 to 0 ms: the board rebooted",
+      "elapsed_s": 6.856999999989057,
+      "expected_ms": 13744.999999989057,
+      "residual_ms": -13744.999999989057,
+      "tolerance_ms": 88.56999999989057,
+      "clock": "boottime"
+    },
+    "stamp_before": {
+      "schema": "boot-stamp/1",
+      "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+      "uptime_ms": 11744,
+      "host_wall_s": 1797000011.745,
+      "host_boottime_s": 86411.745,
+      "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+      "round_trip_s": 0.0,
+      "counter_bits": 32,
+      "subject": "twin/can16"
+    },
+    "stamp_after": {
+      "schema": "boot-stamp/1",
+      "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+      "uptime_ms": 0,
+      "host_wall_s": 1797000013.745,
+      "host_boottime_s": 86413.745,
+      "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+      "round_trip_s": 0.0,
+      "counter_bits": 32,
+      "subject": "twin/can16"
+    },
+    "before_cut": {
+      "frame_error_deg": 0.05777925139833117,
+      "camera_rad": -0.01896706926531605,
+      "encoder_joint_rad": -0.017958631089077633,
+      "truth_output_minus_joint_deg": -0.048619524863255284,
+      "truth_rotor_minus_joint_deg": 0.007949975022003725
+    },
+    "after": {
+      "frame_error_deg": 0.06454673994446627,
+      "camera_rad": -0.019137092506767015,
+      "encoder_joint_rad": -0.018010539373307537,
+      "truth_output_minus_joint_deg": -0.050797010778605094,
+      "truth_rotor_minus_joint_deg": 0.005761758428425839
+    },
+    "sim_validity": {
+      "stale_frame_jump_deg": -144.001,
+      "lost_rotor_turns": -4.0,
+      "board_counter_restarted": true,
+      "board_boots": 2,
+      "plant_boots": 2,
+      "camera_still_rad": 2.155471
+    },
+    "events": [
+      {
+        "event": "boot check",
+        "t_s": 0.0,
+        "verdict": "UNKNOWN",
+        "classify_boot": {
+          "verdict": "UNKNOWN",
+          "code": "NoRecord",
+          "message": "no earlier read of this board to compare with",
+          "elapsed_s": null,
+          "expected_ms": null,
+          "residual_ms": null,
+          "tolerance_ms": null,
+          "clock": ""
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000000.0,
+          "host_boottime_s": 86400.0,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": null
+      },
+      {
+        "event": "boot check",
+        "t_s": 0.0,
+        "verdict": "UNKNOWN",
+        "classify_boot": {
+          "verdict": "UNKNOWN",
+          "code": "NoRecord",
+          "message": "no earlier read of this board to compare with",
+          "elapsed_s": null,
+          "expected_ms": null,
+          "residual_ms": null,
+          "tolerance_ms": null,
+          "clock": ""
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000000.0,
+          "host_boottime_s": 86400.0,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": null
+      },
+      {
+        "event": "boot check",
+        "t_s": 0.0,
+        "verdict": "UNKNOWN",
+        "classify_boot": {
+          "verdict": "UNKNOWN",
+          "code": "NoRecord",
+          "message": "no earlier read of this board to compare with",
+          "elapsed_s": null,
+          "expected_ms": null,
+          "residual_ms": null,
+          "tolerance_ms": null,
+          "clock": ""
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000000.0,
+          "host_boottime_s": 86400.0,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": null
+      },
+      {
+        "event": "home",
+        "verdict": "UNKNOWN",
+        "plan": [
+          "re_reference"
+        ],
+        "took_s": 6.888,
+        "dwells": 4,
+        "moved": true,
+        "offset_rad": 0.00028759457230789764,
+        "ready": true
+      },
+      {
+        "event": "boot check",
+        "t_s": 6.888,
+        "verdict": "SAME_BOOT",
+        "classify_boot": {
+          "verdict": "SAME_BOOT",
+          "code": "SameBoot",
+          "message": "counter advanced 0 ms over 0 ms of host time (residual +0.0 ms, tolerance 20.0 ms): the board kept power",
+          "elapsed_s": 0.0,
+          "expected_ms": 6888.0,
+          "residual_ms": 0.0,
+          "tolerance_ms": 20.0,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 6888,
+          "host_wall_s": 1797000006.888,
+          "host_boottime_s": 86406.888,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 6888,
+          "host_wall_s": 1797000006.888,
+          "host_boottime_s": 86406.888,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "PreflightCheck",
+        "status": "SUCCESS",
+        "blackboard": {
+          "homed": true,
+          "board_boot": "UNKNOWN",
+          "power_cycle_flag": null,
+          "electrical_checked": true,
+          "warmed_up": false
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 13.745,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 6888 to 0 ms: the board rebooted",
+          "elapsed_s": 6.856999999989057,
+          "expected_ms": 13744.999999989057,
+          "residual_ms": -13744.999999989057,
+          "tolerance_ms": 88.56999999989057,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000013.745,
+          "host_boottime_s": 86413.745,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 6888,
+          "host_wall_s": 1797000006.888,
+          "host_boottime_s": 86406.888,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 13.745,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 6888 to 0 ms: the board rebooted",
+          "elapsed_s": 6.856999999989057,
+          "expected_ms": 13744.999999989057,
+          "residual_ms": -13744.999999989057,
+          "tolerance_ms": 88.56999999989057,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000013.745,
+          "host_boottime_s": 86413.745,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 6888,
+          "host_wall_s": 1797000006.888,
+          "host_boottime_s": 86406.888,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 13.745,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 6888 to 0 ms: the board rebooted",
+          "elapsed_s": 6.856999999989057,
+          "expected_ms": 13744.999999989057,
+          "residual_ms": -13744.999999989057,
+          "tolerance_ms": 88.56999999989057,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000013.745,
+          "host_boottime_s": 86413.745,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 6888,
+          "host_wall_s": 1797000006.888,
+          "host_boottime_s": 86406.888,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 13.745,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 6888 to 0 ms: the board rebooted",
+          "elapsed_s": 6.856999999989057,
+          "expected_ms": 13744.999999989057,
+          "residual_ms": -13744.999999989057,
+          "tolerance_ms": 88.56999999989057,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000013.745,
+          "host_boottime_s": 86413.745,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 6888,
+          "host_wall_s": 1797000006.888,
+          "host_boottime_s": 86406.888,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "home",
+        "verdict": "REBOOTED",
+        "plan": [
+          "pick_turn"
+        ],
+        "took_s": 0.6,
+        "turn": 3,
+        "residual_rad": 0.0006548807080597463,
+        "moved": false,
+        "ready": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.1,
+        "peak_tracking_error_deg": 1.3638,
+        "returned_deg": 0.5691,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.25,
+        "peak_tracking_error_deg": 1.5966,
+        "returned_deg": 0.8766,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.5,
+        "peak_tracking_error_deg": 1.63,
+        "returned_deg": 0.9679,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.75,
+        "peak_tracking_error_deg": 1.662,
+        "returned_deg": 0.9893,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 1.0,
+        "peak_tracking_error_deg": 1.6911,
+        "returned_deg": 0.9947,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "boot check",
+        "t_s": 56.003,
+        "verdict": "SAME_BOOT",
+        "classify_boot": {
+          "verdict": "SAME_BOOT",
+          "code": "SameBoot",
+          "message": "counter advanced 41657 ms over 41658 ms of host time (residual -1.0 ms, tolerance 436.6 ms): the board kept power",
+          "elapsed_s": 41.657999999893946,
+          "expected_ms": 42257.999999893946,
+          "residual_ms": -0.9999998939456418,
+          "tolerance_ms": 436.57999999893946,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 42257,
+          "host_wall_s": 1797000056.003,
+          "host_boottime_s": 86456.0029999999,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 600,
+          "host_wall_s": 1797000014.345,
+          "host_boottime_s": 86414.345,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "power cycle acknowledged",
+        "t_s": 56.003
+      },
+      {
+        "event": "PreflightCheck",
+        "status": "SUCCESS",
+        "blackboard": {
+          "homed": true,
+          "board_boot": "REBOOTED",
+          "power_cycle_flag": false,
+          "electrical_checked": true,
+          "warmed_up": false
+        }
+      }
+    ]
+  },
+  {
+    "status": "pass",
+    "evidence": {
+      "boot": "REBOOTED",
+      "preflight": "SUCCESS",
+      "elapsed_s": 42.266
+    },
+    "measurements": [
+      {
+        "name": "reboot detected",
+        "value": true,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "pass"
+      },
+      {
+        "name": "PreflightCheck",
+        "value": true,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "pass"
+      },
+      {
+        "name": "|joint - camera| after bring-up",
+        "value": 0.126385,
+        "unit": "deg",
+        "low": null,
+        "high": 1.0,
+        "outcome": "pass"
+      }
+    ],
+    "seed": 2,
+    "off_s": 30.0,
+    "fault": null,
+    "elapsed_s": 42.266,
+    "travel_rad": -1.0327,
+    "first_bringup": "SUCCESS",
+    "boot_decision": {
+      "verdict": "REBOOTED",
+      "code": "CounterDropped",
+      "message": "the counter dropped from 8013 to 0 ms: the board rebooted",
+      "elapsed_s": 33.69899999999325,
+      "expected_ms": 41711.99999999325,
+      "residual_ms": -41711.99999999325,
+      "tolerance_ms": 356.9899999999325,
+      "clock": "boottime"
+    },
+    "stamp_before": {
+      "schema": "boot-stamp/1",
+      "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+      "uptime_ms": 11711,
+      "host_wall_s": 1797000011.712,
+      "host_boottime_s": 86411.712,
+      "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+      "round_trip_s": 0.0,
+      "counter_bits": 32,
+      "subject": "twin/can16"
+    },
+    "stamp_after": {
+      "schema": "boot-stamp/1",
+      "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+      "uptime_ms": 0,
+      "host_wall_s": 1797000041.712,
+      "host_boottime_s": 86441.712,
+      "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+      "round_trip_s": 0.0,
+      "counter_bits": 32,
+      "subject": "twin/can16"
+    },
+    "before_cut": {
+      "frame_error_deg": 0.12549528262903692,
+      "camera_rad": -0.02135178337564332,
+      "encoder_joint_rad": -0.01916147749804578,
+      "truth_output_minus_joint_deg": -0.11574247174610465,
+      "truth_rotor_minus_joint_deg": 0.004021467722819506
+    },
+    "after": {
+      "frame_error_deg": 0.12638471039505442,
+      "camera_rad": -0.021313261649241674,
+      "encoder_joint_rad": -0.01910743232866847,
+      "truth_output_minus_joint_deg": -0.11766045339767806,
+      "truth_rotor_minus_joint_deg": 0.002090893590879897
+    },
+    "sim_validity": {
+      "stale_frame_jump_deg": -36.002,
+      "lost_rotor_turns": -1.0,
+      "board_counter_restarted": true,
+      "board_boots": 2,
+      "plant_boots": 2,
+      "camera_still_rad": -1.027228
+    },
+    "events": [
+      {
+        "event": "boot check",
+        "t_s": 0.0,
+        "verdict": "UNKNOWN",
+        "classify_boot": {
+          "verdict": "UNKNOWN",
+          "code": "NoRecord",
+          "message": "no earlier read of this board to compare with",
+          "elapsed_s": null,
+          "expected_ms": null,
+          "residual_ms": null,
+          "tolerance_ms": null,
+          "clock": ""
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000000.0,
+          "host_boottime_s": 86400.0,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": null
+      },
+      {
+        "event": "boot check",
+        "t_s": 0.0,
+        "verdict": "UNKNOWN",
+        "classify_boot": {
+          "verdict": "UNKNOWN",
+          "code": "NoRecord",
+          "message": "no earlier read of this board to compare with",
+          "elapsed_s": null,
+          "expected_ms": null,
+          "residual_ms": null,
+          "tolerance_ms": null,
+          "clock": ""
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000000.0,
+          "host_boottime_s": 86400.0,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": null
+      },
+      {
+        "event": "boot check",
+        "t_s": 0.0,
+        "verdict": "UNKNOWN",
+        "classify_boot": {
+          "verdict": "UNKNOWN",
+          "code": "NoRecord",
+          "message": "no earlier read of this board to compare with",
+          "elapsed_s": null,
+          "expected_ms": null,
+          "residual_ms": null,
+          "tolerance_ms": null,
+          "clock": ""
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000000.0,
+          "host_boottime_s": 86400.0,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": null
+      },
+      {
+        "event": "home",
+        "verdict": "UNKNOWN",
+        "plan": [
+          "re_reference"
+        ],
+        "took_s": 8.013,
+        "dwells": 4,
+        "moved": true,
+        "offset_rad": -0.00016754415243505193,
+        "ready": true
+      },
+      {
+        "event": "boot check",
+        "t_s": 8.013,
+        "verdict": "SAME_BOOT",
+        "classify_boot": {
+          "verdict": "SAME_BOOT",
+          "code": "SameBoot",
+          "message": "counter advanced 0 ms over 0 ms of host time (residual +0.0 ms, tolerance 20.0 ms): the board kept power",
+          "elapsed_s": 0.0,
+          "expected_ms": 8013.0,
+          "residual_ms": 0.0,
+          "tolerance_ms": 20.0,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 8013,
+          "host_wall_s": 1797000008.013,
+          "host_boottime_s": 86408.013,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 8013,
+          "host_wall_s": 1797000008.013,
+          "host_boottime_s": 86408.013,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "PreflightCheck",
+        "status": "SUCCESS",
+        "blackboard": {
+          "homed": true,
+          "board_boot": "UNKNOWN",
+          "power_cycle_flag": null,
+          "electrical_checked": true,
+          "warmed_up": false
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 41.712,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 8013 to 0 ms: the board rebooted",
+          "elapsed_s": 33.69899999999325,
+          "expected_ms": 41711.99999999325,
+          "residual_ms": -41711.99999999325,
+          "tolerance_ms": 356.9899999999325,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000041.712,
+          "host_boottime_s": 86441.712,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 8013,
+          "host_wall_s": 1797000008.013,
+          "host_boottime_s": 86408.013,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 41.712,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 8013 to 0 ms: the board rebooted",
+          "elapsed_s": 33.69899999999325,
+          "expected_ms": 41711.99999999325,
+          "residual_ms": -41711.99999999325,
+          "tolerance_ms": 356.9899999999325,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000041.712,
+          "host_boottime_s": 86441.712,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 8013,
+          "host_wall_s": 1797000008.013,
+          "host_boottime_s": 86408.013,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 41.712,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 8013 to 0 ms: the board rebooted",
+          "elapsed_s": 33.69899999999325,
+          "expected_ms": 41711.99999999325,
+          "residual_ms": -41711.99999999325,
+          "tolerance_ms": 356.9899999999325,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000041.712,
+          "host_boottime_s": 86441.712,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 8013,
+          "host_wall_s": 1797000008.013,
+          "host_boottime_s": 86408.013,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 41.712,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 8013 to 0 ms: the board rebooted",
+          "elapsed_s": 33.69899999999325,
+          "expected_ms": 41711.99999999325,
+          "residual_ms": -41711.99999999325,
+          "tolerance_ms": 356.9899999999325,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000041.712,
+          "host_boottime_s": 86441.712,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 8013,
+          "host_wall_s": 1797000008.013,
+          "host_boottime_s": 86408.013,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "home",
+        "verdict": "REBOOTED",
+        "plan": [
+          "pick_turn"
+        ],
+        "took_s": 0.6,
+        "turn": 8,
+        "residual_rad": 0.002253923451604578,
+        "moved": false,
+        "ready": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.1,
+        "peak_tracking_error_deg": 1.4125,
+        "returned_deg": 0.6076,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.25,
+        "peak_tracking_error_deg": 1.6591,
+        "returned_deg": 0.9285,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.5,
+        "peak_tracking_error_deg": 1.6878,
+        "returned_deg": 1.023,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.75,
+        "peak_tracking_error_deg": 1.6952,
+        "returned_deg": 1.0454,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 1.0,
+        "peak_tracking_error_deg": 1.6967,
+        "returned_deg": 1.0522,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "boot check",
+        "t_s": 83.978,
+        "verdict": "SAME_BOOT",
+        "classify_boot": {
+          "verdict": "SAME_BOOT",
+          "code": "SameBoot",
+          "message": "counter advanced 41666 ms over 41666 ms of host time (residual +0.0 ms, tolerance 436.7 ms): the board kept power",
+          "elapsed_s": 41.66599999991013,
+          "expected_ms": 42264.99999991013,
+          "residual_ms": 8.987262845039368e-08,
+          "tolerance_ms": 436.6599999991013,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 42265,
+          "host_wall_s": 1797000083.978,
+          "host_boottime_s": 86483.9779999999,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 599,
+          "host_wall_s": 1797000042.312,
+          "host_boottime_s": 86442.31199999999,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "power cycle acknowledged",
+        "t_s": 83.978
+      },
+      {
+        "event": "PreflightCheck",
+        "status": "SUCCESS",
+        "blackboard": {
+          "homed": true,
+          "board_boot": "REBOOTED",
+          "power_cycle_flag": false,
+          "electrical_checked": true,
+          "warmed_up": false
+        }
+      }
+    ]
+  },
+  {
+    "status": "pass",
+    "evidence": {
+      "boot": "REBOOTED",
+      "preflight": "SUCCESS",
+      "elapsed_s": 42.258
+    },
+    "measurements": [
+      {
+        "name": "reboot detected",
+        "value": true,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "pass"
+      },
+      {
+        "name": "PreflightCheck",
+        "value": true,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "pass"
+      },
+      {
+        "name": "|joint - camera| after bring-up",
+        "value": 0.149482,
+        "unit": "deg",
+        "low": null,
+        "high": 1.0,
+        "outcome": "pass"
+      }
+    ],
+    "seed": 3,
+    "off_s": 600.0,
+    "fault": null,
+    "elapsed_s": 42.258,
+    "travel_rad": -1.6197,
+    "first_bringup": "SUCCESS",
+    "boot_decision": {
+      "verdict": "REBOOTED",
+      "code": "CounterDropped",
+      "message": "the counter dropped from 9129 to 0 ms: the board rebooted",
+      "elapsed_s": 604.2949999999983,
+      "expected_ms": 613423.9999999983,
+      "residual_ms": -613423.9999999983,
+      "tolerance_ms": 6062.9499999999825,
+      "clock": "boottime"
+    },
+    "stamp_before": {
+      "schema": "boot-stamp/1",
+      "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+      "uptime_ms": 13423,
+      "host_wall_s": 1797000013.424,
+      "host_boottime_s": 86413.424,
+      "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+      "round_trip_s": 0.0,
+      "counter_bits": 32,
+      "subject": "twin/can16"
+    },
+    "stamp_after": {
+      "schema": "boot-stamp/1",
+      "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+      "uptime_ms": 0,
+      "host_wall_s": 1797000613.424,
+      "host_boottime_s": 87013.424,
+      "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+      "round_trip_s": 0.0,
+      "counter_bits": 32,
+      "subject": "twin/can16"
+    },
+    "before_cut": {
+      "frame_error_deg": 0.12161720995174019,
+      "camera_rad": -0.03197255519083353,
+      "encoder_joint_rad": -0.02984993445008645,
+      "truth_output_minus_joint_deg": -0.12536719304686977,
+      "truth_rotor_minus_joint_deg": -0.001324745790051332
+    },
+    "after": {
+      "frame_error_deg": 0.1494820760325652,
+      "camera_rad": -0.032299985616899264,
+      "encoder_joint_rad": -0.0296910312174145,
+      "truth_output_minus_joint_deg": -0.12616277326653694,
+      "truth_rotor_minus_joint_deg": -0.002166144162244637
+    },
+    "sim_validity": {
+      "stale_frame_jump_deg": -35.999,
+      "lost_rotor_turns": -1.0,
+      "board_counter_restarted": true,
+      "board_boots": 2,
+      "plant_boots": 2,
+      "camera_still_rad": -1.612992
+    },
+    "events": [
+      {
+        "event": "boot check",
+        "t_s": 0.0,
+        "verdict": "UNKNOWN",
+        "classify_boot": {
+          "verdict": "UNKNOWN",
+          "code": "NoRecord",
+          "message": "no earlier read of this board to compare with",
+          "elapsed_s": null,
+          "expected_ms": null,
+          "residual_ms": null,
+          "tolerance_ms": null,
+          "clock": ""
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000000.0,
+          "host_boottime_s": 86400.0,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": null
+      },
+      {
+        "event": "boot check",
+        "t_s": 0.0,
+        "verdict": "UNKNOWN",
+        "classify_boot": {
+          "verdict": "UNKNOWN",
+          "code": "NoRecord",
+          "message": "no earlier read of this board to compare with",
+          "elapsed_s": null,
+          "expected_ms": null,
+          "residual_ms": null,
+          "tolerance_ms": null,
+          "clock": ""
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000000.0,
+          "host_boottime_s": 86400.0,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": null
+      },
+      {
+        "event": "boot check",
+        "t_s": 0.0,
+        "verdict": "UNKNOWN",
+        "classify_boot": {
+          "verdict": "UNKNOWN",
+          "code": "NoRecord",
+          "message": "no earlier read of this board to compare with",
+          "elapsed_s": null,
+          "expected_ms": null,
+          "residual_ms": null,
+          "tolerance_ms": null,
+          "clock": ""
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000000.0,
+          "host_boottime_s": 86400.0,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": null
+      },
+      {
+        "event": "home",
+        "verdict": "UNKNOWN",
+        "plan": [
+          "re_reference"
+        ],
+        "took_s": 9.129,
+        "dwells": 4,
+        "moved": true,
+        "offset_rad": 0.00029298024984979795,
+        "ready": true
+      },
+      {
+        "event": "boot check",
+        "t_s": 9.129,
+        "verdict": "SAME_BOOT",
+        "classify_boot": {
+          "verdict": "SAME_BOOT",
+          "code": "SameBoot",
+          "message": "counter advanced 0 ms over 0 ms of host time (residual +0.0 ms, tolerance 20.0 ms): the board kept power",
+          "elapsed_s": 0.0,
+          "expected_ms": 9129.0,
+          "residual_ms": 0.0,
+          "tolerance_ms": 20.0,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 9129,
+          "host_wall_s": 1797000009.129,
+          "host_boottime_s": 86409.129,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 9129,
+          "host_wall_s": 1797000009.129,
+          "host_boottime_s": 86409.129,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "PreflightCheck",
+        "status": "SUCCESS",
+        "blackboard": {
+          "homed": true,
+          "board_boot": "UNKNOWN",
+          "power_cycle_flag": null,
+          "electrical_checked": true,
+          "warmed_up": false
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 613.424,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 9129 to 0 ms: the board rebooted",
+          "elapsed_s": 604.2949999999983,
+          "expected_ms": 613423.9999999983,
+          "residual_ms": -613423.9999999983,
+          "tolerance_ms": 6062.9499999999825,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000613.424,
+          "host_boottime_s": 87013.424,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 9129,
+          "host_wall_s": 1797000009.129,
+          "host_boottime_s": 86409.129,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 613.424,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 9129 to 0 ms: the board rebooted",
+          "elapsed_s": 604.2949999999983,
+          "expected_ms": 613423.9999999983,
+          "residual_ms": -613423.9999999983,
+          "tolerance_ms": 6062.9499999999825,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000613.424,
+          "host_boottime_s": 87013.424,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 9129,
+          "host_wall_s": 1797000009.129,
+          "host_boottime_s": 86409.129,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 613.424,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 9129 to 0 ms: the board rebooted",
+          "elapsed_s": 604.2949999999983,
+          "expected_ms": 613423.9999999983,
+          "residual_ms": -613423.9999999983,
+          "tolerance_ms": 6062.9499999999825,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000613.424,
+          "host_boottime_s": 87013.424,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 9129,
+          "host_wall_s": 1797000009.129,
+          "host_boottime_s": 86409.129,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 613.424,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 9129 to 0 ms: the board rebooted",
+          "elapsed_s": 604.2949999999983,
+          "expected_ms": 613423.9999999983,
+          "residual_ms": -613423.9999999983,
+          "tolerance_ms": 6062.9499999999825,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000613.424,
+          "host_boottime_s": 87013.424,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 9129,
+          "host_wall_s": 1797000009.129,
+          "host_boottime_s": 86409.129,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "home",
+        "verdict": "REBOOTED",
+        "plan": [
+          "pick_turn"
+        ],
+        "took_s": 0.6,
+        "turn": 7,
+        "residual_rad": 0.002100559940701352,
+        "moved": false,
+        "ready": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.1,
+        "peak_tracking_error_deg": 1.8961,
+        "returned_deg": 1.0245,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.25,
+        "peak_tracking_error_deg": 2.3412,
+        "returned_deg": 1.4894,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.5,
+        "peak_tracking_error_deg": 2.3799,
+        "returned_deg": 1.6255,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.75,
+        "peak_tracking_error_deg": 2.4012,
+        "returned_deg": 1.6545,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 1.0,
+        "peak_tracking_error_deg": 2.4011,
+        "returned_deg": 1.6645,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "boot check",
+        "t_s": 655.682,
+        "verdict": "SAME_BOOT",
+        "classify_boot": {
+          "verdict": "SAME_BOOT",
+          "code": "SameBoot",
+          "message": "counter advanced 41658 ms over 41658 ms of host time (residual +0.0 ms, tolerance 436.6 ms): the board kept power",
+          "elapsed_s": 41.6579999999085,
+          "expected_ms": 42256.9999999085,
+          "residual_ms": 9.150244295597076e-08,
+          "tolerance_ms": 436.579999999085,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 42257,
+          "host_wall_s": 1797000655.682,
+          "host_boottime_s": 87055.6819999999,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 599,
+          "host_wall_s": 1797000614.024,
+          "host_boottime_s": 87014.02399999999,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "power cycle acknowledged",
+        "t_s": 655.682
+      },
+      {
+        "event": "PreflightCheck",
+        "status": "SUCCESS",
+        "blackboard": {
+          "homed": true,
+          "board_boot": "REBOOTED",
+          "power_cycle_flag": false,
+          "electrical_checked": true,
+          "warmed_up": false
+        }
+      }
+    ]
+  },
+  {
+    "status": "pass",
+    "evidence": {
+      "boot": "REBOOTED",
+      "preflight": "SUCCESS",
+      "elapsed_s": 42.258
+    },
+    "measurements": [
+      {
+        "name": "reboot detected",
+        "value": true,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "pass"
+      },
+      {
+        "name": "PreflightCheck",
+        "value": true,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "pass"
+      },
+      {
+        "name": "|joint - camera| after bring-up",
+        "value": 0.131547,
+        "unit": "deg",
+        "low": null,
+        "high": 1.0,
+        "outcome": "pass"
+      }
+    ],
+    "seed": 4,
+    "off_s": 4000.0,
+    "fault": null,
+    "elapsed_s": 42.258,
+    "travel_rad": -1.9615,
+    "first_bringup": "SUCCESS",
+    "boot_decision": {
+      "verdict": "REBOOTED",
+      "code": "CounterDropped",
+      "message": "the counter dropped from 9601 to 0 ms: the board rebooted",
+      "elapsed_s": 4004.6269999999786,
+      "expected_ms": 4014227.9999999786,
+      "residual_ms": -4014227.9999999786,
+      "tolerance_ms": 40066.269999999786,
+      "clock": "boottime"
+    },
+    "stamp_before": {
+      "schema": "boot-stamp/1",
+      "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+      "uptime_ms": 14227,
+      "host_wall_s": 1797000014.228,
+      "host_boottime_s": 86414.22799999999,
+      "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+      "round_trip_s": 0.0,
+      "counter_bits": 32,
+      "subject": "twin/can16"
+    },
+    "stamp_after": {
+      "schema": "boot-stamp/1",
+      "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+      "uptime_ms": 0,
+      "host_wall_s": 1797004014.228,
+      "host_boottime_s": 90414.22799999999,
+      "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+      "round_trip_s": 0.0,
+      "counter_bits": 32,
+      "subject": "twin/can16"
+    },
+    "before_cut": {
+      "frame_error_deg": 0.13294688285078143,
+      "camera_rad": -0.022610300461531604,
+      "encoder_joint_rad": -0.020289939625522283,
+      "truth_output_minus_joint_deg": -0.12810751853674815,
+      "truth_rotor_minus_joint_deg": -0.004082518524594392
+    },
+    "after": {
+      "frame_error_deg": 0.13154726862997432,
+      "camera_rad": -0.0223534449013158,
+      "encoder_joint_rad": -0.020057511941717298,
+      "truth_output_minus_joint_deg": -0.12331713139269644,
+      "truth_rotor_minus_joint_deg": 0.000671843454232978
+    },
+    "sim_validity": {
+      "stale_frame_jump_deg": 251.999,
+      "lost_rotor_turns": 7.0,
+      "board_counter_restarted": true,
+      "board_boots": 2,
+      "plant_boots": 2,
+      "camera_still_rad": -1.955932
+    },
+    "events": [
+      {
+        "event": "boot check",
+        "t_s": 0.0,
+        "verdict": "UNKNOWN",
+        "classify_boot": {
+          "verdict": "UNKNOWN",
+          "code": "NoRecord",
+          "message": "no earlier read of this board to compare with",
+          "elapsed_s": null,
+          "expected_ms": null,
+          "residual_ms": null,
+          "tolerance_ms": null,
+          "clock": ""
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000000.0,
+          "host_boottime_s": 86400.0,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": null
+      },
+      {
+        "event": "boot check",
+        "t_s": 0.0,
+        "verdict": "UNKNOWN",
+        "classify_boot": {
+          "verdict": "UNKNOWN",
+          "code": "NoRecord",
+          "message": "no earlier read of this board to compare with",
+          "elapsed_s": null,
+          "expected_ms": null,
+          "residual_ms": null,
+          "tolerance_ms": null,
+          "clock": ""
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000000.0,
+          "host_boottime_s": 86400.0,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": null
+      },
+      {
+        "event": "boot check",
+        "t_s": 0.0,
+        "verdict": "UNKNOWN",
+        "classify_boot": {
+          "verdict": "UNKNOWN",
+          "code": "NoRecord",
+          "message": "no earlier read of this board to compare with",
+          "elapsed_s": null,
+          "expected_ms": null,
+          "residual_ms": null,
+          "tolerance_ms": null,
+          "clock": ""
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797000000.0,
+          "host_boottime_s": 86400.0,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": null
+      },
+      {
+        "event": "home",
+        "verdict": "UNKNOWN",
+        "plan": [
+          "re_reference"
+        ],
+        "took_s": 9.601,
+        "dwells": 4,
+        "moved": true,
+        "offset_rad": 0.0009467358211562044,
+        "ready": true
+      },
+      {
+        "event": "boot check",
+        "t_s": 9.601,
+        "verdict": "SAME_BOOT",
+        "classify_boot": {
+          "verdict": "SAME_BOOT",
+          "code": "SameBoot",
+          "message": "counter advanced 0 ms over 0 ms of host time (residual +0.0 ms, tolerance 20.0 ms): the board kept power",
+          "elapsed_s": 0.0,
+          "expected_ms": 9601.0,
+          "residual_ms": 0.0,
+          "tolerance_ms": 20.0,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 9601,
+          "host_wall_s": 1797000009.601,
+          "host_boottime_s": 86409.60100000001,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 9601,
+          "host_wall_s": 1797000009.601,
+          "host_boottime_s": 86409.60100000001,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "PreflightCheck",
+        "status": "SUCCESS",
+        "blackboard": {
+          "homed": true,
+          "board_boot": "UNKNOWN",
+          "power_cycle_flag": null,
+          "electrical_checked": true,
+          "warmed_up": false
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 4014.228,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 9601 to 0 ms: the board rebooted",
+          "elapsed_s": 4004.6269999999786,
+          "expected_ms": 4014227.9999999786,
+          "residual_ms": -4014227.9999999786,
+          "tolerance_ms": 40066.269999999786,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797004014.228,
+          "host_boottime_s": 90414.22799999999,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 9601,
+          "host_wall_s": 1797000009.601,
+          "host_boottime_s": 86409.60100000001,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 4014.228,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 9601 to 0 ms: the board rebooted",
+          "elapsed_s": 4004.6269999999786,
+          "expected_ms": 4014227.9999999786,
+          "residual_ms": -4014227.9999999786,
+          "tolerance_ms": 40066.269999999786,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797004014.228,
+          "host_boottime_s": 90414.22799999999,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 9601,
+          "host_wall_s": 1797000009.601,
+          "host_boottime_s": 86409.60100000001,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 4014.228,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 9601 to 0 ms: the board rebooted",
+          "elapsed_s": 4004.6269999999786,
+          "expected_ms": 4014227.9999999786,
+          "residual_ms": -4014227.9999999786,
+          "tolerance_ms": 40066.269999999786,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797004014.228,
+          "host_boottime_s": 90414.22799999999,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 9601,
+          "host_wall_s": 1797000009.601,
+          "host_boottime_s": 86409.60100000001,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "boot check",
+        "t_s": 4014.228,
+        "verdict": "REBOOTED",
+        "classify_boot": {
+          "verdict": "REBOOTED",
+          "code": "CounterDropped",
+          "message": "the counter dropped from 9601 to 0 ms: the board rebooted",
+          "elapsed_s": 4004.6269999999786,
+          "expected_ms": 4014227.9999999786,
+          "residual_ms": -4014227.9999999786,
+          "tolerance_ms": 40066.269999999786,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 0,
+          "host_wall_s": 1797004014.228,
+          "host_boottime_s": 90414.22799999999,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 9601,
+          "host_wall_s": 1797000009.601,
+          "host_boottime_s": 86409.60100000001,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "home",
+        "verdict": "REBOOTED",
+        "plan": [
+          "pick_turn"
+        ],
+        "took_s": 0.6,
+        "turn": 6,
+        "residual_rad": 0.0022102073817977796,
+        "moved": false,
+        "ready": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.1,
+        "peak_tracking_error_deg": 1.4763,
+        "returned_deg": 0.659,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.25,
+        "peak_tracking_error_deg": 1.7441,
+        "returned_deg": 0.9973,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.5,
+        "peak_tracking_error_deg": 1.7801,
+        "returned_deg": 1.0954,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 0.75,
+        "peak_tracking_error_deg": 1.7856,
+        "returned_deg": 1.118,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "warm-up",
+        "name": "warmup_pick_place",
+        "time_factor": 1.0,
+        "peak_tracking_error_deg": 1.7955,
+        "returned_deg": 1.1248,
+        "peak_bus_voltage_v": 24.0,
+        "ok": true
+      },
+      {
+        "event": "boot check",
+        "t_s": 4056.486,
+        "verdict": "SAME_BOOT",
+        "classify_boot": {
+          "verdict": "SAME_BOOT",
+          "code": "SameBoot",
+          "message": "counter advanced 41657 ms over 41658 ms of host time (residual -1.0 ms, tolerance 436.6 ms): the board kept power",
+          "elapsed_s": 41.657999999893946,
+          "expected_ms": 42257.999999893946,
+          "residual_ms": -0.9999998939456418,
+          "tolerance_ms": 436.57999999893946,
+          "clock": "boottime"
+        },
+        "stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 42257,
+          "host_wall_s": 1797004056.486,
+          "host_boottime_s": 90456.48599999989,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        },
+        "ready_stamp": {
+          "schema": "boot-stamp/1",
+          "board_id": "8e8f29f477115e8e8417e4d56d4b9610",
+          "uptime_ms": 600,
+          "host_wall_s": 1797004014.828,
+          "host_boottime_s": 90414.828,
+          "host_boot_id": "dc6f3731-a672-4f8f-b565-850365e83bfe",
+          "round_trip_s": 0.0,
+          "counter_bits": 32,
+          "subject": "twin/can16"
+        }
+      },
+      {
+        "event": "power cycle acknowledged",
+        "t_s": 4056.486
+      },
+      {
+        "event": "PreflightCheck",
+        "status": "SUCCESS",
+        "blackboard": {
+          "homed": true,
+          "board_boot": "REBOOTED",
+          "power_cycle_flag": false,
+          "electrical_checked": true,
+          "warmed_up": false
+        }
+      }
+    ]
+  }
+]

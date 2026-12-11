@@ -1,0 +1,469 @@
+{
+  "schema": "robot_acceptance/1",
+  "deployment": "can16-bench-rotor",
+  "rung": "servo",
+  "model": "servo",
+  "stamp": "2026-12-11T03-59-24.380355Z",
+  "mode": "twin",
+  "verdict": "amber",
+  "duration_s": 35.882,
+  "budget_s": 120.0,
+  "counts": {
+    "pass": 1,
+    "fail": 0,
+    "partial": 0,
+    "not_run": 8
+  },
+  "gates": [
+    {
+      "id": "S1",
+      "subject": "can16-bench-rotor",
+      "title": "Answers on its CAN id with the firmware of record",
+      "stage": "identity",
+      "status": "not_run",
+      "evidence": {
+        "reason": "not selected in this partial run (only: S8)"
+      },
+      "duration_s": 0.0,
+      "budget_s": 10.0
+    },
+    {
+      "id": "S2",
+      "subject": "can16-bench-rotor",
+      "title": "Board config equals the config of record",
+      "stage": "identity",
+      "status": "not_run",
+      "evidence": {
+        "reason": "not selected in this partial run (only: S8)"
+      },
+      "duration_s": 0.0,
+      "budget_s": 15.0
+    },
+    {
+      "id": "S3",
+      "subject": "can16-bench-rotor",
+      "title": "Encoder reads and the direction sign matches the description",
+      "stage": "bringup",
+      "status": "not_run",
+      "evidence": {
+        "reason": "not selected in this partial run (only: S8)"
+      },
+      "duration_s": 0.0,
+      "budget_s": 30.0
+    },
+    {
+      "id": "S4",
+      "subject": "can16-bench-rotor",
+      "title": "Homes repeatably: spread of 5 homes within its stop allocation",
+      "stage": "bringup",
+      "status": "not_run",
+      "evidence": {
+        "reason": "not selected in this partial run (only: S8)"
+      },
+      "duration_s": 0.0,
+      "budget_s": 150.0
+    },
+    {
+      "id": "S5",
+      "subject": "can16-bench-rotor",
+      "title": "Diagnostics stay clean over the run",
+      "stage": "health",
+      "status": "not_run",
+      "evidence": {
+        "reason": "not selected in this partial run (only: S8)"
+      },
+      "duration_s": 0.0,
+      "budget_s": 20.0
+    },
+    {
+      "id": "S6",
+      "subject": "can16-bench-rotor",
+      "title": "Unit twin gates T1 T2 T5 T6 pass",
+      "stage": "performance",
+      "status": "not_run",
+      "evidence": {
+        "reason": "not selected in this partial run (only: S8)"
+      },
+      "duration_s": 0.0,
+      "budget_s": 1800.0
+    },
+    {
+      "id": "S7",
+      "subject": "can16-bench-rotor",
+      "title": "Unloaded thermal burst stays under the winding cap; thermistor plausible",
+      "stage": "performance",
+      "status": "not_run",
+      "evidence": {
+        "reason": "not selected in this partial run (only: S8)"
+      },
+      "duration_s": 0.0,
+      "budget_s": 900.0
+    },
+    {
+      "id": "S8",
+      "subject": "can16-bench-rotor",
+      "title": "Power cycle: reboot detected, re-homed to READY",
+      "stage": "lifecycle",
+      "status": "pass",
+      "evidence": {
+        "backend": "sim2real bench_rotor_s8: driver_moteus FirmwareTwinWire board + Servo M2 hidden plant, one power switch",
+        "tree": "robot_skills PreflightCheck (stock), ticked by robot_bt",
+        "judge": "sim2real.hardware.pendulum_acceptance.judge_ready",
+        "faults": [],
+        "worst_frame_error_deg": 0.1494820760325652,
+        "frame_reference": "output-tag camera (M2's simulated fixture) at a hold at joint 0 approached from below",
+        "runs": [
+          {
+            "seed": 0,
+            "off_s": 0.2,
+            "status": "pass",
+            "travel_rad": 2.353,
+            "first_bringup": "SUCCESS",
+            "sim_validity": {
+              "stale_frame_jump_deg": -71.999,
+              "lost_rotor_turns": -2.0,
+              "board_counter_restarted": true,
+              "board_boots": 2,
+              "plant_boots": 2,
+              "camera_still_rad": 2.312845
+            },
+            "boot_decision": {
+              "verdict": "REBOOTED",
+              "code": "CounterDropped",
+              "message": "the counter dropped from 7676 to 0 ms: the board rebooted",
+              "elapsed_s": 5.217999999993481,
+              "expected_ms": 12893.99999999348,
+              "residual_ms": -12893.99999999348,
+              "tolerance_ms": 72.17999999993481,
+              "clock": "boottime"
+            },
+            "after": {
+              "frame_error_deg": 0.13691418695759808,
+              "camera_rad": -0.021682414820046625,
+              "encoder_joint_rad": -0.01929281146494546,
+              "truth_output_minus_joint_deg": -0.13333900798132964,
+              "truth_rotor_minus_joint_deg": -0.0006571019621188713
+            }
+          },
+          {
+            "seed": 1,
+            "off_s": 2.0,
+            "status": "pass",
+            "travel_rad": 2.192,
+            "first_bringup": "SUCCESS",
+            "sim_validity": {
+              "stale_frame_jump_deg": -144.001,
+              "lost_rotor_turns": -4.0,
+              "board_counter_restarted": true,
+              "board_boots": 2,
+              "plant_boots": 2,
+              "camera_still_rad": 2.155471
+            },
+            "boot_decision": {
+              "verdict": "REBOOTED",
+              "code": "CounterDropped",
+              "message": "the counter dropped from 6888 to 0 ms: the board rebooted",
+              "elapsed_s": 6.856999999989057,
+              "expected_ms": 13744.999999989057,
+              "residual_ms": -13744.999999989057,
+              "tolerance_ms": 88.56999999989057,
+              "clock": "boottime"
+            },
+            "after": {
+              "frame_error_deg": 0.06454673994446627,
+              "camera_rad": -0.019137092506767015,
+              "encoder_joint_rad": -0.018010539373307537,
+              "truth_output_minus_joint_deg": -0.050797010778605094,
+              "truth_rotor_minus_joint_deg": 0.005761758428425839
+            }
+          },
+          {
+            "seed": 2,
+            "off_s": 30.0,
+            "status": "pass",
+            "travel_rad": -1.0327,
+            "first_bringup": "SUCCESS",
+            "sim_validity": {
+              "stale_frame_jump_deg": -36.002,
+              "lost_rotor_turns": -1.0,
+              "board_counter_restarted": true,
+              "board_boots": 2,
+              "plant_boots": 2,
+              "camera_still_rad": -1.027228
+            },
+            "boot_decision": {
+              "verdict": "REBOOTED",
+              "code": "CounterDropped",
+              "message": "the counter dropped from 8013 to 0 ms: the board rebooted",
+              "elapsed_s": 33.69899999999325,
+              "expected_ms": 41711.99999999325,
+              "residual_ms": -41711.99999999325,
+              "tolerance_ms": 356.9899999999325,
+              "clock": "boottime"
+            },
+            "after": {
+              "frame_error_deg": 0.12638471039505442,
+              "camera_rad": -0.021313261649241674,
+              "encoder_joint_rad": -0.01910743232866847,
+              "truth_output_minus_joint_deg": -0.11766045339767806,
+              "truth_rotor_minus_joint_deg": 0.002090893590879897
+            }
+          },
+          {
+            "seed": 3,
+            "off_s": 600.0,
+            "status": "pass",
+            "travel_rad": -1.6197,
+            "first_bringup": "SUCCESS",
+            "sim_validity": {
+              "stale_frame_jump_deg": -35.999,
+              "lost_rotor_turns": -1.0,
+              "board_counter_restarted": true,
+              "board_boots": 2,
+              "plant_boots": 2,
+              "camera_still_rad": -1.612992
+            },
+            "boot_decision": {
+              "verdict": "REBOOTED",
+              "code": "CounterDropped",
+              "message": "the counter dropped from 9129 to 0 ms: the board rebooted",
+              "elapsed_s": 604.2949999999983,
+              "expected_ms": 613423.9999999983,
+              "residual_ms": -613423.9999999983,
+              "tolerance_ms": 6062.9499999999825,
+              "clock": "boottime"
+            },
+            "after": {
+              "frame_error_deg": 0.1494820760325652,
+              "camera_rad": -0.032299985616899264,
+              "encoder_joint_rad": -0.0296910312174145,
+              "truth_output_minus_joint_deg": -0.12616277326653694,
+              "truth_rotor_minus_joint_deg": -0.002166144162244637
+            }
+          },
+          {
+            "seed": 4,
+            "off_s": 4000.0,
+            "status": "pass",
+            "travel_rad": -1.9615,
+            "first_bringup": "SUCCESS",
+            "sim_validity": {
+              "stale_frame_jump_deg": 251.999,
+              "lost_rotor_turns": 7.0,
+              "board_counter_restarted": true,
+              "board_boots": 2,
+              "plant_boots": 2,
+              "camera_still_rad": -1.955932
+            },
+            "boot_decision": {
+              "verdict": "REBOOTED",
+              "code": "CounterDropped",
+              "message": "the counter dropped from 9601 to 0 ms: the board rebooted",
+              "elapsed_s": 4004.6269999999786,
+              "expected_ms": 4014227.9999999786,
+              "residual_ms": -4014227.9999999786,
+              "tolerance_ms": 40066.269999999786,
+              "clock": "boottime"
+            },
+            "after": {
+              "frame_error_deg": 0.13154726862997432,
+              "camera_rad": -0.0223534449013158,
+              "encoder_joint_rad": -0.020057511941717298,
+              "truth_output_minus_joint_deg": -0.12331713139269644,
+              "truth_rotor_minus_joint_deg": 0.000671843454232978
+            }
+          }
+        ],
+        "twin_only": "simulation: proves the procedure, the stock boot read + classify_boot wiring and the evaluator, not the real board's counter or the real gearbox; requirements draft",
+        "provenance": {
+          "bench_rotor_s8.py": {
+            "sha256": "cfb8907cb0143f4e2c5bea7c24ccbcccf4fe2433a4ac0449fc6d837a26ebad35",
+            "repo_head": "3a732a249e320f4468f74dbcc90f14e276add84e",
+            "tracked": false
+          },
+          "bench_rotor_m2.py": {
+            "sha256": "59ddfa77915e6ea60909324e52e921f804b2e9fb1bf1bf4af580eb534aebf4f5",
+            "tracked": false,
+            "note": "Servo M2's in-flight file (sim2real-cf), imported read-only"
+          },
+          "moteus_servo.boot_stamp": {
+            "repo": "bam_dev_pkgs",
+            "ref": "origin/main",
+            "commit": "db442b828af7c9d749e34d156fefde1e59ce3ec7",
+            "blob": "6d1dab885c11a61e22bb5532f66eb542b435cb1d",
+            "path": "src/core/mdp/agent/actuators/moteus_servo/src/moteus_servo/boot_stamp.py"
+          },
+          "driver_moteus": {
+            "path": "/home/bam/driver_moteus/src/driver_moteus",
+            "head": "ce449e2a474ad7fa198cc4677736d8fe49b88c23",
+            "dirty_files": 1
+          },
+          "robot_skills": {
+            "path": "/home/bam/bam_ws/src/core/robot_skills/src/robot_skills",
+            "head": "5dbc2b72dc451e5abe2cc3cf43c3e2987293aa5e",
+            "dirty_files": 22
+          },
+          "robot_bt": {
+            "path": "/home/bam/bam_ws/src/core/robot_bt/src/robot_bt",
+            "head": "0273bfa20e9275f2d93621a713dcf9beed0d3af7",
+            "dirty_files": 0
+          },
+          "robot_diagnostics": {
+            "path": "/home/bam/bam_ws/src/core/robot_diagnostics/src/robot_diagnostics",
+            "head": "ab262dbb82b7639b21bf32afc14df2a4ce903487",
+            "dirty_files": 0
+          },
+          "python": "3.14.6"
+        }
+      },
+      "duration_s": 35.882,
+      "budget_s": 120.0,
+      "measurements": [
+        {
+          "name": "seed 0, off 0.2 s: reboot detected",
+          "value": true,
+          "unit": "",
+          "low": null,
+          "high": null,
+          "outcome": "pass"
+        },
+        {
+          "name": "seed 0, off 0.2 s: PreflightCheck",
+          "value": true,
+          "unit": "",
+          "low": null,
+          "high": null,
+          "outcome": "pass"
+        },
+        {
+          "name": "seed 0, off 0.2 s: |joint - camera| after bring-up",
+          "value": 0.136914,
+          "unit": "deg",
+          "low": null,
+          "high": 1.0,
+          "outcome": "pass"
+        },
+        {
+          "name": "seed 1, off 2 s: reboot detected",
+          "value": true,
+          "unit": "",
+          "low": null,
+          "high": null,
+          "outcome": "pass"
+        },
+        {
+          "name": "seed 1, off 2 s: PreflightCheck",
+          "value": true,
+          "unit": "",
+          "low": null,
+          "high": null,
+          "outcome": "pass"
+        },
+        {
+          "name": "seed 1, off 2 s: |joint - camera| after bring-up",
+          "value": 0.064547,
+          "unit": "deg",
+          "low": null,
+          "high": 1.0,
+          "outcome": "pass"
+        },
+        {
+          "name": "seed 2, off 30 s: reboot detected",
+          "value": true,
+          "unit": "",
+          "low": null,
+          "high": null,
+          "outcome": "pass"
+        },
+        {
+          "name": "seed 2, off 30 s: PreflightCheck",
+          "value": true,
+          "unit": "",
+          "low": null,
+          "high": null,
+          "outcome": "pass"
+        },
+        {
+          "name": "seed 2, off 30 s: |joint - camera| after bring-up",
+          "value": 0.126385,
+          "unit": "deg",
+          "low": null,
+          "high": 1.0,
+          "outcome": "pass"
+        },
+        {
+          "name": "seed 3, off 600 s: reboot detected",
+          "value": true,
+          "unit": "",
+          "low": null,
+          "high": null,
+          "outcome": "pass"
+        },
+        {
+          "name": "seed 3, off 600 s: PreflightCheck",
+          "value": true,
+          "unit": "",
+          "low": null,
+          "high": null,
+          "outcome": "pass"
+        },
+        {
+          "name": "seed 3, off 600 s: |joint - camera| after bring-up",
+          "value": 0.149482,
+          "unit": "deg",
+          "low": null,
+          "high": 1.0,
+          "outcome": "pass"
+        },
+        {
+          "name": "seed 4, off 4000 s: reboot detected",
+          "value": true,
+          "unit": "",
+          "low": null,
+          "high": null,
+          "outcome": "pass"
+        },
+        {
+          "name": "seed 4, off 4000 s: PreflightCheck",
+          "value": true,
+          "unit": "",
+          "low": null,
+          "high": null,
+          "outcome": "pass"
+        },
+        {
+          "name": "seed 4, off 4000 s: |joint - camera| after bring-up",
+          "value": 0.131547,
+          "unit": "deg",
+          "low": null,
+          "high": 1.0,
+          "outcome": "pass"
+        }
+      ]
+    },
+    {
+      "id": "S9",
+      "subject": "can16-bench-rotor",
+      "title": "30 min sweep: no faults, under the cap, homing drift within S4",
+      "stage": "wear_in",
+      "status": "not_run",
+      "evidence": {
+        "reason": "not selected in this partial run (only: S8)"
+      },
+      "duration_s": 0.0,
+      "budget_s": 1800.0
+    }
+  ],
+  "children": [],
+  "injected": [],
+  "unit": {
+    "firmware": null,
+    "config_hash": null,
+    "station": "bench:can16-bench-rotor (twin)",
+    "serial": null
+  },
+  "verdict_reason": "8 not run",
+  "only": [
+    "S8"
+  ]
+}

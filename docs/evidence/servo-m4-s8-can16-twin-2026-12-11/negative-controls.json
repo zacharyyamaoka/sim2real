@@ -1,0 +1,368 @@
+{
+  "false_same_boot": {
+    "status": "fail",
+    "measurements": [
+      {
+        "name": "reboot detected",
+        "value": false,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "fail"
+      },
+      {
+        "name": "PreflightCheck",
+        "value": true,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "pass"
+      },
+      {
+        "name": "|joint - camera| after bring-up",
+        "value": 71.856983,
+        "unit": "deg",
+        "low": null,
+        "high": 1.0,
+        "outcome": "fail"
+      }
+    ],
+    "boot_decision": {
+      "verdict": "REBOOTED",
+      "code": "CounterDropped",
+      "message": "the counter dropped from 7676 to 0 ms: the board rebooted",
+      "elapsed_s": 7.017999999996391,
+      "expected_ms": 14693.999999996391,
+      "residual_ms": -14693.999999996391,
+      "tolerance_ms": 90.17999999996391,
+      "clock": "boottime"
+    },
+    "sim_validity": {
+      "stale_frame_jump_deg": -71.999,
+      "lost_rotor_turns": -2.0,
+      "board_counter_restarted": true,
+      "board_boots": 2,
+      "plant_boots": 2,
+      "camera_still_rad": 2.312845
+    },
+    "after": {
+      "frame_error_deg": 71.85698345957059,
+      "camera_rad": 1.2348614370197053,
+      "encoder_joint_rad": -0.019279514900907107,
+      "truth_output_minus_joint_deg": 71.86591021958333,
+      "truth_rotor_minus_joint_deg": 71.99859632408094
+    },
+    "homes": [
+      {
+        "event": "home",
+        "verdict": "SAME_BOOT",
+        "plan": [
+          "re_reference"
+        ],
+        "took_s": 7.676,
+        "dwells": 4,
+        "moved": true,
+        "offset_rad": 0.0003605105887676688,
+        "ready": true
+      }
+    ]
+  },
+  "counter_survives": {
+    "status": "fail",
+    "measurements": [
+      {
+        "name": "reboot detected",
+        "value": false,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "fail"
+      },
+      {
+        "name": "PreflightCheck",
+        "value": true,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "pass"
+      },
+      {
+        "name": "|joint - camera| after bring-up",
+        "value": 71.856983,
+        "unit": "deg",
+        "low": null,
+        "high": 1.0,
+        "outcome": "fail"
+      }
+    ],
+    "boot_decision": {
+      "verdict": "SAME_BOOT",
+      "code": "SameBoot",
+      "message": "counter advanced 7018 ms over 7018 ms of host time (residual +0.0 ms, tolerance 90.2 ms): the board kept power",
+      "elapsed_s": 7.017999999996391,
+      "expected_ms": 14693.999999996391,
+      "residual_ms": 3.6088749766349792e-09,
+      "tolerance_ms": 90.17999999996391,
+      "clock": "boottime"
+    },
+    "sim_validity": {
+      "stale_frame_jump_deg": -71.999,
+      "lost_rotor_turns": -2.0,
+      "board_counter_restarted": false,
+      "board_boots": 1,
+      "plant_boots": 2,
+      "camera_still_rad": 2.312845
+    },
+    "after": {
+      "frame_error_deg": 71.85698345957059,
+      "camera_rad": 1.2348614370197053,
+      "encoder_joint_rad": -0.019279514900907107,
+      "truth_output_minus_joint_deg": 71.86591021958333,
+      "truth_rotor_minus_joint_deg": 71.99859632408094
+    },
+    "homes": [
+      {
+        "event": "home",
+        "verdict": "UNKNOWN",
+        "plan": [
+          "re_reference"
+        ],
+        "took_s": 7.676,
+        "dwells": 4,
+        "moved": true,
+        "offset_rad": 0.0003605105887676688,
+        "ready": true
+      }
+    ]
+  },
+  "stale_zero": {
+    "status": "fail",
+    "measurements": [
+      {
+        "name": "reboot detected",
+        "value": true,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "pass"
+      },
+      {
+        "name": "PreflightCheck",
+        "value": true,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "pass"
+      },
+      {
+        "name": "|joint - camera| after bring-up",
+        "value": 71.877011,
+        "unit": "deg",
+        "low": null,
+        "high": 1.0,
+        "outcome": "fail"
+      }
+    ],
+    "boot_decision": {
+      "verdict": "REBOOTED",
+      "code": "CounterDropped",
+      "message": "the counter dropped from 7676 to 0 ms: the board rebooted",
+      "elapsed_s": 7.017999999996391,
+      "expected_ms": 14693.999999996391,
+      "residual_ms": -14693.999999996391,
+      "tolerance_ms": 90.17999999996391,
+      "clock": "boottime"
+    },
+    "sim_validity": {
+      "stale_frame_jump_deg": -71.999,
+      "lost_rotor_turns": -2.0,
+      "board_counter_restarted": true,
+      "board_boots": 2,
+      "plant_boots": 2,
+      "camera_still_rad": 2.312845
+    },
+    "after": {
+      "frame_error_deg": 71.87701083884002,
+      "camera_rad": 1.2352035060512243,
+      "encoder_joint_rad": -0.019286989578185577,
+      "truth_output_minus_joint_deg": 71.8644058844362,
+      "truth_rotor_minus_joint_deg": 71.99709390608612
+    },
+    "homes": [
+      {
+        "event": "home",
+        "verdict": "UNKNOWN",
+        "plan": [
+          "re_reference"
+        ],
+        "took_s": 7.676,
+        "dwells": 4,
+        "moved": true,
+        "offset_rad": 0.0003605105887676688,
+        "ready": true
+      },
+      {
+        "event": "home",
+        "verdict": "REBOOTED",
+        "plan": [],
+        "took_s": 0.0,
+        "moved": false,
+        "ready": true
+      }
+    ]
+  },
+  "slipped_origin": {
+    "status": "fail",
+    "measurements": [
+      {
+        "name": "reboot detected",
+        "value": true,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "pass"
+      },
+      {
+        "name": "PreflightCheck",
+        "value": false,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "fail"
+      },
+      {
+        "name": "|joint - camera| after bring-up",
+        "value": null,
+        "unit": "deg",
+        "low": null,
+        "high": 1.0,
+        "outcome": "fail"
+      }
+    ],
+    "boot_decision": {
+      "verdict": "REBOOTED",
+      "code": "CounterDropped",
+      "message": "the counter dropped from 7676 to 0 ms: the board rebooted",
+      "elapsed_s": 7.017999999996391,
+      "expected_ms": 14693.999999996391,
+      "residual_ms": -14693.999999996391,
+      "tolerance_ms": 90.17999999996391,
+      "clock": "boottime"
+    },
+    "sim_validity": {
+      "stale_frame_jump_deg": -71.999,
+      "lost_rotor_turns": -2.0,
+      "board_counter_restarted": true,
+      "board_boots": 2,
+      "plant_boots": 2,
+      "camera_still_rad": 2.312845
+    },
+    "after": {
+      "frame_error_deg": null
+    },
+    "homes": [
+      {
+        "event": "home",
+        "verdict": "UNKNOWN",
+        "plan": [
+          "re_reference"
+        ],
+        "took_s": 7.676,
+        "dwells": 4,
+        "moved": true,
+        "offset_rad": 0.0003605105887676688,
+        "ready": true
+      },
+      {
+        "event": "home",
+        "verdict": "REBOOTED",
+        "plan": [
+          "pick_turn"
+        ],
+        "took_s": 0.6,
+        "refused": "camera and encoder disagree by 0.313 rad",
+        "ready": false
+      }
+    ]
+  },
+  "different_board": {
+    "status": "fail",
+    "measurements": [
+      {
+        "name": "reboot detected",
+        "value": false,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "fail"
+      },
+      {
+        "name": "PreflightCheck",
+        "value": true,
+        "unit": "",
+        "low": null,
+        "high": null,
+        "outcome": "pass"
+      },
+      {
+        "name": "|joint - camera| after bring-up",
+        "value": 0.146476,
+        "unit": "deg",
+        "low": null,
+        "high": 1.0,
+        "outcome": "pass"
+      }
+    ],
+    "boot_decision": {
+      "verdict": "DIFFERENT_BOARD",
+      "code": "DifferentBoard",
+      "message": "board identity changed: 8e8f29f477115e8e8417e4d56d4b9610 -> f620f1cc2609538e926b1fbb78c5df81",
+      "elapsed_s": null,
+      "expected_ms": null,
+      "residual_ms": null,
+      "tolerance_ms": null,
+      "clock": ""
+    },
+    "sim_validity": {
+      "stale_frame_jump_deg": -71.999,
+      "lost_rotor_turns": -2.0,
+      "board_counter_restarted": true,
+      "board_boots": 2,
+      "plant_boots": 2,
+      "camera_still_rad": 2.312845
+    },
+    "after": {
+      "frame_error_deg": 0.14647626591333893,
+      "camera_rad": -0.021821857708675636,
+      "encoder_joint_rad": -0.019265364592461132,
+      "truth_output_minus_joint_deg": -0.13781731271215125,
+      "truth_rotor_minus_joint_deg": -0.005158958312607963
+    },
+    "homes": [
+      {
+        "event": "home",
+        "verdict": "UNKNOWN",
+        "plan": [
+          "re_reference"
+        ],
+        "took_s": 7.676,
+        "dwells": 4,
+        "moved": true,
+        "offset_rad": 0.0003605105887676688,
+        "ready": true
+      },
+      {
+        "event": "home",
+        "verdict": "DIFFERENT_BOARD",
+        "plan": [
+          "re_reference"
+        ],
+        "took_s": 9.129,
+        "dwells": 4,
+        "moved": true,
+        "offset_rad": -0.0012083850696496439,
+        "ready": true
+      }
+    ]
+  }
+}
