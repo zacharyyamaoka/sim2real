@@ -78,3 +78,21 @@ def test_camera_loss_during_reference_dwells_refuses_ready(monkeypatch):
     ready, result = m.run_plan(plant, ["re_reference"], None)
     assert ready is None
     assert "refused" in result
+
+
+def test_home_on_the_wrong_output_revolution_fails_even_when_repeatable(monkeypatch):
+    # A boot-relative encoder can lose a whole output turn after referencing.
+    # The unwrapped camera sees it at every subsequent zero check.
+    run_plan = m.run_plan
+
+    def slipped_plan(plant, plan, record):
+        ready, detail = run_plan(plant, plan, record)
+        if plan == ["re_reference"]:
+            ready.zero += m.TAU
+        return ready, detail
+
+    monkeypatch.setattr(m, "run_plan", slipped_plan)
+    result = m.boots(m.draw_truth(0), 0, sequence="WWWW")
+    assert result["homes"] == 5
+    assert result["wrong_turn_boots"] == list(range(5))
+    assert result["status"] == "fail"

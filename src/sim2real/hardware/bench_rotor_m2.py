@@ -310,7 +310,8 @@ def boots(truth: Truth, seed: int, *, sequence: str = "WCCWLCCWCCLC", trust_stal
     cams = [r["frame_error_rad"] for r in homes]
     sigma = 1000.0 * float(np.std(cams, ddof=1)) if len(cams) >= 5 and all(map(math.isfinite, cams)) else None
     # WHY half a rotor turn (geometry, not a tolerance): past SECTOR_RAD / 2 the home picked the wrong one of the 10 rotor turns
-    wrong_turn = [r["boot"] for r in homes if abs(math.remainder(r["frame_error_rad"], TAU)) > SECTOR_RAD / 2]
+    # The camera and encoder here are unwrapped. A full output revolution is ten lost rotor turns.
+    wrong_turn = [r["boot"] for r in homes if abs(r["frame_error_rad"]) > SECTOR_RAD / 2]
     if sigma is None or len(homes) != len(rows) or wrong_turn:
         s4 = "fail"  # fail closed: fewer than 5 finite homes, a boot that never reached READY, or a home on the wrong rotor turn
     elif ALLOCATION_MRAD is None:
