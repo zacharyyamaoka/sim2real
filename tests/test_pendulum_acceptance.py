@@ -73,7 +73,8 @@ CASES = ([(station, g) for station in ("pendulum_can11", "pendulum_can15") for g
          + [("one-dof-test-rack", g) for g in ("R1", "R2", "R3")])
 
 
-def test_each_injected_fault_turns_its_gate_red_mutation_score_100():
+def test_each_injected_fault_turns_its_gate_red_mutation_score_100(monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
     """Each fault fails its own check. The rigid twin also lacks the output channel needed for nominal S6."""
     caught, missed = 0, []
     for deployment, gate in CASES:
@@ -85,7 +86,14 @@ def test_each_injected_fault_turns_its_gate_red_mutation_score_100():
             assert nominal["evidence"]["T5"]["status"] == "fail"
             assert nominal["evidence"]["windup"]["stiffness_measured"] is False
             assert faulted["evidence"]["T2"]["status"] == "fail"
-        want = {"P11": "partial", "S6": "fail"}.get(gate, "pass")
+        if gate in ("R2", "R3"):
+            assert set(nominal["evidence"]["missing_slots"]) == {"shoulder_free", "shoulder_hardstop", "wrist_free", "wrist_hardstop"}
+            name = "READY measured" if gate == "R2" else "peak_bus_voltage_v"
+            def fault_checks(result):
+                return [m["outcome"] for m in result["measurements"] if name in m["name"] and
+                        (gate == "R3" or m["name"].startswith("shoulder_pendulum:"))]
+            assert fault_checks(nominal) == ["pass"] and fault_checks(faulted) == ["fail"]
+        want = {"P11": "partial", "S6": "fail", "R2": "fail", "R3": "fail"}.get(gate, "pass")
         ok = nominal["status"] == want and faulted["status"] == "fail"
         caught += ok
         if not ok:
@@ -317,7 +325,8 @@ def test_s8_p2_and_r2_score_a_reboot_receipt_and_the_sessions_around_it(tmp_path
         assert PA.driver(deployment, "rack", sessions={"S8": receipt}).run_gate("servo.S8")["status"] == want
 
 
-def test_r2_needs_every_station_ready_after_its_reboot(tmp_path):
+def test_r2_needs_every_station_ready_after_its_reboot(tmp_path, monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
     receipts = {}
     for deployment, slot in (("pendulum_can11", "shoulder_pendulum"), ("pendulum_can15", "wrist_pendulum")):
         st = PA.station(deployment)
@@ -329,7 +338,9 @@ def test_r2_needs_every_station_ready_after_its_reboot(tmp_path):
         receipts[f"{slot}.S8"] = tmp_path / slot / "r.json"
         receipts[f"{slot}.S8"].write_text(json.dumps({"can_id": st.can_id, "verdict": "REBOOTED", "reboot_sent_utc": PA._iso(1500.0),
                                                       "before_session": str(before), "after_session": str(after)}))
-    assert PA.driver("one-dof-test-rack", "rack", sessions=receipts).run_gate("R2")["status"] == "pass"
+    result = PA.driver("one-dof-test-rack", "rack", sessions=receipts).run_gate("R2")
+    assert result["status"] == "fail"
+    assert set(result["evidence"]["missing_slots"]) == {"shoulder_free", "shoulder_hardstop", "wrist_free", "wrist_hardstop"}
     one = {k: v for k, v in receipts.items() if k.startswith("wrist")}
     assert PA.driver("one-dof-test-rack", "rack", sessions=one).run_gate("R2")["status"] == "fail"  # one station left unhomed
 
@@ -787,3 +798,55 @@ def test_a_read_only_rack_pass_saves_a_real_partial_result(roots, monkeypatch):
         "servo.S1": "pass", "servo.S2": "pass", "servo.S5": "pass", "P11": "partial"}
     assert result.verdict == "amber" and (roots / "acceptance" / "pendulum_can11" / "latest.json").is_file()
     assert result.unit["serial"] == "moteus:e68d08fb" and not result.unit["station"].endswith("(twin)")
+
+
+def test_rack_supply_is_shared_across_both_station_models():
+    from sim2real.hardware import pendulum_can15
+    assert PA.station("pendulum_can11").bus_supply_v == PA.station("pendulum_can15").bus_supply_v == 24.0
+    assert pendulum_can15.BUS_V == 36.0  # CAN15's standalone release replays its original supply
+
+
+def test_shared_gates_require_each_installed_unit_and_simultaneous_motion():
+    st = PA.station("pendulum_can15")
+    units = {slot: "moteus:" + uuid for slot, uuid in (
+        ("shoulder_pendulum", "e68d08fb"), ("wrist_pendulum", "3d5b7053"), ("shoulder_free", "3beb3655"),
+        ("shoulder_hardstop", "2c4971e7"), ("wrist_free", "c3414184"), ("wrist_hardstop", "32bb145a"))}
+    ready = {slot: PA.answer([PA.measurement("homed", True)]) for slot in units}
+    assert PA.judge_rack_ready(ready, expected_units=units, observed_units=units)["status"] == "pass"
+    assert PA.judge_rack_ready({}, expected_units={}, observed_units={})["status"] == "fail"
+    missing = dict(ready)
+    del missing["wrist_free"]
+    result = PA.judge_rack_ready(missing, expected_units=units, observed_units=units)
+    assert result["status"] == "fail" and result["evidence"]["missing_slots"] == ["wrist_free"]
+    wrong = {**units, "wrist_free": "moteus:abcdef12"}
+    assert PA.judge_rack_ready(ready, expected_units=units, observed_units=wrong)["status"] == "fail"
+
+    run = dict(t=[0., 1., 2.], q=[0., 0.1, 0.2], voltage=[24., 25., 25.], reason="complete", time_factor=1.0)
+    def ladder(**changes):
+        return [{**run, "time_factor": speed, **changes} for speed in PA.SPEEDS]
+    traces = {slot: ladder() for slot in units}
+    def grade(groups, observed=units):
+        return PA.judge_shared_bus(st, groups, expected_units=units, observed_units=observed)
+    assert grade(traces)["status"] == "pass"
+    assert grade(traces, wrong)["status"] == "fail"
+    assert grade({})["status"] == "fail"
+    for changes in (dict(reason="stalled"), dict(t=[2., 3., 4.]), dict(q=[1., 1., 1.]), dict(voltage=[24., 49., 24.]),
+                    dict(voltage=[]), dict(time_factor=0.25)):
+        assert grade({**traces, "wrist_free": ladder(**changes)})["status"] == "fail"
+    missing = grade({**traces, "wrist_free": []})
+    assert missing["status"] == "fail" and missing["evidence"]["missing_slots"] == ["wrist_free"]
+    for subset in (ladder()[:-1], ladder(time_factor=0.1), ladder(time_factor=None), [ladder()[0]] * 6):
+        assert grade({slot: subset for slot in units})["status"] == "fail"
+
+    # The independent common-bus instrument and every encoder share the same clock.
+    motion = {slot: [{k: v for k, v in rung.items() if k != "voltage"} for rung in group] for slot, group in traces.items()}
+    motion_only = grade(motion)
+    assert motion_only["status"] == "fail"
+    assert all(m["outcome"] == "pass" for m in motion_only["measurements"] if "moving together" in m["name"])
+    def common(times, **changes):
+        bus = [dict(t=times, voltage=[24., 25., 24.], reason="complete", time_factor=speed) | changes for speed in PA.SPEEDS]
+        return PA.judge_shared_bus(st, motion, expected_units=units, observed_units=units, shared_runs=bus)
+    assert common([0, 1, 2])["status"] == "pass"
+    assert common([3, 4, 5])["status"] == "fail"
+    assert common([0.5, 1, 1.5])["status"] == "fail"
+    assert common([0, 1, 2], time_factor=0.1)["status"] == "fail"

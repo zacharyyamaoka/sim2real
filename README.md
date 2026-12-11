@@ -14,6 +14,8 @@ every page is a `.base` dashboard or an analysis over datasets the producers wri
 
 The [pendulum gear-stiffness check](reports/pendulum-gear-windup.html) shows measured twist under load in MuJoCo and which rack twins expose an independent output angle.
 
+[Installed-station coverage and the 24 V rack simulation](reports/rack-motion-coverage.html).
+
 ## The app (home page)
 
 **Desktop app (Stable / Preview).** `stable-preview.json` adopts Zach's shared package (`/home/bam/stable_preview_switcher`, skill `stable-preview-switcher`); the dock icon is **sim2real** (click = Stable on :4820; right-click: Open Preview, Make Preview Stable, Roll Stable Back). Preview (:4821) rebuilds `site/build.py` into `dist/site` whenever `site/`, `type_cards/`, `sysid/`, `brand/`, `tools/` or `app/registry.json` change; Stable builds the same site from the pinned commit. Neither touches `~/.cache/sim2real/site` or the hand-started `serve.py`. WHY the data prefixes are proxied: the built site symlinks its 3.8 GB of run folders (`data/source`, `runs`, `why`, `dx`, `coverage.json`) into the main checkout's `app/data`, and the runtime refuses a file that resolves outside the site, so a small `http.server` process (:4822 Stable, :4823 Preview) answers those prefixes from `app/data`; the media (`/media/`, `tools/build_media.py`'s cache folder, linked the same way) have their own (:4824 Stable, :4825 Preview) over `~/.cache/sim2real`. Stable is therefore pinned in code and pages but reads the live `app/data`. Not in the channels: the old app at `/app/` and `/dashboards/` (run `serve.py` for those).

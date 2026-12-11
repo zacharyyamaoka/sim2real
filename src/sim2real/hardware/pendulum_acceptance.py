@@ -151,7 +151,9 @@ class Station:
     kt_nm_a: float  # output torque per q-axis amp (the winding's I^2 R heat)
     winding_ohm: float
     torque_noise_nm: float
-    bus_supply_v: float = 36.0
+    # WHY shared by every station: bam_dev_pkgs 8259aa9da, records/one-dof-test-rack/deployment.json (CAN15 bus_voltage_window_note)
+    # records the common 24 V / 600 W PSU installed December 2. The standalone CAN15 ladder replays the earlier 36 V release.
+    bus_supply_v: float = 24.0
     max_bus_voltage_v: float = 44.0  # the board's rating (P5's regen ceiling)
     # the bus at rest (S5): the deployment record's bus_voltage_window_v. WHY (2026-12-09): S5 read low=30 V, the presence check of the
     # arm's 36 V supply the rack shared 11-28 .. 12-02; since Zach's own 24 V / 600 W supply for the rack (12-02) a healthy board reads
@@ -204,7 +206,7 @@ def _can11() -> Station:
         config={"servo.pid_position.kp": 800.0, "servo.pid_position.ki": 16000.0, "servo.pid_position.kd": 12.0,
                 "servo.max_current_A": 20.0, "motor_position.rotor_to_output_ratio": 0.1, "servo.max_voltage": 46.0},
         tape_rad=-math.pi, tape_leg_s=0.5, kt_nm_a=0.73, winding_ohm=0.2, torque_noise_nm=0.02,
-        bus_supply_v=24.0, max_bus_voltage_v=44.0, max_tracking_error_deg=1.5, winding_cap_c=120.0,
+        max_bus_voltage_v=44.0, max_tracking_error_deg=1.5, winding_cap_c=120.0,
         stop_allocation_mrad=_allocation(module.CAN_ID),
         camera_sign_of_record=1, camera_plumb_offset_deg=-3.2586,
         sources={
@@ -265,7 +267,7 @@ def _can15() -> Station:
                 "servo.max_current_A": board["max_current_A"], "motor_position.rotor_to_output_ratio": board["rotor_to_output_ratio"],
                 "servo.max_voltage": board["max_voltage"]},
         tape_rad=tape["amplitude_rad"], tape_leg_s=leg_s, kt_nm_a=module.KT_NM_A, winding_ohm=0.983, torque_noise_nm=0.002,
-        bus_supply_v=float(module.BUS_V), max_bus_voltage_v=44.0, max_tracking_error_deg=1.5, winding_cap_c=120.0,
+        max_bus_voltage_v=44.0, max_tracking_error_deg=1.5, winding_cap_c=120.0,
         stop_allocation_mrad=_allocation(module.CAN_ID),
         # WHY measured, not the config's nominal +1 (2026-12-11, Pendulum M1 S3 prerequisite (b)): the sign S3 judges against must come
         # from camera evidence, or S3 checks the config against itself
@@ -286,7 +288,8 @@ def _can15() -> Station:
             "cap_nm/kt_nm_a": "pendulum_can15.CAP_NM (every ladder step's cap) / KT_NM_A (N x 8.27 / Kv, bam_rack_twin's kt_out)",
             "tape": f"the ladder's 1.0x rung: amplitude {tape['amplitude_rad']:g} rad at its peak {tape['peak_rad_s']:g} rad/s (raised-cosine leg {leg_s:.4f} s)",
             "winding_ohm": "0.983 ohm: the record's resistance_ohm (pendulum_can15's motor)",
-            "max_bus_voltage_v": "the record's CAN 15 bus window 30-44 V (origin/main f2651ae82)",
+            "max_bus_voltage_v": "44 V board voltage ceiling",
+            "bus_supply_v/bus_window_v": "shared rack supply since 2026-12-02: 24 V / 600 W, at-rest window [20, 28] V",
             "max_tracking_error_deg": "1.5 deg peak: the same frozen pendulum contract as CAN 11 (round 9 scorecard limits RMS 0.5 / peak 1.5 deg)",
             "stop_allocation_mrad": "sim2real.cards.servo_gates.STOP_ALLOCATION_MRAD[15]",
         })
@@ -609,7 +612,7 @@ def peak_tracking_error_deg(run: Mapping[str, Any]) -> float | None:
 
 
 def peak_bus_voltage_v(runs: Iterable[Mapping[str, Any]]) -> float | None:
-    values = [np.asarray(r["voltage"], float) for r in runs if r.get("voltage") is not None]
+    values = [np.asarray(r["voltage"], float).ravel() for r in runs if r.get("voltage") is not None]
     values = np.concatenate(values) if values else np.array([])
     values = values[np.isfinite(values)]
     return float(values.max()) if values.size else None
@@ -636,6 +639,114 @@ def judge_bus(st: Station, runs: Iterable[Mapping[str, Any]] | None, max_v: floa
                    measurement("peak_bus_voltage_v", peak, "V", high=limit), measurement("CheckBusHealth", leaf)],
                   {what: [{"name": r.get("name"), "time_factor": r.get("time_factor"), "reason": r.get("reason"),
                            "peak_v": peak_bus_voltage_v([r])} for r in runs]})
+
+
+def installed_rack_units() -> dict[str, str]:
+    """The same active installs the acceptance tree expands, including non-pendulum stations."""
+    from robot_skills.tasks.acceptance.models import slotted_node
+
+    children = slotted_node(RACK, "pendulum_rack").children
+    return {child.slot: child.unit for child in children if child.slot and child.unit}
+
+
+def _rack_coverage(expected_units, observed_units, slots):
+    measurements = [measurement("installed rack roster known", bool(expected_units))]
+    evidence = {}
+    for slot, expected in expected_units.items():
+        actual = observed_units.get(slot)
+        # Installs use moteus:<8 hex>. A device can report the full UUID.
+        uuid = str(actual or "").removeprefix("moteus:").lower()
+        unit = expected.removeprefix("moteus:").lower()
+        full_uuid = uuid.replace("-", "")
+        matches_short_uuid = (expected.startswith("moteus:") and len(unit) == 8 and len(full_uuid) == 32
+                              and all(char in "0123456789abcdef" for char in full_uuid) and full_uuid[:8] == unit)
+        matches = bool(uuid) and (unit == uuid or matches_short_uuid)
+        measurements.append(measurement(f"{slot}: measured installed unit", matches and slot in slots))
+        evidence[slot] = {"expected_unit": expected, "observed_unit": actual, "has_evidence": slot in slots}
+    return measurements, evidence
+
+
+def judge_rack_ready(answers_by_slot, *, expected_units, observed_units):
+    checks, slots = _rack_coverage(expected_units, observed_units, answers_by_slot)
+    for slot in expected_units:
+        result = answers_by_slot.get(slot) or {}
+        slots[slot].update(status=result.get("status", "not_run"), evidence=result.get("evidence", {}))
+        checks.extend(dict(m, name=f"{slot}: {m['name']}") for m in result.get("measurements", []))
+        checks.append(measurement(f"{slot}: cold READY measured", result.get("status") == "pass" and bool(result.get("measurements"))))
+    return answer(checks, {"slots": slots, "missing_slots": sorted(set(expected_units) - answers_by_slot.keys())})
+
+
+def _voltage_interval(run):
+    times = np.asarray(run.get("wall", run.get("t", [])), dtype=float)
+    voltage = np.asarray(run.get("voltage", []), dtype=float)
+    if (times.ndim != 1 or len(times) < 2 or times.shape != voltage.shape or not np.all(np.isfinite(times))
+            or not np.all(np.isfinite(voltage)) or not np.all(np.diff(times) > 0)):
+        return None
+    return times, np.ones(len(times) - 1, dtype=bool)
+
+
+def _moving_intervals(run):
+    """Sample intervals in the common clock where the encoder moved during the command."""
+    times = np.asarray(run.get("wall", run.get("t", [])), dtype=float)
+    position = np.asarray(run.get("q", []), dtype=float)
+    if (times.ndim != 1 or len(times) < 2 or position.shape != times.shape
+            or not all(np.all(np.isfinite(a)) for a in (times, position)) or not np.all(np.diff(times) > 0)):
+        return None
+    moving = np.diff(position) != 0
+    if run.get("q_target") is not None:
+        target = np.asarray(run["q_target"], dtype=float)
+        if target.shape != times.shape or not np.all(np.isfinite(target)):
+            return None
+        moving &= np.diff(target) != 0
+    return times, moving
+
+
+def _overlapping_motion(intervals, voltage_windows=()):
+    if not intervals or any(item is None for item in [*intervals, *voltage_windows]):
+        return False
+    knots = np.unique(np.concatenate([times for times, _ in intervals]))
+    midpoints = knots[:-1] + np.diff(knots) / 2
+    shared = np.ones(len(midpoints), dtype=bool)
+    for times, moving in intervals:
+        index = np.searchsorted(times, midpoints, side="right") - 1
+        shared &= (index >= 0) & (index < len(moving)) & moving[np.clip(index, 0, len(moving) - 1)]
+    if not np.any(shared):
+        return False
+    # The voltage trace must cover the shared motion, including its ends, where braking can peak.
+    return all(times[0] <= knots[:-1][shared].min() and times[-1] >= knots[1:][shared].max() for times, _ in voltage_windows)
+
+
+def judge_shared_bus(st, runs_by_slot, *, expected_units, observed_units, max_v=None, shared_runs=None):
+    """R3 needs completed, concurrently moving traces of every installed unit for each recorded rung."""
+    checks, slots = _rack_coverage(expected_units, observed_units, {s for s, runs in runs_by_slot.items() if runs})
+    traces = {slot: list(runs_by_slot.get(slot) or []) for slot in expected_units}
+    for slot, runs in traces.items():
+        complete = tuple(r.get("time_factor") for r in runs) == SPEEDS and all(r.get("reason") == "complete" for r in runs)
+        checks.append(measurement(f"{slot}: every rung complete", complete))
+        slots[slot]["rungs"] = [{"name": r.get("name"), "reason": r.get("reason"), "time_factor": r.get("time_factor")} for r in runs]
+    if shared_runs is not None:
+        shared_runs = list(shared_runs)
+    for idx, speed in enumerate(SPEEDS):
+        rung = [group[idx] for group in traces.values() if idx < len(group)]
+        matched = bool(expected_units) and len(rung) == len(expected_units) and all(r.get("time_factor") == speed for r in rung)
+        motion = [_moving_intervals(r) for r in rung]
+        checks.append(measurement(f"{speed:g}x: all installed stations moving together", matched and _overlapping_motion(motion)))
+        if shared_runs is None:
+            voltage_windows = [_voltage_interval(r) for r in rung]
+        else:
+            bus = shared_runs[idx] if idx < len(shared_runs) else {}
+            voltage_windows = [_voltage_interval(bus) if bus.get("time_factor") == speed else None]
+        checks.append(measurement(f"{speed:g}x: bus voltage measured during shared motion",
+                                  matched and _overlapping_motion(motion, voltage_windows)))
+    runs = [r for group in traces.values() for r in group]
+    if shared_runs is not None:
+        # Retain each station's own peak as well as the shared-supply trace.
+        checks.append(measurement("shared voltage recorded for each rung", len(shared_runs) == len(SPEEDS)
+                                  and all(peak_bus_voltage_v([r]) is not None for r in shared_runs)))
+        runs.extend(shared_runs)
+    voltage = judge_bus(st, runs, max_v, rungs_complete=bool(runs) and all(r.get("reason") == "complete" for r in runs), what="shared bus")
+    return answer(checks + voltage["measurements"], {**voltage["evidence"], "slots": slots,
+                  "missing_slots": sorted(slot for slot, group in traces.items() if not group)})
 
 
 def judge_servo_gates(facts: Mapping[str, Any], wanted: Iterable[str], allocation_mrad: float | None) -> dict:
@@ -1403,21 +1514,28 @@ class TwinSource:
 
     def speed_ladder(self, st: Station, *, shared: bool = False) -> dict:
         plants = list(self.plants.values()) if shared else [self.plant(st)]
+        units = {p.st.slot: p.st.unit for p in plants}
+        traces = {p.st.slot: [] for p in plants}
         if not all(self.ensure_homed(p.st) for p in plants):
-            return judge_bus(st, None)
+            return judge_shared_bus(st, traces, expected_units=installed_rack_units(), observed_units=units) if shared else judge_bus(st, None)
         runs = []
         for speed in SPEEDS:
             if shared:  # every station moving at once: the shared bus sees the sum of their regen
                 rung = [p.tape(f"{p.st.deployment} {speed:g}x", p.st.tape_rad, p.st.tape_leg_s / speed, time_factor=speed) for p in plants]
+                for plant, run in zip(plants, rung):
+                    # The shared simulation starts each station's tape on the same rung boundary.
+                    traces[plant.st.slot].append({**run, "t": run["t"] - run["t"][0]})
                 n = min(len(r["voltage"]) for r in rung)
                 rise = sum(np.asarray(r["voltage"][:n]) - p.st.bus_supply_v for r, p in zip(rung, plants))
                 runs.append({"name": f"shared {speed:g}x", "time_factor": speed, "reason": "complete",
-                             "voltage": st.bus_supply_v + rise})
+                             "voltage": st.bus_supply_v + rise, "t": rung[0]["t"][:n] - rung[0]["t"][0]})
             else:
                 runs.append(plants[0].tape(f"ladder {speed:g}x", st.tape_rad, st.tape_leg_s / speed, time_factor=speed))
         gate = "R3" if shared else "P5"
         spike = max(peak_bus_voltage_v(runs) or st.bus_supply_v, st.bus_supply_v)
         limit = st.bus_supply_v + 0.5 * (spike - st.bus_supply_v) if gate in self._faults_for(st) else None
+        if shared:
+            return judge_shared_bus(st, traces, expected_units=installed_rack_units(), observed_units=units, max_v=limit, shared_runs=runs)
         return judge_bus(st, runs, limit, rungs_complete=all(r.get("reason") == "complete" for r in runs),
                          what="shared bus" if shared else "speed ladder")
 
@@ -1714,10 +1832,10 @@ class RackSource:
             if npz.with_suffix(".json").is_file():
                 meta = json.loads(npz.with_suffix(".json").read_text())
             started = float(np.nanmin(data["wall"])) if "wall" in data.files and np.isfinite(data["wall"]).any() else None
-            runs.append({"name": str(npz), "reason": meta.get("reason"), "time_factor": None, "kind": meta.get("kind"),
+            runs.append({"name": str(npz), "reason": meta.get("reason"), "observed_unit": meta.get("board_id"), "time_factor": meta.get("time_factor"), "kind": meta.get("kind"),
                          "args": meta.get("args") or {},
                          "started_utc": None if started is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started)),
-                         **{k: data[k] for k in ("t", "q_target", "q", "tau", "voltage", "fault", "mode", "temp_c") if k in data.files}})
+                         **{k: data[k] for k in ("t", "wall", "q_target", "q", "tau", "voltage", "fault", "mode", "temp_c") if k in data.files}})
         return runs
 
     def gravity(self, st: Station) -> dict | None:
@@ -1817,7 +1935,9 @@ class RackSource:
         complete, started = self._session_status(Path(receipt["after_session"]) if receipt.get("after_session") else None,
                                                  receipt.get("after_bringup_steps"))
         out = ready_after_reboot(receipt, before, after, complete, started)
-        out.update(receipt=str(path), before_session=receipt.get("before_session"), after_session=receipt.get("after_session"))
+        board_ids = {stamp.get("board_id") for key in ("before", "after") for stamp in receipt.get(key, [])}
+        out.update(receipt=str(path), before_session=receipt.get("before_session"), after_session=receipt.get("after_session"),
+                   observed_unit=next(iter(board_ids)) if len(board_ids) == 1 else None)
         return out
 
     def thermal(self, st: Station) -> dict | None:
@@ -2050,12 +2170,23 @@ class RackSource:
     def speed_ladder(self, st: Station, *, shared: bool = False) -> dict:
         gate = "R3" if shared else "P5"
         stations = self.stations if shared else [st]
-        runs = [r for s in stations for r in (self.session(gate, s) or [])]
+        traces = {s.slot: self.session(gate, s) or [] for s in stations}
+        runs = [r for group in traces.values() for r in group]
+        if not runs and shared:
+            return not_run("no shared motion runs", missing_slots=sorted(installed_rack_units()))
         if not runs:
             return not_run(f"motion: this driver never moves the rack; run the ladder, then pass --session {gate}=<its out dir>",
                            command=ready_to_run(st).get(gate))
-        out = judge_bus(st, runs, rungs_complete=all(r.get("reason") == "complete" for r in runs),
-                        what="shared bus" if shared else "speed ladder")
+        if shared:
+            # Session t is local to each run; only the recorded wall clocks establish concurrent motion.
+            traces = {slot: [{**r, "wall": r.get("wall", [])} for r in group] for slot, group in traces.items()}
+            observed = {}
+            for slot, group in traces.items():
+                units = {r.get("observed_unit") for r in group}
+                observed[slot] = next(iter(units)) if len(units) == 1 else None
+            out = judge_shared_bus(st, traces, expected_units=installed_rack_units(), observed_units=observed)
+        else:
+            out = judge_bus(st, runs, rungs_complete=all(r.get("reason") == "complete" for r in runs))
         out["evidence"].update(session=str(self.sessions.get(gate)),
                                session_started_utc=min((r["started_utc"] for r in runs if r.get("started_utc")), default=None))
         return out
@@ -2421,7 +2552,7 @@ class PendulumAcceptance:
         return self._motion("S4", st, lambda: self.source.homing(st), lambda: self.source.homing(st))
 
     def _gate_P2(self, st):
-        def rack():  # "from cold" on the rack: a board reboot (d reset), never a supply cut (the rack shares the arm's 36 V; P7)
+        def rack():  # "from cold" on the rack: a board reboot (d reset); P7 tests the separate supply cut
             facts = self.source.reboot(st)
             if facts is None:
                 return None
@@ -2511,15 +2642,17 @@ class PendulumAcceptance:
                 if "R2" in plant.faults and each is next(iter(self.stations.values())):
                     plant.encoder_ok = False  # left unhomed: its homing cannot run
                 rows.append((each, judge_ready(self.source.ready(each, cold=True, driver=self))))
-            return answer([dict(m, name=f"{s.slot}: {m['name']}") for s, a in rows for m in a["measurements"]],
-                          {s.slot: a["evidence"] for s, a in rows})
+            return grade(rows)
+        def grade(rows):
+            return judge_rack_ready({station.slot: result for station, result in rows if result["status"] != "not_run"},
+                                    expected_units=installed_rack_units(),
+                                    observed_units={s.slot: a["evidence"].get("observed_unit") if isinstance(self.source, RackSource)
+                                                    else s.unit for s, a in rows})
         def rack():
             rows = [(each, self._gate_P2(each)) for each in self.stations.values()]
             if all(a["status"] == "not_run" for _, a in rows):
-                return None
-            return answer([dict(m, name=f"{s.slot}: {m['name']}") for s, a in rows for m in a["measurements"]]
-                          + [measurement(f"{s.slot}: measured", a["status"] != "not_run") for s, a in rows],
-                          {s.slot: a["evidence"] for s, a in rows})
+                return not_run("no cold READY evidence", missing_slots=sorted(installed_rack_units()))
+            return grade(rows)
         return self._motion("R2", st, measure, rack)
 
 
