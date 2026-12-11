@@ -1,0 +1,871 @@
+<!doctype html><meta charset="utf-8"><title>Pendulum S6 simulation receipts</title><style>body{max-width:1160px;margin:3rem auto;font:16px/1.55 system-ui;padding:1rem;color:#233331}table{border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{border-bottom:1px solid #ddd;text-align:right;padding:.45em}td:first-child,th:first-child{text-align:left}p{max-width:83ch}a{color:#225670}.pass{color:#176a39}.fail,.partial{color:#9b331a}</style><h1>Pendulum S6 on CAN11 and CAN15</h1><p>The two gear draws per station use 3 and 6 mrad gaps. CAN11 springs are 300 and 1200 Nm/rad. CAN15 springs are 30 and 120 Nm/rad. Each row links to the normal acceptance runner receipt. The station’s selected rigid model remains a separate evaluation.</p><table><thead><tr><th>Fixture</th><th>S6</th><th>T1</th><th>T2</th><th>T5</th><th>T6</th><th>T2 × floor</th><th>Encoder ratio</th><th>Gap CI ± arcmin</th><th>Stiffness Nm/rad</th><th>Gain error %</th></tr></thead><tbody><tr><td><a href="#CAN11-soft">CAN11-soft</a></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td>0.936</td><td>1</td><td>6.619e-05</td><td>285</td><td>0.8399</td></tr><tr><td><a href="#CAN11-stiff">CAN11-stiff</a></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td>0.969</td><td>1</td><td>7.211e-06</td><td>1140</td><td>1.466</td></tr><tr><td><a href="#CAN11-ratio">CAN11-ratio</a></td><td><span class="fail">fail</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td><span class="fail">fail</span></td><td><span class="pass">pass</span></td><td>0.969</td><td>1.06</td><td>7.643e-06</td><td>1076</td><td>1.466</td></tr><tr><td><a href="#CAN11-gap">CAN11-gap</a></td><td><span class="fail">fail</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td><span class="fail">fail</span></td><td><span class="pass">pass</span></td><td>0.969</td><td>—</td><td>—</td><td>—</td><td>1.466</td></tr><tr><td><a href="#CAN11-friction">CAN11-friction</a></td><td><span class="fail">fail</span></td><td><span class="pass">pass</span></td><td><span class="fail">fail</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td>24.41</td><td>1</td><td>7.211e-06</td><td>1140</td><td>1.466</td></tr><tr><td><a href="#CAN15-soft">CAN15-soft</a></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td>1.327</td><td>1</td><td>1.65e-05</td><td>28.5</td><td>-0.3161</td></tr><tr><td><a href="#CAN15-stiff">CAN15-stiff</a></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td>1.118</td><td>1</td><td>2.284e-06</td><td>114</td><td>-0.3033</td></tr><tr><td><a href="#CAN15-ratio">CAN15-ratio</a></td><td><span class="fail">fail</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td><span class="fail">fail</span></td><td><span class="pass">pass</span></td><td>1.118</td><td>1.06</td><td>2.421e-06</td><td>107.6</td><td>-0.3033</td></tr><tr><td><a href="#CAN15-gap">CAN15-gap</a></td><td><span class="fail">fail</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td><span class="fail">fail</span></td><td><span class="pass">pass</span></td><td>1.118</td><td>—</td><td>—</td><td>—</td><td>-0.3033</td></tr><tr><td><a href="#CAN15-friction">CAN15-friction</a></td><td><span class="fail">fail</span></td><td><span class="pass">pass</span></td><td><span class="fail">fail</span></td><td><span class="pass">pass</span></td><td><span class="pass">pass</span></td><td>37.26</td><td>1</td><td>2.284e-06</td><td>114</td><td>-0.3033</td></tr></tbody></table><p>The ratio fault scales the motor reading by 1.06. The gap control distorts the independent optical angle by a position-dependent 0.9 mrad. The friction control applies the existing S6 fault to the replay. All trials use the station’s recorded current cap and board gains. The same simulated gear supplies the dynamics and independent output observation.</p><h2>Selected transmissions</h2><p>Both deployment-selected models have one rigid hinge. T1, T2 and T6 pass on both. T5 reports zero independent output-angle holds and S6 fails. The analytical defaults give the same verdict.</p><h2>Station configuration</h2><p>The CAN11 deployment specifies 800 / 12 / 16000 position gains (P / D / I) and 20 A. Its older rack transmission record caps current at 4 A, which clips torque below the 4.122 Nm pendulum moment. The CAN15 deployment specifies 150 / 2 / 0 and 6 A. The tape and optical check use each deployment’s own board settings.</p><h2>Measured backlash</h2><svg viewBox="0 0 620 156" width="600" role="img" aria-label="Measured and planted gear gap in four simulated gears in milliradians"><text x="0" y="24" font-size="14">CAN11-soft</text><rect x="120" y="14" width="167.999" height="13" fill="#247669"/><path d="M288 8v24" stroke="#0e2425" stroke-width="2"/><text x="475" y="24" font-size="14">3.0000 mrad</text><text x="0" y="58" font-size="14">CAN11-stiff</text><rect x="120" y="48" width="336.000" height="13" fill="#247669"/><path d="M456 42v24" stroke="#0e2425" stroke-width="2"/><text x="475" y="58" font-size="14">6.0000 mrad</text><text x="0" y="92" font-size="14">CAN15-soft</text><rect x="120" y="82" width="167.998" height="13" fill="#247669"/><path d="M288 76v24" stroke="#0e2425" stroke-width="2"/><text x="475" y="92" font-size="14">3.0000 mrad</text><text x="0" y="126" font-size="14">CAN15-stiff</text><rect x="120" y="116" width="336.000" height="13" fill="#247669"/><path d="M456 110v24" stroke="#0e2425" stroke-width="2"/><text x="475" y="126" font-size="14">6.0000 mrad</text></svg><p>Each bar shows the gap measured during eight opposing holds. The vertical marker shows the planted gap.</p><h2>Receipt details</h2><details id="CAN11-soft"><summary>CAN11-soft · S6 pass</summary><pre style="overflow:auto">{
+  &quot;utc&quot;: &quot;2026-12-11T09-31-46.311388Z&quot;,
+  &quot;measurements&quot;: [
+    {
+      &quot;name&quot;: &quot;T1 floor&quot;,
+      &quot;value&quot;: 0.672639,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T2 fidelity&quot;,
+      &quot;value&quot;: 0.936,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T5 encoder-blind terms&quot;,
+      &quot;value&quot;: 6.6e-05,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T6 drive gain&quot;,
+      &quot;value&quot;: 0.839879,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    }
+  ],
+  &quot;output_angle_holds&quot;: [
+    {
+      &quot;effort_nm&quot;: 0.889414263903379,
+      &quot;load_nm&quot;: 0.592686155501218,
+      &quot;motor_rad&quot;: 0.4078523690267207,
+      &quot;output_rad&quot;: 0.40427278674904243
+    },
+    {
+      &quot;effort_nm&quot;: -1.1027096949749806,
+      &quot;load_nm&quot;: -0.5859459608883052,
+      &quot;motor_rad&quot;: 0.11382326503640187,
+      &quot;output_rad&quot;: 0.11737920588467718
+    },
+    {
+      &quot;effort_nm&quot;: 1.5658841045057488,
+      &quot;load_nm&quot;: 0.9829505851917871,
+      &quot;motor_rad&quot;: 0.5057106957025426,
+      &quot;output_rad&quot;: 0.5007617746887195
+    },
+    {
+      &quot;effort_nm&quot;: -1.6074475354371955,
+      &quot;load_nm&quot;: -0.9816613697638393,
+      &quot;motor_rad&quot;: 0.014615823665305385,
+      &quot;output_rad&quot;: 0.01956023655608913
+    },
+    {
+      &quot;effort_nm&quot;: 2.2243179161832236,
+      &quot;load_nm&quot;: 1.5602728494114664,
+      &quot;motor_rad&quot;: 0.6551372288362959,
+      &quot;output_rad&quot;: 0.6481626157108346
+    },
+    {
+      &quot;effort_nm&quot;: -2.248085728597467,
+      &quot;load_nm&quot;: -1.5595697173479794,
+      &quot;motor_rad&quot;: -0.13495051065429958,
+      &quot;output_rad&quot;: -0.12797834923220214
+    },
+    {
+      &quot;effort_nm&quot;: 2.6278259616933326,
+      &quot;load_nm&quot;: 1.9277864793708595,
+      &quot;motor_rad&quot;: 0.7548821877672925,
+      &quot;output_rad&quot;: 0.7466180519502127
+    },
+    {
+      &quot;effort_nm&quot;: -2.637528101701286,
+      &quot;load_nm&quot;: -1.9275121934235044,
+      &quot;motor_rad&quot;: -0.23480596849957064,
+      &quot;output_rad&quot;: -0.22654277982084473
+    }
+  ],
+  &quot;sha256&quot;: &quot;2664e325803ee8e7202e21d75f532bc8b9dccc1d493516ae6c495b03dcd786c7&quot;
+}</pre></details><details id="CAN11-stiff"><summary>CAN11-stiff · S6 pass</summary><pre style="overflow:auto">{
+  &quot;utc&quot;: &quot;2026-12-11T09-31-43.691517Z&quot;,
+  &quot;measurements&quot;: [
+    {
+      &quot;name&quot;: &quot;T1 floor&quot;,
+      &quot;value&quot;: 0.842977,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T2 fidelity&quot;,
+      &quot;value&quot;: 0.969,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T5 encoder-blind terms&quot;,
+      &quot;value&quot;: 7e-06,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T6 drive gain&quot;,
+      &quot;value&quot;: 1.465828,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    }
+  ],
+  &quot;output_angle_holds&quot;: [
+    {
+      &quot;effort_nm&quot;: 0.8873650003153912,
+      &quot;load_nm&quot;: 0.5929942276207976,
+      &quot;motor_rad&quot;: 0.40786846835859203,
+      &quot;output_rad&quot;: 0.4043483033380748
+    },
+    {
+      &quot;effort_nm&quot;: -1.1013734725181894,
+      &quot;load_nm&quot;: -0.5861592317962344,
+      &quot;motor_rad&quot;: 0.1138127674425893,
+      &quot;output_rad&quot;: 0.11732694013238852
+    },
+    {
+      &quot;effort_nm&quot;: 1.5676913141376356,
+      &quot;load_nm&quot;: 0.9872287369942698,
+      &quot;motor_rad&quot;: 0.5056965065791853,
+      &quot;output_rad&quot;: 0.5018305242790201
+    },
+    {
+      &quot;effort_nm&quot;: -1.6096468898701084,
+      &quot;load_nm&quot;: -0.9859140839325252,
+      &quot;motor_rad&quot;: 0.014633093475581616,
+      &quot;output_rad&quot;: 0.01849792665459348
+    },
+    {
+      &quot;effort_nm&quot;: 2.2324471185572285,
+      &quot;load_nm&quot;: 1.5699354511241335,
+      &quot;motor_rad&quot;: 0.655073385126928,
+      &quot;output_rad&quot;: 0.6506962583837501
+    },
+    {
+      &quot;effort_nm&quot;: -2.2564678577059634,
+      &quot;load_nm&quot;: -1.5692185113992416,
+      &quot;motor_rad&quot;: -0.13488467995911407,
+      &quot;output_rad&quot;: -0.1305081781356945
+    },
+    {
+      &quot;effort_nm&quot;: 2.639396356221663,
+      &quot;load_nm&quot;: 1.940423193335499,
+      &quot;motor_rad&quot;: 0.7547913161155764,
+      &quot;output_rad&quot;: 0.7500892011010407
+    },
+    {
+      &quot;effort_nm&quot;: -2.6491995033919853,
+      &quot;load_nm&quot;: -1.9401439583631563,
+      &quot;motor_rad&quot;: -0.23471430333928112,
+      &quot;output_rad&quot;: -0.23001242941005173
+    }
+  ],
+  &quot;sha256&quot;: &quot;44ed7f3ff495ab97beb9e2420f1ffbb8f5a361f2812b49242971fc4d8d6f0035&quot;
+}</pre></details><details id="CAN11-ratio"><summary>CAN11-ratio · S6 fail</summary><pre style="overflow:auto">{
+  &quot;utc&quot;: &quot;2026-12-11T09-32-57.780707Z&quot;,
+  &quot;measurements&quot;: [
+    {
+      &quot;name&quot;: &quot;T1 floor&quot;,
+      &quot;value&quot;: 0.842977,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T2 fidelity&quot;,
+      &quot;value&quot;: 0.969,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T5 encoder-blind terms&quot;,
+      &quot;value&quot;: 8e-06,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;fail&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T6 drive gain&quot;,
+      &quot;value&quot;: 1.465828,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    }
+  ],
+  &quot;output_angle_holds&quot;: [
+    {
+      &quot;effort_nm&quot;: 0.8873650003153912,
+      &quot;load_nm&quot;: 0.5929942276207976,
+      &quot;motor_rad&quot;: 0.4323405764601075,
+      &quot;output_rad&quot;: 0.4043483033380748
+    },
+    {
+      &quot;effort_nm&quot;: -1.1013734725181894,
+      &quot;load_nm&quot;: -0.5861592317962344,
+      &quot;motor_rad&quot;: 0.12064153348914468,
+      &quot;output_rad&quot;: 0.11732694013238852
+    },
+    {
+      &quot;effort_nm&quot;: 1.5676913141376356,
+      &quot;load_nm&quot;: 0.9872287369942698,
+      &quot;motor_rad&quot;: 0.5360382969739362,
+      &quot;output_rad&quot;: 0.5018305242790201
+    },
+    {
+      &quot;effort_nm&quot;: -1.6096468898701084,
+      &quot;load_nm&quot;: -0.9859140839325252,
+      &quot;motor_rad&quot;: 0.015511079084116516,
+      &quot;output_rad&quot;: 0.01849792665459348
+    },
+    {
+      &quot;effort_nm&quot;: 2.2324471185572285,
+      &quot;load_nm&quot;: 1.5699354511241335,
+      &quot;motor_rad&quot;: 0.6943777882345439,
+      &quot;output_rad&quot;: 0.6506962583837501
+    },
+    {
+      &quot;effort_nm&quot;: -2.2564678577059634,
+      &quot;load_nm&quot;: -1.5692185113992416,
+      &quot;motor_rad&quot;: -0.1429777607566609,
+      &quot;output_rad&quot;: -0.1305081781356945
+    },
+    {
+      &quot;effort_nm&quot;: 2.639396356221663,
+      &quot;load_nm&quot;: 1.940423193335499,
+      &quot;motor_rad&quot;: 0.800078795082511,
+      &quot;output_rad&quot;: 0.7500892011010407
+    },
+    {
+      &quot;effort_nm&quot;: -2.6491995033919853,
+      &quot;load_nm&quot;: -1.9401439583631563,
+      &quot;motor_rad&quot;: -0.24879716153963802,
+      &quot;output_rad&quot;: -0.23001242941005173
+    }
+  ],
+  &quot;sha256&quot;: &quot;b215aa9a62c73fc7dabeb567b09e7659f76f9c073dfa1719f45c2fc8ade07f57&quot;
+}</pre></details><details id="CAN11-gap"><summary>CAN11-gap · S6 fail</summary><pre style="overflow:auto">{
+  &quot;utc&quot;: &quot;2026-12-11T09-32-59.775758Z&quot;,
+  &quot;measurements&quot;: [
+    {
+      &quot;name&quot;: &quot;T1 floor&quot;,
+      &quot;value&quot;: 0.842977,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T2 fidelity&quot;,
+      &quot;value&quot;: 0.969,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T5 encoder-blind terms&quot;,
+      &quot;value&quot;: null,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;fail&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T6 drive gain&quot;,
+      &quot;value&quot;: 1.465828,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    }
+  ],
+  &quot;output_angle_holds&quot;: [
+    {
+      &quot;effort_nm&quot;: 0.8873650003153912,
+      &quot;load_nm&quot;: 0.5896108331686145,
+      &quot;motor_rad&quot;: 0.40786846835859203,
+      &quot;output_rad&quot;: 0.40351898960227495
+    },
+    {
+      &quot;effort_nm&quot;: -1.1013734725181894,
+      &quot;load_nm&quot;: -0.5894959293392885,
+      &quot;motor_rad&quot;: 0.1138127674425893,
+      &quot;output_rad&quot;: 0.11650917306404718
+    },
+    {
+      &quot;effort_nm&quot;: 1.5676913141376356,
+      &quot;load_nm&quot;: 0.9868060584354552,
+      &quot;motor_rad&quot;: 0.5056965065791853,
+      &quot;output_rad&quot;: 0.5017249200062928
+    },
+    {
+      &quot;effort_nm&quot;: -1.6096468898701084,
+      &quot;load_nm&quot;: -0.9863591029125868,
+      &quot;motor_rad&quot;: 0.014633093475581616,
+      &quot;output_rad&quot;: 0.018386746762175908
+    },
+    {
+      &quot;effort_nm&quot;: 2.2324471185572285,
+      &quot;load_nm&quot;: 1.5713677877403107,
+      &quot;motor_rad&quot;: 0.655073385126928,
+      &quot;output_rad&quot;: 0.6510720577802178
+    },
+    {
+      &quot;effort_nm&quot;: -2.2564678577059634,
+      &quot;load_nm&quot;: -1.5677747094230408,
+      &quot;motor_rad&quot;: -0.13488467995911407,
+      &quot;output_rad&quot;: -0.1301294587645723
+    },
+    {
+      &quot;effort_nm&quot;: 2.639396356221663,
+      &quot;load_nm&quot;: 1.9371699011243457,
+      &quot;motor_rad&quot;: 0.7547913161155764,
+      &quot;output_rad&quot;: 0.7491949494804128
+    },
+    {
+      &quot;effort_nm&quot;: -2.6491995033919853,
+      &quot;load_nm&quot;: -1.9433952901385503,
+      &quot;motor_rad&quot;: -0.23471430333928112,
+      &quot;output_rad&quot;: -0.23090653194048305
+    }
+  ],
+  &quot;sha256&quot;: &quot;e989959d52c79b500ca5fe40487abbdc6e8b5f81941f7958d5cd5cec0493128b&quot;
+}</pre></details><details id="CAN11-friction"><summary>CAN11-friction · S6 fail</summary><pre style="overflow:auto">{
+  &quot;utc&quot;: &quot;2026-12-11T09-34-08.853030Z&quot;,
+  &quot;measurements&quot;: [
+    {
+      &quot;name&quot;: &quot;T1 floor&quot;,
+      &quot;value&quot;: 0.842977,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T2 fidelity&quot;,
+      &quot;value&quot;: 24.408,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;fail&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T5 encoder-blind terms&quot;,
+      &quot;value&quot;: 7e-06,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T6 drive gain&quot;,
+      &quot;value&quot;: 1.465828,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    }
+  ],
+  &quot;output_angle_holds&quot;: [
+    {
+      &quot;effort_nm&quot;: 0.8873650003153912,
+      &quot;load_nm&quot;: 0.5929942276207976,
+      &quot;motor_rad&quot;: 0.40786846835859203,
+      &quot;output_rad&quot;: 0.4043483033380748
+    },
+    {
+      &quot;effort_nm&quot;: -1.1013734725181894,
+      &quot;load_nm&quot;: -0.5861592317962344,
+      &quot;motor_rad&quot;: 0.1138127674425893,
+      &quot;output_rad&quot;: 0.11732694013238852
+    },
+    {
+      &quot;effort_nm&quot;: 1.5676913141376356,
+      &quot;load_nm&quot;: 0.9872287369942698,
+      &quot;motor_rad&quot;: 0.5056965065791853,
+      &quot;output_rad&quot;: 0.5018305242790201
+    },
+    {
+      &quot;effort_nm&quot;: -1.6096468898701084,
+      &quot;load_nm&quot;: -0.9859140839325252,
+      &quot;motor_rad&quot;: 0.014633093475581616,
+      &quot;output_rad&quot;: 0.01849792665459348
+    },
+    {
+      &quot;effort_nm&quot;: 2.2324471185572285,
+      &quot;load_nm&quot;: 1.5699354511241335,
+      &quot;motor_rad&quot;: 0.655073385126928,
+      &quot;output_rad&quot;: 0.6506962583837501
+    },
+    {
+      &quot;effort_nm&quot;: -2.2564678577059634,
+      &quot;load_nm&quot;: -1.5692185113992416,
+      &quot;motor_rad&quot;: -0.13488467995911407,
+      &quot;output_rad&quot;: -0.1305081781356945
+    },
+    {
+      &quot;effort_nm&quot;: 2.639396356221663,
+      &quot;load_nm&quot;: 1.940423193335499,
+      &quot;motor_rad&quot;: 0.7547913161155764,
+      &quot;output_rad&quot;: 0.7500892011010407
+    },
+    {
+      &quot;effort_nm&quot;: -2.6491995033919853,
+      &quot;load_nm&quot;: -1.9401439583631563,
+      &quot;motor_rad&quot;: -0.23471430333928112,
+      &quot;output_rad&quot;: -0.23001242941005173
+    }
+  ],
+  &quot;sha256&quot;: &quot;f8f780766cefd8785235a4099f88315b8e7b42bc9078ba9f057550d063bd56e7&quot;
+}</pre></details><details id="CAN15-soft"><summary>CAN15-soft · S6 pass</summary><pre style="overflow:auto">{
+  &quot;utc&quot;: &quot;2026-12-11T09-31-46.148968Z&quot;,
+  &quot;measurements&quot;: [
+    {
+      &quot;name&quot;: &quot;T1 floor&quot;,
+      &quot;value&quot;: 0.118766,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T2 fidelity&quot;,
+      &quot;value&quot;: 1.327,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T5 encoder-blind terms&quot;,
+      &quot;value&quot;: 1.7e-05,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T6 drive gain&quot;,
+      &quot;value&quot;: -0.316083,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    }
+  ],
+  &quot;output_angle_holds&quot;: [
+    {
+      &quot;effort_nm&quot;: 0.0676217905093645,
+      &quot;load_nm&quot;: 0.017006803146385037,
+      &quot;motor_rad&quot;: 0.2978980094859694,
+      &quot;output_rad&quot;: 0.29580129572619307
+    },
+    {
+      &quot;effort_nm&quot;: -0.07251231734497343,
+      &quot;load_nm&quot;: -0.016983149384709538,
+      &quot;motor_rad&quot;: 0.002307057797376669,
+      &quot;output_rad&quot;: 0.004402936925441762
+    },
+    {
+      &quot;effort_nm&quot;: 0.08519226749031995,
+      &quot;load_nm&quot;: 0.028409658088375846,
+      &quot;motor_rad&quot;: 0.397642108487183,
+      &quot;output_rad&quot;: 0.3951452957183116
+    },
+    {
+      &quot;effort_nm&quot;: -0.08599505364157771,
+      &quot;load_nm&quot;: -0.028405850990685072,
+      &quot;motor_rad&quot;: -0.09760844643425101,
+      &quot;output_rad&quot;: -0.09511177034150135
+    },
+    {
+      &quot;effort_nm&quot;: 0.10329357853927712,
+      &quot;load_nm&quot;: 0.04499101584589887,
+      &quot;motor_rad&quot;: 0.5475801576665623,
+      &quot;output_rad&quot;: 0.5445015414073185
+    },
+    {
+      &quot;effort_nm&quot;: -0.10374042295211959,
+      &quot;load_nm&quot;: -0.04498899896149301,
+      &quot;motor_rad&quot;: -0.24756142079897914,
+      &quot;output_rad&quot;: -0.24448287812834155
+    },
+    {
+      &quot;effort_nm&quot;: 0.11447867605752386,
+      &quot;load_nm&quot;: 0.05551405099623803,
+      &quot;motor_rad&quot;: 0.647552942200712,
+      &quot;output_rad&quot;: 0.6441050953168679
+    },
+    {
+      &quot;effort_nm&quot;: -0.11465928381278578,
+      &quot;load_nm&quot;: -0.055513273606097785,
+      &quot;motor_rad&quot;: -0.34754536904194394,
+      &quot;output_rad&quot;: -0.3440975520367462
+    }
+  ],
+  &quot;sha256&quot;: &quot;14743e1e69dde9bba594e30ce652b362e7fbfb936ec98770474a325e799bf93a&quot;
+}</pre></details><details id="CAN15-stiff"><summary>CAN15-stiff · S6 pass</summary><pre style="overflow:auto">{
+  &quot;utc&quot;: &quot;2026-12-11T09-31-47.855667Z&quot;,
+  &quot;measurements&quot;: [
+    {
+      &quot;name&quot;: &quot;T1 floor&quot;,
+      &quot;value&quot;: 0.116533,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T2 fidelity&quot;,
+      &quot;value&quot;: 1.118,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T5 encoder-blind terms&quot;,
+      &quot;value&quot;: 2e-06,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T6 drive gain&quot;,
+      &quot;value&quot;: -0.303268,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    }
+  ],
+  &quot;output_angle_holds&quot;: [
+    {
+      &quot;effort_nm&quot;: 0.06748923807960854,
+      &quot;load_nm&quot;: 0.016885667532549997,
+      &quot;motor_rad&quot;: 0.297903562324888,
+      &quot;output_rad&quot;: 0.2947554441756144
+    },
+    {
+      &quot;effort_nm&quot;: -0.07238438851948603,
+      &quot;load_nm&quot;: -0.01686191525862898,
+      &quot;motor_rad&quot;: 0.002301698836595705,
+      &quot;output_rad&quot;: 0.0054496076872222994
+    },
+    {
+      &quot;effort_nm&quot;: 0.08510226396056443,
+      &quot;load_nm&quot;: 0.02832472250763734,
+      &quot;motor_rad&quot;: 0.39764587876628693,
+      &quot;output_rad&quot;: 0.39439741808968176
+    },
+    {
+      &quot;effort_nm&quot;: -0.0859060249286445,
+      &quot;load_nm&quot;: -0.028320898426080505,
+      &quot;motor_rad&quot;: -0.09761217583725988,
+      &quot;output_rad&quot;: -0.09436374944281631
+    },
+    {
+      &quot;effort_nm&quot;: 0.10325662307794582,
+      &quot;load_nm&quot;: 0.044957059724458605,
+      &quot;motor_rad&quot;: 0.5475817057835587,
+      &quot;output_rad&quot;: 0.54418734710244
+    },
+    {
+      &quot;effort_nm&quot;: -0.1037039313266065,
+      &quot;load_nm&quot;: -0.044955034514851756,
+      &quot;motor_rad&quot;: -0.24756294946633664,
+      &quot;output_rad&quot;: -0.24416860923640935
+    },
+    {
+      &quot;effort_nm&quot;: 0.11447253422884111,
+      &quot;load_nm&quot;: 0.055510049786473205,
+      &quot;motor_rad&quot;: 0.6475531995619727,
+      &quot;output_rad&quot;: 0.6440662705489218
+    },
+    {
+      &quot;effort_nm&quot;: -0.1146533536899641,
+      &quot;load_nm&quot;: -0.05550926915790013,
+      &quot;motor_rad&quot;: -0.34754561752598406,
+      &quot;output_rad&quot;: -0.3440586960036579
+    }
+  ],
+  &quot;sha256&quot;: &quot;8b77276dd9e62f58e0e2b6b9fa358c5bfc7be793c6c0d3b1fc6f35afc0fafb7d&quot;
+}</pre></details><details id="CAN15-ratio"><summary>CAN15-ratio · S6 fail</summary><pre style="overflow:auto">{
+  &quot;utc&quot;: &quot;2026-12-11T09-33-01.637878Z&quot;,
+  &quot;measurements&quot;: [
+    {
+      &quot;name&quot;: &quot;T1 floor&quot;,
+      &quot;value&quot;: 0.116533,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T2 fidelity&quot;,
+      &quot;value&quot;: 1.118,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T5 encoder-blind terms&quot;,
+      &quot;value&quot;: 2e-06,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;fail&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T6 drive gain&quot;,
+      &quot;value&quot;: -0.303268,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    }
+  ],
+  &quot;output_angle_holds&quot;: [
+    {
+      &quot;effort_nm&quot;: 0.06748923807960854,
+      &quot;load_nm&quot;: 0.016885667532549997,
+      &quot;motor_rad&quot;: 0.31577777606438134,
+      &quot;output_rad&quot;: 0.2947554441756144
+    },
+    {
+      &quot;effort_nm&quot;: -0.07238438851948603,
+      &quot;load_nm&quot;: -0.01686191525862898,
+      &quot;motor_rad&quot;: 0.0024398007667914465,
+      &quot;output_rad&quot;: 0.0054496076872222994
+    },
+    {
+      &quot;effort_nm&quot;: 0.08510226396056443,
+      &quot;load_nm&quot;: 0.02832472250763734,
+      &quot;motor_rad&quot;: 0.4215046314922642,
+      &quot;output_rad&quot;: 0.39439741808968176
+    },
+    {
+      &quot;effort_nm&quot;: -0.0859060249286445,
+      &quot;load_nm&quot;: -0.028320898426080505,
+      &quot;motor_rad&quot;: -0.10346890638749551,
+      &quot;output_rad&quot;: -0.09436374944281631
+    },
+    {
+      &quot;effort_nm&quot;: 0.10325662307794582,
+      &quot;load_nm&quot;: 0.044957059724458605,
+      &quot;motor_rad&quot;: 0.5804366081305722,
+      &quot;output_rad&quot;: 0.54418734710244
+    },
+    {
+      &quot;effort_nm&quot;: -0.1037039313266065,
+      &quot;load_nm&quot;: -0.044955034514851756,
+      &quot;motor_rad&quot;: -0.2624167264343169,
+      &quot;output_rad&quot;: -0.24416860923640935
+    },
+    {
+      &quot;effort_nm&quot;: 0.11447253422884111,
+      &quot;load_nm&quot;: 0.055510049786473205,
+      &quot;motor_rad&quot;: 0.6864063915356912,
+      &quot;output_rad&quot;: 0.6440662705489218
+    },
+    {
+      &quot;effort_nm&quot;: -0.1146533536899641,
+      &quot;load_nm&quot;: -0.05550926915790013,
+      &quot;motor_rad&quot;: -0.368398354577543,
+      &quot;output_rad&quot;: -0.3440586960036579
+    }
+  ],
+  &quot;sha256&quot;: &quot;d35ea0fdd708d67efd34db3c652b1661db25163454ea1bf114e6c594b5660266&quot;
+}</pre></details><details id="CAN15-gap"><summary>CAN15-gap · S6 fail</summary><pre style="overflow:auto">{
+  &quot;utc&quot;: &quot;2026-12-11T09-33-05.157805Z&quot;,
+  &quot;measurements&quot;: [
+    {
+      &quot;name&quot;: &quot;T1 floor&quot;,
+      &quot;value&quot;: 0.116533,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T2 fidelity&quot;,
+      &quot;value&quot;: 1.118,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T5 encoder-blind terms&quot;,
+      &quot;value&quot;: null,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;fail&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T6 drive gain&quot;,
+      &quot;value&quot;: -0.303268,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    }
+  ],
+  &quot;output_angle_holds&quot;: [
+    {
+      &quot;effort_nm&quot;: 0.06748923807960854,
+      &quot;load_nm&quot;: 0.016789288805564913,
+      &quot;motor_rad&quot;: 0.297903562324888,
+      &quot;output_rad&quot;: 0.29392345071301074
+    },
+    {
+      &quot;effort_nm&quot;: -0.07238438851948603,
+      &quot;load_nm&quot;: -0.016958129584655552,
+      &quot;motor_rad&quot;: 0.002301698836595705,
+      &quot;output_rad&quot;: 0.004618957647258611
+    },
+    {
+      &quot;effort_nm&quot;: 0.08510226396056443,
+      &quot;load_nm&quot;: 0.028317691283765687,
+      &quot;motor_rad&quot;: 0.39764587876628693,
+      &quot;output_rad&quot;: 0.394335512778129
+    },
+    {
+      &quot;effort_nm&quot;: -0.0859060249286445,
+      &quot;load_nm&quot;: -0.0283279948351709,
+      &quot;motor_rad&quot;: -0.09761217583725988,
+      &quot;output_rad&quot;: -0.09442622911184523
+    },
+    {
+      &quot;effort_nm&quot;: 0.10325662307794582,
+      &quot;load_nm&quot;: 0.044991726284550664,
+      &quot;motor_rad&quot;: 0.5475817057835587,
+      &quot;output_rad&quot;: 0.5445081154997019
+    },
+    {
+      &quot;effort_nm&quot;: -0.1037039313266065,
+      &quot;load_nm&quot;: -0.04492033069984159,
+      &quot;motor_rad&quot;: -0.24756294946633664,
+      &quot;output_rad&quot;: -0.24384754148407956
+    },
+    {
+      &quot;effort_nm&quot;: 0.11447253422884111,
+      &quot;load_nm&quot;: 0.055417339300528834,
+      &quot;motor_rad&quot;: 0.6475531995619727,
+      &quot;output_rad&quot;: 0.6431669039676935
+    },
+    {
+      &quot;effort_nm&quot;: -0.1146533536899641,
+      &quot;load_nm&quot;: -0.05560193462098041,
+      &quot;motor_rad&quot;: -0.34754561752598406,
+      &quot;output_rad&quot;: -0.3449580577168187
+    }
+  ],
+  &quot;sha256&quot;: &quot;a5b3dca510b886518f6583225e8e429f42fd2d52949bf9aa1f922e7c536b2917&quot;
+}</pre></details><details id="CAN15-friction"><summary>CAN15-friction · S6 fail</summary><pre style="overflow:auto">{
+  &quot;utc&quot;: &quot;2026-12-11T09-34-11.911304Z&quot;,
+  &quot;measurements&quot;: [
+    {
+      &quot;name&quot;: &quot;T1 floor&quot;,
+      &quot;value&quot;: 0.116533,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T2 fidelity&quot;,
+      &quot;value&quot;: 37.255,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;fail&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T5 encoder-blind terms&quot;,
+      &quot;value&quot;: 2e-06,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    },
+    {
+      &quot;name&quot;: &quot;T6 drive gain&quot;,
+      &quot;value&quot;: -0.303268,
+      &quot;unit&quot;: &quot;&quot;,
+      &quot;low&quot;: null,
+      &quot;high&quot;: null,
+      &quot;outcome&quot;: &quot;pass&quot;
+    }
+  ],
+  &quot;output_angle_holds&quot;: [
+    {
+      &quot;effort_nm&quot;: 0.06748923807960854,
+      &quot;load_nm&quot;: 0.016885667532549997,
+      &quot;motor_rad&quot;: 0.297903562324888,
+      &quot;output_rad&quot;: 0.2947554441756144
+    },
+    {
+      &quot;effort_nm&quot;: -0.07238438851948603,
+      &quot;load_nm&quot;: -0.01686191525862898,
+      &quot;motor_rad&quot;: 0.002301698836595705,
+      &quot;output_rad&quot;: 0.0054496076872222994
+    },
+    {
+      &quot;effort_nm&quot;: 0.08510226396056443,
+      &quot;load_nm&quot;: 0.02832472250763734,
+      &quot;motor_rad&quot;: 0.39764587876628693,
+      &quot;output_rad&quot;: 0.39439741808968176
+    },
+    {
+      &quot;effort_nm&quot;: -0.0859060249286445,
+      &quot;load_nm&quot;: -0.028320898426080505,
+      &quot;motor_rad&quot;: -0.09761217583725988,
+      &quot;output_rad&quot;: -0.09436374944281631
+    },
+    {
+      &quot;effort_nm&quot;: 0.10325662307794582,
+      &quot;load_nm&quot;: 0.044957059724458605,
+      &quot;motor_rad&quot;: 0.5475817057835587,
+      &quot;output_rad&quot;: 0.54418734710244
+    },
+    {
+      &quot;effort_nm&quot;: -0.1037039313266065,
+      &quot;load_nm&quot;: -0.044955034514851756,
+      &quot;motor_rad&quot;: -0.24756294946633664,
+      &quot;output_rad&quot;: -0.24416860923640935
+    },
+    {
+      &quot;effort_nm&quot;: 0.11447253422884111,
+      &quot;load_nm&quot;: 0.055510049786473205,
+      &quot;motor_rad&quot;: 0.6475531995619727,
+      &quot;output_rad&quot;: 0.6440662705489218
+    },
+    {
+      &quot;effort_nm&quot;: -0.1146533536899641,
+      &quot;load_nm&quot;: -0.05550926915790013,
+      &quot;motor_rad&quot;: -0.34754561752598406,
+      &quot;output_rad&quot;: -0.3440586960036579
+    }
+  ],
+  &quot;sha256&quot;: &quot;93a4f07ad16434d4498160e42cb2cd9fc42b7c13a43eb3566aeb8493db32b2e7&quot;
+}</pre></details><p><small>Simulation source <code>b81e00f</code>. The four nominal cases and six faults ran through robot_skills’ normal servo acceptance tree. Each case substituted only a labeled gear or sensor fault. The selected transmission used the ordinary command line.</small></p>
