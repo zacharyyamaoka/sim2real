@@ -429,6 +429,7 @@ def test_can15_s3_plan_is_slow_inside_the_window_and_cap_and_records_the_d405():
     st = PA.station("pendulum_can15")
     plan = PA.S3_PLAN_CAN15
     assert plan["cameras"] == ["218622274411"] and plan["realtime_loop"] == 1 and plan["escalate"] is True
+    assert plan["cameras"] == [st.camera_serial]  # the plan records the camera the judge will hold the track to
     stairs = [s for s in plan["steps"] if s["kind"] == "staircase"]
     assert stairs and all(s["can_id"] == 15 for s in stairs)
     window = (-2.85, 3.32)  # bam_dev_pkgs one_dof_test_rack config/hardware.py wrist_pendulum board_window_rad
