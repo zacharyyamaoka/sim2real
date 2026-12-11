@@ -70,8 +70,18 @@ def test_the_commands_are_pd_only_inside_the_envelope():
 
 # ── the candidates (slow) ───────────────────────────────────────────────────────────────────────────────────────────────────
 
+def known(why: str):
+    return pytest.mark.xfail(strict=True, reason=why)
+
+
+# WHY each mark (results/gravity_spread/elimination_2026-12-11.json; docs/peps/0004): a strict xfail that starts passing fails the run
 CANDIDATES = {
-    "record": None,
+    "record": known("finds its hidden gravity on every copy: spread 0.00 %, residual 0.001 N.m"),
+    "ripple_measured": known("spread 6.1 % passes; residual 0.090 N.m is 34 % under the real 0.137 without the reading noise"),
+    "ripple_noise": None,
+    "noise_only": known("spread 0.70 %: white reading noise alone averages out over ~1,600 rows"),
+    "ripple_fixed": known("spread 0.72 % with a -3.5 % bias: a ripple whose phase stays put biases gravity, it does not spread it"),
+    "zero_error": known("spread 0.70 %, the same as noise_only: G = hypot(a, b) of the [sin, cos] fit does not move with the zero"),
 }
 
 

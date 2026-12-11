@@ -1,0 +1,2 @@
+5 passed, 5 xfailed in 92.43s (0:01:32)
+existing: tests/test_hardware_interface.py + tests/test_pendulum_gain_ladder.py (fast part): 44 passed, 9 skipped

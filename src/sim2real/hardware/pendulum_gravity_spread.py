@@ -43,6 +43,7 @@ class Candidate:
     twin: Any
     reading_noise_nm: float = 0.0
     seed: int = 0
+    zero_error_rad: float = 0.0  # the board's bottom of record off the twin's physical bottom (a per-boot zero error)
 
 
 def ripple_of(measured: dict, run: dict):
@@ -62,7 +63,12 @@ def ripple_of(measured: dict, run: dict):
 #   ripple_measured  + the copy's real run's k = 5 rotor ripple (amplitude and phase as fitted on that run)
 #   ripple_noise     + that ripple and the measured torque-reading noise (still windows' torque std, white, per cycle)
 #   noise_only       + the reading noise alone: does noise without the ripple explain the spread?
-CANDIDATE_NAMES = ("record", "ripple_measured", "ripple_noise", "noise_only")
+#   ripple_fixed     + the six runs' MEAN ripple on every copy, and the noise: does a ripple whose phase does not move explain it?
+#   zero_error       + the noise and the bottom of record off the twin's bottom by the two boots' measured difference (0.118 deg,
+#                    alternating sign per copy): does a per-boot zero error explain it?
+CANDIDATE_NAMES = ("record", "ripple_measured", "ripple_noise", "noise_only", "ripple_fixed", "zero_error")
+# the one candidate that passes tests/test_pendulum_gravity_spread.py (docs/peps/0004): opt-in, the twin of record is unchanged
+REALISTIC = "ripple_noise"
 
 
 def candidate(name: str, copy: int, data: dict | None = None, base: Any = None) -> Candidate:
@@ -77,8 +83,20 @@ def candidate(name: str, copy: int, data: dict | None = None, base: Any = None) 
     twin = base
     if name in ("ripple_measured", "ripple_noise"):
         twin = dataclasses.replace(base, torque_ripple=ripple_of(data["measured"], run))
-    noise = float(data["measured"]["reading_noise_nm"]) if name in ("ripple_noise", "noise_only") else 0.0
-    return Candidate(name=name, copy=copy, twin=twin, reading_noise_nm=noise, seed=1000 + copy)
+    if name == "ripple_fixed":
+        from bam_rack_twin.twin import TorqueRipple  # noqa: PLC0415
+
+        runs = data["real_runs"]
+        twin = dataclasses.replace(base, torque_ripple=TorqueRipple(
+            rotor_per_output=float(data["measured"]["rotor_per_output"]), harmonics=(int(data["measured"]["ripple_harmonic"]),),
+            cos_nm=(float(np.mean([r["ripple_k5"]["cos_nm"] for r in runs])),), sin_nm=(float(np.mean([r["ripple_k5"]["sin_nm"] for r in runs])),)))
+    zero_error = 0.0
+    if name == "zero_error":
+        bottoms = [r["bottom_deg"] for r in data["real_runs"]]
+        zero_error = math.radians(max(bottoms) - min(bottoms)) * (1.0 if copy % 2 else -1.0)
+    noisy = name in ("ripple_noise", "noise_only", "ripple_fixed", "zero_error")
+    noise = float(data["measured"]["reading_noise_nm"]) if noisy else 0.0
+    return Candidate(name=name, copy=copy, twin=twin, reading_noise_nm=noise, seed=1000 + copy, zero_error_rad=zero_error)
 
 
 def replay(cand: Candidate, data: dict | None = None, *, physics_dt_s: float | None = None, scene_dir: str | None = None) -> dict:
@@ -95,7 +113,7 @@ def replay(cand: Candidate, data: dict | None = None, *, physics_dt_s: float | N
     data = load() if data is None else data
     c = data["commands"]
     bottom = math.radians(c["bottom_deg"])
-    offset = float(cand.twin.gravity_bottom_rad) - bottom  # the twin's physical frame = board + offset
+    offset = float(cand.twin.gravity_bottom_rad) - bottom + cand.zero_error_rad  # the twin's physical frame = board + offset
     cap, kp, kd = float(c["cap_nm"]), float(c["kp_nm_rad"]), float(c["kd_nm_s_rad"])
     config = MujocoConfig(period_s=float(c["period_s"]), initial_rad=math.radians(c["start_deg"]), frame_offset_rad=offset,
                           integral_scale=0.0, watchdog_s=0.5, pid=_pid(kp, kd), cap_nm=cap, physics_dt_s=physics_dt_s,
@@ -166,4 +184,4 @@ def copy_result(name: str, copy: int) -> dict:
             "coulomb_nm": float(found.coulomb_nm)}
 
 
-__all__ = ["CANDIDATE_NAMES", "Candidate", "FIXTURE", "candidate", "copy_result", "fit", "load", "replay", "ripple_of", "spread"]
+__all__ = ["CANDIDATE_NAMES", "REALISTIC", "Candidate", "FIXTURE", "candidate", "copy_result", "fit", "load", "replay", "ripple_of", "spread"]
