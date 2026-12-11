@@ -555,6 +555,61 @@ def capture_serials(track: Mapping[str, Any] | None) -> tuple[list[str] | None, 
     return (sorted(found) or None), f"{folder}/*.stamps.npz serial"
 
 
+def trace_rows(st: Station, track: Mapping[str, Any] | None) -> dict | None:
+    """The capture-backed row oracle: whether every track row is derivable from its own session. q_rad must equal, bit for bit,
+    np.interp(row wall, run wall, run q) of one of the session's encoder run NPZs for THIS station's CAN id (session.json
+    steps[].files), and the row's wall must be a frame stamp of the capture of the track's named camera (cameras/*.stamps.npz).
+    qd is not checked (camera_track.py's qd is not an exact interpolation). None for a twin track (no recording).
+    WHY (2026-12-11, Zach, verified on the archive): all 2,116 rows of the three real 12-02 CAN 11 tracks reproduce exactly this way,
+    so a row set that does not is not that session's: an oracle independent of every label on the track."""
+    track = track or {}
+    session = str(track.get("session") or "")
+    if session.startswith("twin"):
+        return None
+    rows = list(track.get("rows") or [])
+    out = {"rows": len(rows), "q_traced": 0, "wall_traced": 0, "runs": 0, "frames": 0}
+    folder = Path(session) if session else None
+    doc_path = None if folder is None else folder / "session.json"
+    try:
+        doc = json.loads(doc_path.read_text()) if doc_path is not None else None
+    except (OSError, ValueError):
+        doc = None
+    if doc is None:
+        return {**out, "reason": f"no readable session.json at {doc_path}"}
+    runs = []
+    for step in doc.get("steps") or []:
+        if step.get("can_id") is not None and int(step["can_id"]) != st.can_id:
+            continue
+        for name in step.get("files") or []:
+            if str(name).endswith(".npz"):
+                try:
+                    with np.load(folder / name, allow_pickle=False) as data:
+                        if {"wall", "q"} <= set(data.files) and len(data["wall"]) > 0:
+                            runs.append((np.asarray(data["wall"], float), np.asarray(data["q"], float)))
+                except (OSError, ValueError):
+                    continue
+    frames = np.array([], float)
+    serial = str(track.get("serial") or "")
+    for stamps in sorted((folder / "cameras").glob("*.stamps.npz")) if (folder / "cameras").is_dir() else []:
+        try:
+            with np.load(stamps, allow_pickle=False) as data:
+                if "serial" in data.files and str(data["serial"]).strip() == serial and "wall" in data.files:
+                    frames = np.concatenate([frames, np.asarray(data["wall"], float)])
+        except (OSError, ValueError):
+            continue
+    frame_set = set(frames.tolist())
+    q_traced = wall_traced = 0
+    for row in rows:
+        wall, q = row.get("wall"), row.get("q_rad")
+        if wall is None or q is None:
+            continue
+        wall = float(wall)
+        wall_traced += wall in frame_set
+        q_traced += any(w[0] <= wall <= w[-1] and float(np.interp(wall, w, qq)) == float(q) for w, qq in runs)
+    return {**out, "q_traced": q_traced, "wall_traced": wall_traced, "runs": len(runs), "frames": len(frame_set),
+            "source": f"{doc_path} steps[].files (CAN {st.can_id}); cameras/*.stamps.npz serial {serial or None}"}
+
+
 def camera_track_identity(st: Station, track: Mapping[str, Any] | None) -> tuple[list[dict], dict]:
     """Whether a camera track is THIS station's: its CAN id, its camera serial, and the physical serial its session's capture
     recorded (capture_serials), against the station's of record. Cases (evidence `case`):
@@ -562,6 +617,8 @@ def camera_track_identity(st: Station, track: Mapping[str, Any] | None) -> tuple
     - `capture_contradicts_label`: the capture the track was read from recorded a different serial than the track names -> FAIL;
     - `missing`: no CAN id or no camera serial on the track -> not_run, never a pass;
     - `no_capture`: no readable capture serial backs the track's serial -> not_run, never a pass;
+    - `untraceable_rows`: the rows are not derivable from their own session (trace_rows: q exact at wall from the session's encoder
+      runs, wall a frame of the named camera's capture) -> FAIL;
     - `label`: the track names its camera by a label, not a serial -> partial (cannot prove which camera saw the link);
     - `station_serial`: this CAN id, and this station's own D405 serial both named and recorded by the capture -> may pass.
     WHY (2026-12-11): the roadmap coordinator found 58968c6's S3 passing CAN 15's track under the shoulder D405's serial, can_id 11,
@@ -589,6 +646,17 @@ def camera_track_identity(st: Station, track: Mapping[str, Any] | None) -> tuple
         cap_m = measurement(name_cap, captured, outcome="not_run")
     else:
         cap_m = measurement(name_cap, serial in captured)
+    trace = trace_rows(st, track)
+    trace_ms = []
+    if trace is not None:  # a twin track has no recording to trace to (its camera stand-in is the station's by construction)
+        # nothing to trace to (no session.json, no encoder run of this CAN id, no frames of the named camera) is missing evidence:
+        # not_run, never a pass; a fail needs a recording the rows contradict
+        whole = trace["rows"] > 0 and "reason" not in trace and trace["runs"] > 0 and trace["frames"] > 0
+        trace_ms = [measurement("rows' q_rad == the session's encoder run at their wall (bit for bit)",
+                                trace["q_traced"] == trace["rows"] if whole else None, outcome=None if whole else "not_run"),
+                    measurement("rows' wall == frame stamps of the named camera's capture",
+                                trace["wall_traced"] == trace["rows"] if whole else None, outcome=None if whole else "not_run")]
+    untraced = any(m["outcome"] == "fail" for m in trace_ms)
     if id_m["outcome"] == "fail":
         case, reason = "wrong_station", f"the track was recorded for CAN {can_id}, not this station's CAN {st.can_id}"
     elif cam_m["outcome"] == "fail":
@@ -596,6 +664,10 @@ def camera_track_identity(st: Station, track: Mapping[str, Any] | None) -> tuple
     elif cap_m["outcome"] == "fail":
         case, reason = "capture_contradicts_label", (f"the track names camera {serial} but its capture recorded {', '.join(captured)} "
                                                      f"({capture_source}): the label is not what was recorded")
+    elif untraced:
+        case, reason = "untraceable_rows", (f"{trace['rows'] - trace['q_traced']} of {trace['rows']} rows' q and "
+                                            f"{trace['rows'] - trace['wall_traced']} rows' walls are not derivable from their own session "
+                                            "(its encoder runs and the named camera's frame stamps): not this session's rows")
     elif st.camera_serial is None:
         case, reason = "missing", f"CAN {st.can_id} has no camera of record: no serial to hold the track to"
     elif can_id is None or serial is None:
@@ -607,7 +679,7 @@ def camera_track_identity(st: Station, track: Mapping[str, Any] | None) -> tuple
         case, reason = "no_capture", f"no recorded capture serial backs the track's camera {serial} ({capture_source}): a label alone never passes"
     else:
         case, reason = "station_serial", f"CAN {st.can_id}'s own D405 {st.camera_serial}, named by the track and recorded by its capture"
-    return [id_m, cam_m, cap_m], {**found, "case": case, "reason": reason}
+    return [id_m, cam_m, cap_m, *trace_ms], {**found, "trace": trace, "case": case, "reason": reason}
 
 
 def _with_identity(st: Station, track: Mapping[str, Any] | None, out: dict) -> dict:
@@ -616,7 +688,7 @@ def _with_identity(st: Station, track: Mapping[str, Any] | None, out: dict) -> d
     checks, identity = camera_track_identity(st, track)
     if out["status"] == "not_run":
         out["evidence"]["identity"] = identity
-        if identity["case"] in ("wrong_station", "capture_contradicts_label"):  # another station's track fails whatever else it lacks
+        if identity["case"] in ("wrong_station", "capture_contradicts_label", "untraceable_rows"):  # another station's track fails whatever else it lacks
             return answer(checks, {**out["evidence"], "identity": identity})
         return out
     judged = answer([*out["measurements"], *checks], {**out["evidence"], "identity": identity})
@@ -2958,7 +3030,7 @@ if __name__ == "__main__":
     raise SystemExit(_main())
 
 
-__all__ = ["S3_PLAN_CAN15", "S3_PLAN_CAN15_PATH", "twin_s3_track", "P5_PLAN_CAN15", "P5_PLAN_CAN15_PATH", "twin_p5_session", "p5_fraction", "SWEEP_HOME", "judge_sweep_homes", "sweep_home", "triangle_targets", "REASSEMBLED_UTC", "judge_thermal_run", "judge_crash_recovery", "camera_fit", "capture_serials", "camera_track_identity", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
+__all__ = ["S3_PLAN_CAN15", "S3_PLAN_CAN15_PATH", "twin_s3_track", "P5_PLAN_CAN15", "P5_PLAN_CAN15_PATH", "twin_p5_session", "p5_fraction", "SWEEP_HOME", "judge_sweep_homes", "sweep_home", "triangle_targets", "REASSEMBLED_UTC", "judge_thermal_run", "judge_crash_recovery", "camera_fit", "capture_serials", "trace_rows", "camera_track_identity", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
            "judge_staircase_homes", "staircase_holds", "staircase_targets", "write_session", "PendulumAcceptance", "RackSource", "SLOTS", "Station", "TwinSource", "TwinStation", "answer",
            "driver", "judge_bus", "judge_config", "judge_faults", "judge_gravity", "judge_hanging_zero", "judge_homing", "judge_identity",
            "judge_ready", "judge_servo_gates", "judge_sign", "judge_stamped_state", "judge_thermal", "judge_tracking", "measurement",

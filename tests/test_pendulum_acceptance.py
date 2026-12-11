@@ -640,12 +640,17 @@ def test_dec2_can15_labels_on_can11_rows_trace_to_nothing(name, tmp_path):
     assert out["evidence"]["identity"]["trace"]["q_traced"] == 0
 
 
-def _session_with_capture(tmp_path, serials):
-    """A session folder holding one recorder capture per serial (cameras/cam_<serial>.stamps.npz with its `serial` field)."""
+def _session_with_capture(tmp_path, serials, rows=(), can_id=15):
+    """A session folder holding one recorder capture per serial (cameras/cam_<serial>.stamps.npz with its `serial` field and the rows'
+    frame stamps) and one encoder run the rows were read from (session.json steps[].files), as rack_session + the recorder write them."""
     session = tmp_path / "session"
     (session / "cameras").mkdir(parents=True)
+    (session / "runs").mkdir()
+    wall = np.array([r["wall"] for r in rows], float)
     for serial in serials:
-        np.savez(session / "cameras" / f"cam_{serial}.stamps.npz", wall=np.arange(3.0), serial=np.array(serial))
+        np.savez(session / "cameras" / f"cam_{serial}.stamps.npz", wall=wall, serial=np.array(serial))
+    np.savez(session / "runs" / "s01.npz", wall=wall, q=np.array([r["q_rad"] for r in rows], float))
+    (session / "session.json").write_text(json.dumps({"steps": [{"can_id": can_id, "files": ["runs/s01.npz"]}]}))
     return session
 
 
@@ -653,9 +658,9 @@ def test_s3_judges_the_capture_serial_from_the_sessions_stamps(tmp_path):
     """(c) S3 reads the physical serial the recorder stored (stamps.npz `serial`), not the row label: the wrist D405's capture with
     the wrist label passes; the shoulder's capture under a wrist label fails; no capture at all is never a pass."""
     st = PA.station("pendulum_can15")
-    wrist = _session_with_capture(tmp_path / "w", [WRIST_D405])
-    shoulder = _session_with_capture(tmp_path / "s", [SHOULDER_D405])
     track = PA.twin_s3_track(st)
+    wrist = _session_with_capture(tmp_path / "w", [WRIST_D405], track["rows"])
+    shoulder = _session_with_capture(tmp_path / "s", [SHOULDER_D405], track["rows"])
     own = PA.judge_camera_sign(st, dict(track, session=str(wrist), serial=WRIST_D405))
     assert own["status"] == "pass" and own["evidence"]["identity"]["capture_serials"] == [WRIST_D405]
     forged = PA.judge_camera_sign(st, dict(track, session=str(shoulder), serial=WRIST_D405))
