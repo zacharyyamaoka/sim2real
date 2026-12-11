@@ -370,10 +370,16 @@ def test_p11_on_the_rack_reads_robot_activity_and_never_claims_remote_control(tm
     assert p11(600.0)["status"] == "fail"  # the heartbeat stopped
 
 
-def _track(can_id, plumb_deg, gain=0.97, noise=0.05, seed=0):
+# Each station's D405 of record (sim2real.cards.deployments.one_dof_test_rack: the camera that sees the CAN id). Written out here on
+# purpose: the test is the ruler, the judge reads them from the record.
+SHOULDER_D405, WRIST_D405 = "218622276036", "218622274411"
+D405_OF = {11: SHOULDER_D405, 15: WRIST_D405}
+
+
+def _track(can_id, plumb_deg, gain=0.97, noise=0.05, seed=0, serial="record"):
     rng = np.random.default_rng(seed)
     q = np.radians(np.linspace(-20.0, 50.0, 60))
-    return {"can_id": can_id, "session": "synthetic", "rows": [
+    return {"can_id": can_id, "serial": D405_OF.get(can_id) if serial == "record" else serial, "session": "synthetic", "rows": [
         {"wall": float(i), "q_rad": float(x), "qd_rad_s": 0.0, "strip_deg": float(gain * (np.degrees(x) - plumb_deg) + rng.normal(0, noise))}
         for i, x in enumerate(q)]}
 
@@ -454,6 +460,85 @@ def test_can15_s3_plan_on_the_twin_through_the_rack_judge(fault, status):
     track = PA.twin_s3_track(st, faults=fault)
     assert track["can_id"] == 15 and len(track["rows"]) > 100
     assert PA.judge_camera_sign(st, track)["status"] == status
+
+
+# WHY (2026-12-11, the roadmap coordinator at pinned 58968c6, Zach's finding): judge_camera_sign never checked that a track belongs to
+# THIS station. CAN 15's twin track relabelled with the shoulder D405's serial, with can_id 11, or with no serial and no can_id all
+# passed S3. A track proves a station's sign only when its recorded camera serial and CAN id are that station's of record.
+def _can15_track(**changes):
+    track = PA.twin_s3_track(PA.station("pendulum_can15"))
+    track.update(changes)
+    return track
+
+
+def test_s3_passes_a_track_from_this_stations_own_d405():
+    """Case (b): the recorded physical serial is this station's camera of record -> may pass (CAN 15 and CAN 11 each on their own)."""
+    out = PA.judge_camera_sign(PA.station("pendulum_can15"), _can15_track(serial=WRIST_D405, can_id=15))
+    assert out["status"] == "pass", out
+    assert out["evidence"]["identity"]["case"] == "station_serial"
+    st11 = PA.station("pendulum_can11")
+    own = _track(11, math.degrees(st11.bottom_rad) + st11.camera_plumb_offset_deg + 0.3)
+    assert own["serial"] == SHOULDER_D405
+    assert PA.judge_camera_sign(st11, own)["status"] == "pass"
+    assert PA.judge_camera_zero(st11, dict(own, reference="plate 25 -> 26"))["status"] == "pass"
+
+
+def test_s3_fails_a_track_from_the_shoulder_d405():
+    """Another station's camera (CAN 11's shoulder D405) cannot prove CAN 15's sign: FAIL, never pass."""
+    out = PA.judge_camera_sign(PA.station("pendulum_can15"), _can15_track(serial=SHOULDER_D405))
+    assert out["status"] == "fail", out
+    assert out["evidence"]["identity"]["case"] == "wrong_station"
+
+
+def test_s3_fails_a_track_recorded_for_another_can_id():
+    """CAN 15's judge given CAN 11's track id: FAIL."""
+    out = PA.judge_camera_sign(PA.station("pendulum_can15"), _can15_track(can_id=11))
+    assert out["status"] == "fail", out
+    assert out["evidence"]["identity"]["case"] == "wrong_station"
+
+
+@pytest.mark.parametrize("missing", [{"serial": None, "can_id": None}, {"serial": None}, {"can_id": None}, "absent"])
+def test_s3_never_passes_a_track_missing_its_identity(missing):
+    """Case (a): no recorded serial or no CAN id is missing evidence: not_run / partial, never a pass."""
+    if missing == "absent":
+        track = {k: v for k, v in _can15_track().items() if k not in ("serial", "can_id")}
+    else:
+        track = _can15_track(**missing)
+    out = PA.judge_camera_sign(PA.station("pendulum_can15"), track)
+    assert out["status"] in ("not_run", "partial"), out
+    assert out["evidence"]["identity"]["case"] == "missing"
+
+
+def test_s3_fails_an_empty_track():
+    out = PA.judge_camera_sign(PA.station("pendulum_can15"), _can15_track(rows=[]))
+    assert out["status"] == "fail", out
+
+
+@pytest.mark.parametrize("label", ["D405", "wrist D405 (tag 2)", "rack_wrist_cam"])
+def test_s3_is_partial_when_the_camera_is_a_label_not_a_serial(label):
+    """Case (c): a name is not a physical serial, so it cannot prove which camera saw the link: partial, with a reason."""
+    out = PA.judge_camera_sign(PA.station("pendulum_can15"), _can15_track(serial=label))
+    assert out["status"] == "partial", out
+    identity = out["evidence"]["identity"]
+    assert identity["case"] == "label" and "serial" in identity["reason"]
+
+
+def test_p3_applies_the_same_station_identity():
+    """P3 reads the same camera track: another station's serial or CAN id fails; missing identity never passes."""
+    st11 = PA.station("pendulum_can11")
+    good = dict(_track(11, math.degrees(st11.bottom_rad) + st11.camera_plumb_offset_deg + 0.3), reference="plate 25 -> 26")
+    assert PA.judge_camera_zero(st11, dict(good, serial=WRIST_D405))["status"] == "fail"
+    assert PA.judge_camera_zero(st11, dict(good, can_id=15))["status"] == "fail"
+    assert PA.judge_camera_zero(st11, dict(good, serial=None, can_id=None))["status"] in ("not_run", "partial")
+    assert PA.judge_camera_zero(st11, dict(good, serial="shoulder D405"))["status"] == "partial"
+
+
+def test_the_rack_driver_hands_a_track_without_a_can_id_to_the_judge(tmp_path):
+    """The rack driver no longer blanks a track whose can_id is missing: the judge sees it and reads it as missing evidence."""
+    path = tmp_path / "track.json"
+    path.write_text(json.dumps(_can15_track(can_id=None)))
+    out = PA.driver("pendulum_can15", "rack", sessions={"S3": path}).run_gate("servo.S3")
+    assert out["status"] in ("not_run", "partial"), out
 
 
 def test_p9_on_the_rack_reads_a_crash_receipt_and_the_next_session(tmp_path):
