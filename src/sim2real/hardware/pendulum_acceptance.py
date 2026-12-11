@@ -1167,16 +1167,15 @@ class TwinStation:
     def _build(self):
         from robot_msgs.control import HardwareInterface  # noqa: PLC0415
 
-        values = {"gravity_nm": self.st.gravity_nm * self.gravity_scale, "gravity_bottom_rad": self.st.bottom_rad,
-                  "armature_kg_m2": self.st.inertia_kg_m2, "damping_nm_s_rad": self.st.damping_nm_s_rad,
-                  "frictionloss_nm": self.st.coulomb_nm + getattr(self, "drag_nm", 0.0)}
         config = _module_of(self.st.deployment).ROBOT_CONFIG if _module_of(self.st.deployment) is not None else _robot_config(self.st)
         if self.backend_name == "mujoco":
-            from .mujoco import MujocoConfig  # noqa: PLC0415  WHY lazy: MuJoCo and bam_rack_twin are the sim extra / rig venv
-
-            return HardwareInterface.from_robot_description(None, MujocoConfig(), config=config, parameters=values)
+            backend, parameters = station_mujoco(self.st, gravity_scale=self.gravity_scale, drag_nm=self.drag_nm)
+            return HardwareInterface.from_robot_description(None, backend, config=config, parameters=parameters)
         from .simple import AnalyticalConfig  # noqa: PLC0415
 
+        values = {"gravity_nm": self.st.gravity_nm * self.gravity_scale, "gravity_bottom_rad": self.st.bottom_rad,
+                  "armature_kg_m2": self.st.inertia_kg_m2, "damping_nm_s_rad": self.st.damping_nm_s_rad,
+                  "frictionloss_nm": self.st.coulomb_nm + self.drag_nm}
         pid = SimpleNamespace(kp=self.kp, kd=self.st.kd)
         # advance_setpoint: the board advances its control position at the commanded velocity between commands (simple.py's WHY)
         return HardwareInterface.from_robot_description(None, AnalyticalConfig(pid=pid, cap_nm=self.st.cap_nm, period_s=0.005, substeps=5,
@@ -1405,6 +1404,25 @@ class TwinStation:
         """How far the joint frame is from the camera (the physical angle): READY's measured half."""
         joint = self.joint()
         return None if joint is None else abs(joint - self.camera()) / DEG
+
+
+def station_mujoco(st: Station, *, gravity_scale: float = 1.0, drag_nm: float = 0.0):
+    """The selected unit's transmission, with the mounted load and board configuration of this deployment."""
+    from bam_rack_twin.schedule import record_twin
+    from bam_rack_twin.stations import LIVE_RECORD_PATH, load_stations
+    from .mujoco import MujocoConfig
+
+    _, transmission = record_twin(st.can_id)
+    board = next(unit for unit in load_stations(LIVE_RECORD_PATH) if unit.can_id == st.can_id)
+    gains = {key: st.config[f"servo.pid_position.{key}"] for key in ("kp", "ki", "kd")}
+    pid = dataclasses.replace(board.output_pid(), **gains)
+    # WHY the deployment values: CAN11's older transmission record had a 4 A limit and its loaded
+    # staircase stalled. CAN15 also has its own gains. The isolated windup and tape must use the same unit.
+    parameters = dataclasses.replace(transmission, gravity_nm=st.gravity_nm * gravity_scale, gravity_bottom_rad=st.bottom_rad,
+                                     armature_kg_m2=st.inertia_kg_m2, damping_nm_s_rad=st.damping_nm_s_rad,
+                                     friction_lugre=None, frictionloss_nm=st.coulomb_nm + drag_nm,
+                                     current_limit=(st.kt_nm_a, st.config["servo.max_current_A"]))
+    return MujocoConfig(pid=pid, initial_rad=st.bottom_rad, cap_nm=st.cap_nm), parameters
 
 
 def _robot_config(st: Station):

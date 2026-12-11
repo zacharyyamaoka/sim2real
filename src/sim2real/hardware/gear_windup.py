@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import numpy as np
@@ -114,19 +115,15 @@ def pendulum_windup(hw, *, bottom_rad: float, gravity_nm: float, cap_nm: float, 
 
 def rack_windup(station, robot_config) -> dict:
     """Use the named station's twin of record, including its output hinge and board gains when present."""
-    from bam_rack_twin import schedule
-    from bam_rack_twin.stations import LIVE_RECORD_PATH, load_stations
     from robot_msgs.control import HardwareInterface
 
-    from .mujoco import MujocoConfig
+    from .pendulum_acceptance import station_mujoco
 
-    _, twin = schedule.record_twin(station.can_id)
-    board = next(s for s in load_stations(LIVE_RECORD_PATH) if s.can_id == station.can_id)
+    backend, twin = station_mujoco(station)
     # Gravity feed-forward supports the static probe. A wound-up integrator can keep the shoulder
     # oscillating against the commanded position even after the move ends.
-    pid = board.output_pid()
-    config = MujocoConfig(pid=pid, initial_rad=station.bottom_rad, cap_nm=station.cap_nm, integral_scale=0.0)
+    config = dataclasses.replace(backend, integral_scale=0.0)
     with HardwareInterface.from_robot_description(None, config, config=robot_config, parameters=twin) as hw:
-        damping = 2.0 * math.sqrt((pid.kp / (2.0 * math.pi)) * station.inertia_kg_m2)
+        damping = 2.0 * math.sqrt((backend.pid.kp / (2.0 * math.pi)) * station.inertia_kg_m2)
         return pendulum_windup(hw, bottom_rad=station.bottom_rad, gravity_nm=station.gravity_nm, cap_nm=station.cap_nm,
                               damping_nm_s_rad=damping)
