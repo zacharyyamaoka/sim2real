@@ -14,6 +14,8 @@ every page is a `.base` dashboard or an analysis over datasets the producers wri
 
 The [pendulum gear-stiffness check](reports/pendulum-gear-windup.html) shows measured twist under load in MuJoCo and which rack twins expose an independent output angle. The [station S6 simulation receipts](reports/pendulum-station-s6.html) compare four hidden gears and six faults with the two deployment-selected transmissions. The [CAN11 P4 tracking report](reports/can11-p4-tracking.html) compares the deployed 1× tape with the corrected simulation and archived encoder trace. The [rack R3 voltage replay](reports/rack-r3-shared-bus.html) compares two supply fits on the same six station traces.
 
+[CAN16 warm-reference verification](reports/can16-warm-reference.html) shows the stock bring-up tree under signed encoder offsets, power cuts and missing observations.
+
 [Installed-station coverage and the 24 V rack simulation](reports/rack-motion-coverage.html).
 
 ## The app (home page)
