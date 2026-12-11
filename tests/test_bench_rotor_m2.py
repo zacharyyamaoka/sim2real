@@ -1,0 +1,41 @@
+"""CAN 16 bench rotor, Servo M2 in sim: the free-rotor boot procedure against the hidden plant, its mutation, and fail-closed receipts.
+
+The S6 pieces (T5 / T6) need bam_rack_twin's backlash and drive_gain; they run in the rack venv
+(`python -m sim2real.hardware.bench_rotor_m2 run`), not here.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from sim2real.hardware import bench_rotor_m2 as m
+
+
+def test_boot_plan_is_empty_only_while_the_absolute_reference_is_valid():
+    record = m.ReadyRecord(boot=3, zero=0.1, origin_rad=1.0)
+    assert m.boot_plan(record, 3) == []
+    assert m.boot_plan(record, 4) == ["pick_turn"]
+    assert m.boot_plan(None, 4) == ["re_reference"]
+    assert m.boot_plan(record, 4, trust_stale=True) == []  # the S4 mutation
+
+
+@pytest.mark.parametrize("seed", [0, 3])
+def test_repeat_boots_home_to_the_hidden_truth(seed):
+    result = m.boots(m.draw_truth(seed), seed)
+    assert result["homes"] == result["boots"] == 13
+    assert result["empty_plans"] == result["warm_boots"] == 3
+    assert {tuple(r["plan"]) for r in result["rows"]} == {(), ("pick_turn",), ("re_reference",)}
+    assert result["truth_max_rotor_error_mrad"] < 1.0  # every home lands on the rotor's true frame (independent of the camera ruler)
+    assert result["sigma_mrad"] < 1.0
+    assert result["status"] == "partial"  # measured, but CAN 16 has no stop allocation of record
+
+
+def test_a_boot_check_that_trusts_a_stale_record_goes_red():
+    result = m.boots(m.draw_truth(0), 0, trust_stale=True)
+    assert result["status"] == "fail"
+    assert result["truth_max_rotor_error_mrad"] > 100.0
+
+
+def test_a_receipt_over_no_plants_is_refused():
+    with pytest.raises(ValueError):
+        m.receipt([])
