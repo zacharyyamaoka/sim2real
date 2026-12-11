@@ -24,29 +24,52 @@ STRIP = tuple(range(8, 16))
 PLATE = (25, 26)
 
 
+def tag_edge_angle(corners: np.ndarray) -> float:
+    """A tag's in-image orientation in degrees from its four corners (ArUco order 0 TL, 1 TR, 2 BR, 3 BL; image y down): the 0 -> 1
+    direction, averaged over all four edges (0 -> 1 and 3 -> 2 as they are, 0 -> 3 and 1 -> 2 turned -90 deg onto them)."""
+    c = np.asarray(corners, float).reshape(4, 2)
+    across = (c[1] - c[0]) + (c[2] - c[3])
+    down = (c[3] - c[0]) + (c[2] - c[1])
+    v = across + np.array([down[1], -down[0]])
+    return math.degrees(math.atan2(v[1], v[0]))
+
+
 def tag_angles(video: Path, wall: np.ndarray, step: int, tag: int) -> list[tuple[float, float, int]]:
-    """One tag's in-image orientation (its corner 0 -> corner 1 edge), unwrapped: for a link that carries a single tag (CAN 15: tag 2 in the
-    D405 218622274411). No plate reference, so it proves tracking and sign, never a plumb (P3)."""
-    detector = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), cv2.aruco.DetectorParameters())
+    """One tag's in-image orientation (its 0 -> 1 direction, four-edge average of contour-refined sub-pixel corners), wrapped about its circular mean:
+    for a link that carries a single tag (CAN 15: tag 2 in the D405 218622274411). No plate reference, so it proves tracking and sign,
+    never a plumb (P3)."""
+    # WHY sub-pixel corners and all four edges (2026-12-11, CAN 15 S3): tag 2 is ~49 px a side in this D405, so one edge (corner 0 -> 1)
+    # of the default corners carries a per-pose angle bias, and the judge's fit residual (limit 0.5 deg) read it. Measured on the archived
+    # 2026-11-15 round 0 capture through this script and judge_camera_sign: one edge, default corners 1.22 deg (wrapped; 301.75 deg as
+    # unwrapped before); four edges with CORNER_REFINE_SUBPIX 0.499 deg (0.1 % margin); four edges with CORNER_REFINE_CONTOUR 0.466 deg
+    # (the corners are where lines fitted along each edge's contour meet, which is the edge direction this reads); same 3030 detections.
+    # Jitter at a still pose was small either way: the bias, not timing or backlash, was the residual.
+    params = cv2.aruco.DetectorParameters()
+    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_CONTOUR
+    detector = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), params)
     capture = cv2.VideoCapture(str(video))
-    out, index, last = [], 0, None
+    walls, angles, index = [], [], 0
     while True:
         ok, frame = capture.read()
         if not ok or index >= len(wall):
             break
         if index % step == 0:
             corners, ids, _ = detector.detectMarkers(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
-            found = {} if ids is None else {int(i): c.reshape(4, 2) for c, i in zip(corners, ids.ravel())}
-            if tag in found:
-                edge = found[tag][1] - found[tag][0]
-                angle = math.degrees(math.atan2(edge[1], edge[0]))
-                if last is not None:
-                    angle = last + ((angle - last + 180.0) % 360.0 - 180.0)
-                last = angle
-                out.append((float(wall[index]), angle, 1))
+            hits = [c for c, i in zip(corners, ids.ravel()) if int(i) == tag] if ids is not None else []
+            if len(hits) == 1:
+                walls.append(float(wall[index]))
+                angles.append(tag_edge_angle(hits[0]))
         index += 1
     capture.release()
-    return out
+    if not angles:
+        return []
+    # WHY wrap about the circular mean, not frame-to-frame unwrap: the tag is lost while the link swings past where the camera can read
+    # it, and it can come back more than 180 deg away, so an unwrap slips a whole turn between plays (the 2026-11-15 capture's fit read
+    # 301.75 deg that way). A hanging link never turns a whole turn about its zero, and camera_fit reads only frames within 45 deg of it.
+    rad = np.radians(angles)
+    mean = float(np.angle(np.mean(np.exp(1j * rad))))
+    wrapped = np.degrees(mean + np.angle(np.exp(1j * (rad - mean))))
+    return [(w, float(a), 1) for w, a in zip(walls, wrapped)]
 
 
 def strip_angles(video: Path, wall: np.ndarray, step: int) -> list[tuple[float, float, int]]:
@@ -110,7 +133,7 @@ def main() -> int:
                 break
     doc = {"schema": "rack-camera-track/1", "session": str(args.session), "serial": args.serial, "can_id": args.can_id,
            "method": ("homing_agent aruco_check.py: strip ids 8-15 principal axis from the plate vertical (25 -> 26)" if args.tag is None
-                      else f"tag {args.tag}'s in-image orientation (corner 0 -> 1), unwrapped"),
+                      else f"tag {args.tag}'s in-image orientation (0 -> 1, four-edge average of contour-refined sub-pixel corners), wrapped about its circular mean"),
            "reference": "plate 25 -> 26" if args.tag is None else "none (a single tag: no plumb)",
            "frames_with_tags": len(rows), "rows": out}
     args.out.write_text(json.dumps(doc))
