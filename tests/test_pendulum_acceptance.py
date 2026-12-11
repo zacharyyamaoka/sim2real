@@ -379,7 +379,9 @@ D405_OF = {11: SHOULDER_D405, 15: WRIST_D405}
 def _track(can_id, plumb_deg, gain=0.97, noise=0.05, seed=0, serial="record"):
     rng = np.random.default_rng(seed)
     q = np.radians(np.linspace(-20.0, 50.0, 60))
-    return {"can_id": can_id, "serial": D405_OF.get(can_id) if serial == "record" else serial, "session": "synthetic", "rows": [
+    serial = D405_OF.get(can_id) if serial == "record" else serial
+    # a synthetic track is twin-style: no recording, its camera stand-in in `capture` (capture_serials reads it only for "twin" sessions)
+    return {"can_id": can_id, "serial": serial, "session": "twin (synthetic)", "capture": {"serials": [D405_OF.get(can_id)]}, "rows": [
         {"wall": float(i), "q_rad": float(x), "qd_rad_s": 0.0, "strip_deg": float(gain * (np.degrees(x) - plumb_deg) + rng.normal(0, noise))}
         for i, x in enumerate(q)]}
 
