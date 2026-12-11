@@ -152,6 +152,33 @@ def test_simulate_through_the_hardware_interface_equals_the_direct_release(twin)
 # --- connect: generate, connect, calibrate --------------------------------------------------------------------------------------------
 
 
+def test_explicit_bus_voltage_observation_tracks_simulated_state_and_missing_samples(twin):
+    def observe(truth):
+        assert truth.name == ("can11_hinge",)
+        tick = round(truth.header.stamp / 0.01)
+        if tick <= 1:
+            return 23.8 + tick / 10
+        return {2: None, 3: float("nan"), 4: 49.2}[tick]
+
+    with twin.connect(MujocoConfig()) as unconfigured:
+        assert unconfigured.read().voltage is None
+    with twin.connect(MujocoConfig(bus_voltage_observer=observe)) as hw:
+        stop = ServoCommand(name=hw.joint_names, **JCC_STOP)
+        observed = []
+        for tick in range(5):
+            first, again = hw.read(), hw.read()
+            assert again.header.stamp == first.header.stamp
+            if first.voltage is None:
+                assert again.voltage is None
+                observed.append(None)
+            else:
+                assert np.array_equal(first.voltage, again.voltage)
+                observed.append(float(first.voltage[0]))
+            hw.write(stop)
+    assert observed[:2] == pytest.approx([23.8, 23.9])
+    assert observed[2:] == [None, None, 49.2]
+
+
 def test_connect_a_nominal_and_a_calibrated_twin_to_one_deployment(twin):
     from sim2real.hardware.mujoco import RackTwinBackend
 

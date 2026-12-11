@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -117,6 +117,10 @@ class MujocoConfig:
     # CAD stop at -344); the stops are the station's, from its description (cad2robot hardstops.json) or a measurement, never the twin's.
     # Softness: the twin's stop_solref / stop_solimp when it states them (bam_rack_twin calibrate_stop), else cad2robot's (STOP_SOLREF).
     stops_rad: tuple[float | None, float | None] | None = None
+
+    # A supplied voltage observation at the sample's simulation time. The observer can read a recorded rail or an
+    # external electrical model. It must not advance time on a read. No source or missing sample means no voltage.
+    bus_voltage_observer: Callable[[GroundTruth], float | None] | None = None
 
     def for_run(self, *, initial_rad: float, period_s: float) -> MujocoConfig:
         return dataclasses.replace(self, initial_rad=float(initial_rad), period_s=float(period_s))
@@ -273,8 +277,11 @@ class RackTwinBackend:
         self._seq += 1
         truth = GroundTruth(name=(self.joint,), position=np.array([q]), velocity=np.array([qd]), effort=np.array([tau]), source="mujoco",
                             meta=meta, header=Header(stamp=stamp))
-        return ServoState(name=(self.key,), position=np.array([q + self._encoder_shift]), velocity=np.array([qd]), effort=np.array([tau]), seq=self._seq,
-                          header=Header(stamp=stamp), truth=truth)
+        observer = self.config.bus_voltage_observer
+        bus_v = observer(truth) if observer is not None else None
+        voltage = None if bus_v is None or not math.isfinite(bus_v) else np.array([bus_v], dtype=float)
+        return ServoState(name=(self.key,), position=np.array([q + self._encoder_shift]), velocity=np.array([qd]), effort=np.array([tau]),
+                          voltage=voltage, seq=self._seq, header=Header(stamp=stamp), truth=truth)
 
     def write(self, command: ServoCommand, defines: Mapping[str, float] | None = None) -> None:
         """Latch `command` `command_delay_s` after now (the board's latch) and step to the end of this period."""
