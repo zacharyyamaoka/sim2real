@@ -83,6 +83,20 @@ LuGre friction stays, and the fit's own friction columns absorb it, as `noise_on
 - **The twin of record is not changed.** `ripple_noise` needs a per-copy phase that nobody can predict yet, so it stays opt-in.
   Consumers draw copies from it, as robot_skills' slow-calibration test does.
 
+## Friction (2026-12-11)
+
+The twin of record's friction is LuGre with a static 0.60 N·m rising to a Coulomb 0.75 N·m above a 0.3 rad/s (17 °/s) Stribeck
+speed. The real joint does the opposite in the envelope: it is strongest at the slowest speed and weakens with speed (pooled over
+three real slow calibrations: 0.7565 / 0.7417 / 0.7195 N·m at 3 / 5 / 8 °/s, line intercept 0.7786;
+`friction_ff/analysis/sweep_fit.json`). `MEASURED_FRICTION` (Fs 0.76278, Fc 0.66969, vs 0.12904 rad/s, plus the record's joint
+damping of 0.15 N·m·s/rad) passes exactly through those three numbers. Above 8 °/s the curve is an extrapolation.
+
+- `ripple_noise_friction` is `ripple_noise` plus that curve. It passes the spread ruler (opt-in; the twin of record is unchanged,
+  and the gain-ladder replay status is unchanged: 7 passed, 4 expected failures).
+- `coulomb_at_sweep_speeds(twin, speeds)` is what a perfect slow fit finds: the intercept of the line through the twin's steady
+  friction at the sweep speeds. A slow bring-up's Coulomb is graded against this, not against the LuGre `coulomb_nm`, which is
+  an asymptote the 10 °/s envelope never reaches. On the twin of record that intercept is 0.588, which is the −21 % wave 6 saw.
+
 ## Left
 
 - **Why the phase moves** (parked: it needs the real rig). The ripple's phase moved between wave 3 and wave 4, and between wave

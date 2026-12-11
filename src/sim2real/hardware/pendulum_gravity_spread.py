@@ -66,7 +66,39 @@ def ripple_of(measured: dict, run: dict):
 #   ripple_fixed     + the six runs' MEAN ripple on every copy, and the noise: does a ripple whose phase does not move explain it?
 #   zero_error       + the noise and the bottom of record off the twin's bottom by the two boots' measured difference (0.118 deg,
 #                    alternating sign per copy): does a per-boot zero error explain it?
-CANDIDATE_NAMES = ("record", "ripple_measured", "ripple_noise", "noise_only", "ripple_fixed", "zero_error")
+#   ripple_noise_friction  ripple_noise + the real joint's measured friction curve (MEASURED_FRICTION): the realistic twin a slow
+#                    bring-up's Coulomb is graded on (robot_skills' realistic-twin bring-up test)
+CANDIDATE_NAMES = ("record", "ripple_measured", "ripple_noise", "noise_only", "ripple_fixed", "zero_error", "ripple_noise_friction")
+
+# WHY these numbers (2026-12-11; Zach, 2026-12-10: "make sure you are achiving everything perflect in sim first"): the LuGre steady
+# curve g(v) = Fc + (Fs - Fc) exp(-(v / vs)^2), plus the twin of record's own joint damping (0.15 N.m.s/rad, kept), solved exactly
+# through the real joint's pooled slow-sweep friction at 3 / 5 / 8 deg/s (0.7565 / 0.7417 / 0.7195 N.m,
+# /archive/datasets/bam_rig/rack_2026-12-10/m2_can11_config/friction_ff/analysis/sweep_fit.json, three real runs). The real joint
+# weakens with speed in this range; the twin of record (Fs 0.60, Fc 0.75, vs 0.3 rad/s) strengthens. Above 8 deg/s (unmeasured)
+# the curve is an extrapolation. The bristle stiffness and damping (sigma0, sigma1) stay the record's.
+MEASURED_FRICTION = {"static_nm": 0.76278, "coulomb_nm": 0.66969, "stribeck_speed_rad_s": 0.12904}
+
+
+def with_measured_friction(twin: Any) -> Any:
+    """`twin` with the real joint's measured friction curve (MEASURED_FRICTION) in place of its LuGre steady curve."""
+    return dataclasses.replace(twin, friction_lugre=dataclasses.replace(twin.friction_lugre, **MEASURED_FRICTION))
+
+
+def steady_friction_nm(twin: Any, speed_rad_s: float) -> float:
+    """The friction torque steady sliding at `speed_rad_s` meets on `twin`: its LuGre g(v) plus its joint damping times v."""
+    return float(twin.friction_lugre.steady_nm(abs(speed_rad_s))) + float(twin.damping_nm_s_rad) * abs(speed_rad_s)
+
+
+def coulomb_at_sweep_speeds(twin: Any, speeds_deg_s: tuple[float, ...]) -> float:
+    """The Coulomb a perfect slow fit finds on `twin`: the intercept of the line through its steady friction at `speeds_deg_s`.
+
+    WHY this and not the LuGre coulomb_nm (2026-12-11): fit_slow_sweep models friction as Fc + Fv |v| over the speeds it swept, and
+    the record and the feed-forward use exactly that line. A twin's coulomb_nm is an asymptote above its Stribeck speed that a
+    sweep inside the real 10 deg/s envelope never reaches (the twin of record: 0.75 there, 0.59 met)."""
+    speeds = np.radians(np.asarray(speeds_deg_s, float))
+    friction = np.array([steady_friction_nm(twin, v) for v in speeds])
+    intercept, _slope = np.linalg.lstsq(np.c_[np.ones(len(speeds)), speeds], friction, rcond=None)[0]
+    return float(intercept)
 # the one candidate that passes tests/test_pendulum_gravity_spread.py (docs/peps/0004): opt-in, the twin of record is unchanged
 REALISTIC = "ripple_noise"
 
@@ -81,8 +113,10 @@ def candidate(name: str, copy: int, data: dict | None = None, base: Any = None) 
         base = schedule.record_twin(11)[1]
     run = data["real_runs"][copy]
     twin = base
-    if name in ("ripple_measured", "ripple_noise"):
+    if name in ("ripple_measured", "ripple_noise", "ripple_noise_friction"):
         twin = dataclasses.replace(base, torque_ripple=ripple_of(data["measured"], run))
+    if name == "ripple_noise_friction":
+        twin = with_measured_friction(twin)
     if name == "ripple_fixed":
         from bam_rack_twin.twin import TorqueRipple  # noqa: PLC0415
 
@@ -94,7 +128,7 @@ def candidate(name: str, copy: int, data: dict | None = None, base: Any = None) 
     if name == "zero_error":
         bottoms = [r["bottom_deg"] for r in data["real_runs"]]
         zero_error = math.radians(max(bottoms) - min(bottoms)) * (1.0 if copy % 2 else -1.0)
-    noisy = name in ("ripple_noise", "noise_only", "ripple_fixed", "zero_error")
+    noisy = name in ("ripple_noise", "noise_only", "ripple_fixed", "zero_error", "ripple_noise_friction")
     noise = float(data["measured"]["reading_noise_nm"]) if noisy else 0.0
     return Candidate(name=name, copy=copy, twin=twin, reading_noise_nm=noise, seed=1000 + copy, zero_error_rad=zero_error)
 
@@ -181,7 +215,9 @@ def copy_result(name: str, copy: int) -> dict:
     found = fit(replayed)
     return {"candidate": name, "copy": copy, "stop": replayed["stop"], "gravity_nm": float(found.gravity_nm),
             "hidden_gravity_nm": float(cand.twin.gravity_nm), "residual_rms_nm": float(found.residual_rms_nm),
-            "coulomb_nm": float(found.coulomb_nm)}
+            "coulomb_nm": float(found.coulomb_nm),
+            "hidden_coulomb_at_sweep_nm": coulomb_at_sweep_speeds(cand.twin, tuple(load()["commands"]["plan_settings"]["speeds_deg_s"]))}
 
 
-__all__ = ["CANDIDATE_NAMES", "REALISTIC", "Candidate", "FIXTURE", "candidate", "copy_result", "fit", "load", "replay", "ripple_of", "spread"]
+__all__ = ["CANDIDATE_NAMES", "MEASURED_FRICTION", "REALISTIC", "Candidate", "FIXTURE", "candidate", "coulomb_at_sweep_speeds", "copy_result", "fit", "load",
+           "replay", "ripple_of", "spread", "steady_friction_nm", "with_measured_friction"]
