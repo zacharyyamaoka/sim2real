@@ -406,12 +406,30 @@ def judge_gravity(st: Station, measured_nm: float | None, how: str = "") -> dict
                   {"description_nm": st.gravity_nm, "how": how})
 
 
+# WHY 1e-3 rad (WHY: draft, rack-s3-r2 2026-12-11): the bar this judge already held the camera step to, kept, not moved. It sits ~26 counts
+# above a moteus output count on a 10:1 joint (2 pi / 2^14 / 10 = 3.8e-5 rad) and ~50x the twin's encoder noise (2e-5 rad); the D405
+# tag-angle floor is not yet measured, so a smaller resolvable step is not claimed here.
+S3_RESOLVABLE_RAD = 1e-3
+
+
 def judge_sign(encoder_delta: float | None, camera_delta: float | None, description_sign: int = 1) -> dict:
-    """S3: the encoder moves the way an independent sensor sees the link move, and as the description's sign says."""
-    ok = (encoder_delta is not None and camera_delta is not None and abs(camera_delta) > 1e-3
-          and math.copysign(1, encoder_delta) * math.copysign(1, camera_delta) == description_sign)
+    """S3: the encoder moves the way an independent sensor sees the link move, and as the description's sign says.
+
+    The evidence carries what was observed (each step and the observed sign). A link the camera saw move less than S3_RESOLVABLE_RAD
+    cannot show a sign: not_run ("insufficient motion"), never a pass. A link that moved while the encoder did not is a fail."""
+    steps = {"encoder_step_rad": None if encoder_delta is None else round(float(encoder_delta), 6),
+             "camera_step_rad": None if camera_delta is None else round(float(camera_delta), 6),
+             "resolvable_rad": S3_RESOLVABLE_RAD, "description_sign": description_sign}
+    if encoder_delta is not None and camera_delta is not None and abs(camera_delta) <= S3_RESOLVABLE_RAD:
+        return not_run(f"insufficient motion: the camera saw {camera_delta:.6f} rad, at or under the {S3_RESOLVABLE_RAD:g} rad a sign "
+                       "can be read from", observed_sign=None, **steps)
+    encoder_moved = encoder_delta is not None and abs(encoder_delta) > S3_RESOLVABLE_RAD
+    observed = (int(math.copysign(1, encoder_delta) * math.copysign(1, camera_delta))
+                if encoder_moved and camera_delta is not None else None)
     return answer([measurement("encoder step", encoder_delta, "rad"), measurement("camera step", camera_delta, "rad"),
-                   measurement("sign == description", bool(ok))], {"description_sign": description_sign})
+                   measurement("encoder follows the moving link", encoder_moved),
+                   measurement("sign == description", observed is not None and observed == description_sign)],
+                  {**steps, "observed_sign": observed})
 
 
 def judge_homing(st: Station, zeros_rad: Iterable[float] | None) -> dict:
@@ -853,10 +871,16 @@ def installed_rack_units() -> dict[str, str]:
     return {child.slot: child.unit for child in children if child.slot and child.unit}
 
 
-def _rack_coverage(expected_units, observed_units, slots):
+def _rack_coverage(expected_units, observed_units, slots, without_twin=None):
+    """`without_twin` {slot: reason}: slots the twin has no station for (twin only); their checks read not_run with that reason."""
+    without_twin = dict(without_twin or {})
     measurements = [measurement("installed rack roster known", bool(expected_units))]
     evidence = {}
     for slot, expected in expected_units.items():
+        if slot in without_twin:
+            measurements.append(measurement(f"{slot}: measured installed unit", None, outcome="not_run"))
+            evidence[slot] = {"expected_unit": expected, "observed_unit": None, "has_evidence": False, "reason": without_twin[slot]}
+            continue
         actual = observed_units.get(slot)
         # Installs use moteus:<8 hex>. A device can report the full UUID.
         uuid = str(actual or "").removeprefix("moteus:").lower()
@@ -870,9 +894,16 @@ def _rack_coverage(expected_units, observed_units, slots):
     return measurements, evidence
 
 
-def judge_rack_ready(answers_by_slot, *, expected_units, observed_units):
-    checks, slots = _rack_coverage(expected_units, observed_units, answers_by_slot)
+def judge_rack_ready(answers_by_slot, *, expected_units, observed_units, without_twin=None):
+    """R2. `without_twin` {slot: reason} is the twin's list of installed stations it has no station for: each reads not_run with
+    its reason (so R2 is at best partial), never pass and never dropped. The real rack passes none: a missing station fails closed."""
+    without_twin = dict(without_twin or {})
+    checks, slots = _rack_coverage(expected_units, observed_units, answers_by_slot, without_twin)
     for slot in expected_units:
+        if slot in without_twin:
+            slots[slot].update(status="not_run", evidence={})
+            checks.append(measurement(f"{slot}: cold READY measured", None, outcome="not_run"))
+            continue
         result = answers_by_slot.get(slot) or {}
         slots[slot].update(status=result.get("status", "not_run"), evidence=result.get("evidence", {}))
         checks.extend(dict(m, name=f"{slot}: {m['name']}") for m in result.get("measurements", []))
@@ -2716,6 +2747,9 @@ class PendulumAcceptance:
     # ---- robot_skills' DAT
     def run_gate(self, gate_id: str) -> dict:
         st, gate = self._route(gate_id)
+        slot = gate_id.split(".")[0] if "." in gate_id else ""
+        if st is None and slot in self.unmodelled_slots():
+            return not_run(self.unmodelled_slots()[slot])
         if st is None:
             return not_run(f"{gate_id}: no station of this driver answers it ({', '.join(self.stations)})")
         method = getattr(self, f"_gate_{gate}", None)
@@ -2723,9 +2757,22 @@ class PendulumAcceptance:
             return not_run(f"{gate}: no check in this driver")
         return method(st)
 
+    def unmodelled_slots(self) -> dict[str, str]:
+        """The rack's installed slots this driver has no station (no twin) for, each with why. Empty off the rack."""
+        if self.deployment.split("/")[0] != RACK:
+            return {}
+        return {slot: (f"{slot} ({unit}): no twin of this station in sim2real.hardware.pendulum_acceptance (its stations: "
+                       f"{', '.join(sorted(self.by_slot))}); no fitted twin of record exists for it yet, so nothing here measures it")
+                for slot, unit in installed_rack_units().items() if slot not in self.by_slot}
+
     def _route(self, gate_id: str) -> tuple[Station | None, str]:
         parts = gate_id.split(".")
         gate = parts[-1]
+        # WHY (rack-s3-r2, 2026-12-11): a slotted id whose slot has no station here must never fall through to the first station. It
+        # did: the 05:04Z rack twin receipt scored shoulder_free/.../wrist_hardstop S1-S4 on CAN 11's twin (wrist_free.S1 "passed"
+        # with CAN 11's uuid; three S3s "failed" re-stepping CAN 11 to where it already stood)
+        if len(parts) > 1 and parts[0] in self.unmodelled_slots():
+            return None, gate
         slot = parts[0] if len(parts) > 1 and parts[0] in self.by_slot else None
         if slot:
             return self.by_slot[slot], gate
@@ -3000,6 +3047,7 @@ class PendulumAcceptance:
         def grade(rows):
             return judge_rack_ready({station.slot: result for station, result in rows if result["status"] != "not_run"},
                                     expected_units=installed_rack_units(),
+                                    without_twin=None if isinstance(self.source, RackSource) else self.unmodelled_slots(),
                                     observed_units={s.slot: a["evidence"].get("observed_unit") if isinstance(self.source, RackSource)
                                                     else s.unit for s, a in rows})
         def rack():
