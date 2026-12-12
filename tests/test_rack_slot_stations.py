@@ -627,3 +627,182 @@ def test_an_r2_slot_fault_is_the_fitted_twins_never_handed_to_the_board_twin(mon
     monkeypatch.setattr(PA, "board_twin_from_pin", lambda pin, faults=(): handed.append(tuple(faults)) or object())
     robot = PA.driver("one-dof-test-rack", "twin", faults=["wrist_hardstop.R2", "shoulder_free.S1"])
     assert handed == [("shoulder_free.S1",)] and "wrist_hardstop.R2" in robot.fitted_faults
+
+
+# ---- R3 with all six stations moving: the four servo slots on their fitted plants, pinned like R2 (rack-r3-fitted, 2026-12-12) -------
+# The coordinator: delegated only when $SIM2REAL_FITTED_TWIN names R3 (with the rack record and installs); each servo slot plays the
+# pendulums' speed rungs on its fitted plant (free slots from their rest, no homing); the shared bus = the supply + every station's own
+# regen rise (the pendulums' bus model). Credited by the full uuid; a raising harness reads not_run "harness: ..."; the status carried
+# unchanged; provisional. Faults: "<slot>.R3" = an overvoltage spike from that slot's board on the shared bus; "<slot>.R3.jam" = that
+# slot clamped by simulated stops. Each fails or flags only its slot. The 44 V max_bus_voltage_v is unchanged.
+SERVO_SLOTS = tuple(SLOTS)
+R3_PROVISIONAL = "7b4d380, local, provisional"
+
+
+def _r3_runs(jammed=False, *, rise=0.4):
+    import numpy as np  # noqa: PLC0415
+
+    runs = []
+    for speed in PA.SPEEDS:
+        t = np.arange(0.0, 1.5, 0.01)
+        q = np.zeros_like(t) if jammed else 0.5 * np.sin(np.pi * t / 1.5)
+        target = 0.5 * np.sin(np.pi * t / 1.5)
+        runs.append({"name": f"R3 {speed:g}x", "time_factor": speed, "reason": "complete", "t": t, "q": q, "q_target": target,
+                     "voltage": 24.0 + rise * np.sin(2 * np.pi * t / 1.5)})
+    return runs
+
+
+def _fitted_r3(monkeypatch, answer, *, contains=True, gates=("S3", "S4", "R2", "R3"), inputs=True):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    pin = {"sim2real_sha": PIN, "gates": list(gates), "provisional": R3_PROVISIONAL}
+    if inputs:
+        pin.update(record=S5_RECORD, installs=S5_INSTALLS)
+    monkeypatch.setenv("SIM2REAL_FITTED_TWIN", json.dumps(pin))
+    calls = []
+
+    def run(slot, station, *, jammed=False):
+        calls.append((slot, station.slot, jammed))
+        return answer(slot, jammed)
+
+    def runner(pin_):
+        if not (pin_.record and pin_.installs):
+            raise ValueError("R3 needs the rack record and installs.jsonl in the pin")
+        return run
+    monkeypatch.setattr(PA, "fitted_r3_runner", runner)
+    monkeypatch.setattr(PA, "fitted_r2_runner", lambda pin_: pytest.fail("R3 must not run R2's homing"))
+    monkeypatch.setattr(PA, "sim2real_contains", lambda sha: (contains, "the tree under test"))
+    return calls
+
+
+def _r3_answer(uuid="full", status="pass"):
+    def answer(slot, jammed):
+        evidence = {} if uuid is None else {"record_uuid": FULL[slot] if uuid == "full" else uuid}
+        rows = [PA.measurement("every rung played on the fitted plant", True)]
+        if status == "partial":
+            rows.append(PA.measurement("stop clearance", None, outcome="not_run"))
+        return {"status": "fail" if jammed else status, "evidence": evidence, "measurements": rows, "runs": _r3_runs(jammed)}
+    return answer
+
+
+def _slot_failures(out):
+    names = {m["name"].split(":")[0] for m in out["measurements"] if m["outcome"] == "fail"}
+    return names & set(PA.installed_rack_units())
+
+
+def test_without_r3_in_the_fitted_pin_r3_keeps_todays_not_run(monkeypatch):
+    calls = _fitted_r3(monkeypatch, _r3_answer(), gates=("S3", "S4", "R2"))
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("R3")
+    for slot in SERVO_SLOTS:
+        assert PA.NO_MECHANICAL_TWIN in out["evidence"]["slots"][slot]["reason"]
+    assert out["status"] == "partial" and calls == [] and "fitted" not in out["evidence"]
+    monkeypatch.delenv("SIM2REAL_FITTED_TWIN")
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("R3")
+    assert all(PA.NO_MECHANICAL_TWIN in out["evidence"]["slots"][s]["reason"] for s in SERVO_SLOTS) and calls == []
+
+
+def test_a_pinned_r3_moves_all_six_stations_on_the_shared_bus(monkeypatch):
+    calls = _fitted_r3(monkeypatch, _r3_answer())
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("R3")
+    slots = out["evidence"]["slots"]
+    assert set(slots) == set(PA.installed_rack_units())
+    for slot in SERVO_SLOTS:
+        assert slots[slot]["status"] == "pass" and slots[slot]["has_evidence"] and slots[slot]["observed_unit"] == FULL[slot]
+        ev = slots[slot]["evidence"]
+        assert ev["provisional"] == R3_PROVISIONAL and ev["sim2real"] == PIN and ev["caveats"]
+    named = {m["name"]: m for m in out["measurements"]}
+    for speed in PA.SPEEDS:  # every installed station moved together, and the shared bus was read over it: no not_run left
+        assert named[f"{speed:g}x: all installed stations moving together"]["outcome"] == "pass"
+        assert named[f"{speed:g}x: bus voltage measured during shared motion"]["outcome"] == "pass"
+    assert out["status"] == "pass", [m for m in out["measurements"] if m["outcome"] != "pass"]
+    assert sorted(c[0] for c in calls) == sorted(SERVO_SLOTS) and not any(c[2] for c in calls)
+    fitted = out["evidence"]["fitted"]
+    assert fitted["provisional"] == R3_PROVISIONAL and "without homing" in fitted["free_slots"]
+    assert [r["time_factor"] for r in fitted["rungs"]] == list(PA.SPEEDS)
+    for rung in fitted["rungs"]:  # per rung: the shared peak and each station's own
+        assert set(rung["station_peak_v"]) == set(PA.installed_rack_units())
+        assert rung["shared_peak_v"] >= max(rung["station_peak_v"].values()) - 1e-9
+    assert next(m for m in out["measurements"] if m["name"] == "peak_bus_voltage_v")["high"] == 44.0  # no threshold change
+
+
+def test_the_shared_bus_is_the_supply_plus_every_stations_own_rise():
+    import numpy as np  # noqa: PLC0415
+
+    a = {"t": np.array([0.0, 0.1, 0.2]), "voltage": np.array([24.0, 25.0, 24.5])}
+    b = {"t": np.array([0.0, 0.05, 0.1, 0.2]), "voltage": np.array([24.0, 24.0, 26.0, 24.0])}
+    bus = PA.shared_bus({"a": a, "b": b}, supply_v=24.0)
+    assert list(bus["t"]) == [0.0, 0.05, 0.1, 0.2]
+    assert np.allclose(bus["voltage"], [24.0, 24.5, 27.0, 24.5])
+    assert bus["peak_from"] == "b" and np.isclose(bus["station_peak_v"]["a"], 25.0)
+
+
+@pytest.mark.parametrize("spiked", SERVO_SLOTS)
+def test_an_overvoltage_spike_on_one_slot_fails_r3_and_names_that_slot(spiked, monkeypatch):
+    _fitted_r3(monkeypatch, _r3_answer())
+    out = PA.driver("one-dof-test-rack", "twin", faults=[f"{spiked}.R3"]).run_gate("R3")
+    assert out["status"] == "fail"
+    assert _slot_failures(out) == {spiked}
+    assert out["evidence"]["fitted"]["shared_peak_from"] == spiked
+    slots = out["evidence"]["slots"]
+    assert slots[spiked]["status"] == "fail" and all(slots[s]["status"] == "pass" for s in slots if s != spiked)
+    peak = next(m for m in out["measurements"] if m["name"] == "peak_bus_voltage_v")
+    assert peak["outcome"] == "fail" and peak["high"] == 44.0
+
+
+@pytest.mark.parametrize("jammed", SERVO_SLOTS)
+def test_a_jammed_slot_fails_only_that_slot(jammed, monkeypatch):
+    calls = _fitted_r3(monkeypatch, _r3_answer())
+    out = PA.driver("one-dof-test-rack", "twin", faults=[f"{jammed}.R3.jam"]).run_gate("R3")
+    assert [c[0] for c in calls if c[2]] == [jammed]
+    assert out["status"] == "fail" and _slot_failures(out) == {jammed}
+    assert out["evidence"]["fitted"]["not_moving"] == [jammed]
+    slots = out["evidence"]["slots"]
+    assert slots[jammed]["status"] == "fail" and all(slots[s]["status"] == "pass" for s in slots if s != jammed)
+
+
+@pytest.mark.parametrize("uuid", [WRONG_TAIL, "e68d08fb-0000-4000-8000-000000000000", None])
+def test_an_r3_answer_with_another_boards_uuid_or_none_never_passes(uuid, monkeypatch):
+    _fitted_r3(monkeypatch, _r3_answer(uuid))
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("R3")
+    assert all(out["evidence"]["slots"][s]["status"] == "fail" for s in SERVO_SLOTS) and out["status"] == "fail"
+
+
+def test_an_r3_answers_partial_is_carried_unchanged(monkeypatch):
+    _fitted_r3(monkeypatch, _r3_answer(status="partial"))
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("R3")
+    assert all(out["evidence"]["slots"][s]["status"] == "partial" for s in SERVO_SLOTS) and out["status"] == "partial"
+
+
+@pytest.mark.parametrize("error", [ImportError("cannot import name 'FittedStation'"), RuntimeError("plant failed to build")])
+def test_a_raising_r3_harness_reads_not_run_harness_never_fail(error, monkeypatch):
+    def answer(slot, jammed):
+        raise error
+    _fitted_r3(monkeypatch, answer)
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("R3")
+    for slot in SERVO_SLOTS:
+        row = out["evidence"]["slots"][slot]
+        assert row["status"] == "not_run" and f"harness: {type(error).__name__}: {error}" in row["reason"], row
+    assert out["status"] == "partial"
+
+
+def test_an_r3_pin_without_the_rack_record_reads_not_run_harness(monkeypatch):
+    calls = _fitted_r3(monkeypatch, _r3_answer(), inputs=False)
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("R3")
+    assert all("harness: ValueError" in out["evidence"]["slots"][s]["reason"] for s in SERVO_SLOTS) and calls == []
+    assert out["status"] == "partial"
+
+
+def test_an_r3_tree_without_the_pinned_commit_answers_nothing(monkeypatch):
+    calls = _fitted_r3(monkeypatch, _r3_answer(), contains=False)
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("R3")
+    assert all(PIN in out["evidence"]["slots"][s]["reason"] for s in SERVO_SLOTS) and calls == [] and out["status"] == "partial"
+
+
+def test_r3_slot_faults_never_reach_the_board_twin(monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    seen = []
+    pin = PA.BoardTwinPin("a" * 40, "/rack/record.json", "/rack/installs.jsonl")
+    monkeypatch.setattr(PA, "BOARD_TWIN_PIN", pin)
+    monkeypatch.setattr(PA, "installed_driver_moteus_sha", lambda: "a" * 40)
+    monkeypatch.setattr(PA, "board_twin_from_pin", lambda pin_, faults=(): seen.append(tuple(faults)) or object())
+    PA.driver("one-dof-test-rack", "twin", faults=["shoulder_free.R3", "wrist_hardstop.R3.jam", "wrist_free.S1"])
+    assert seen == [("wrist_free.S1",)]
