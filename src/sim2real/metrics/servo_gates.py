@@ -266,6 +266,12 @@ def evaluate(facts: Mapping[str, Any], targets: ServoTargets, *, allocation_mrad
     blind = facts.get("encoder_blind")
     if not blind:
         gates.append(_gate("T5", "encoder-blind terms", "not_run"))
+    elif blind.get("rigid_twin"):
+        # WHY (2026-12-11, dispatcher's call pending Zach's criteria review): the default twins are rigid and no gear stiffness is on
+        # record, so T5 on them is not_run, never a planted or invented stiffness; T5 goes green in sim only once the twin carries a
+        # measured stiffness (loaded camera staircase).
+        gates.append(_gate("T5", "encoder-blind terms", "not_run", target=f"ratio, gap CI half <= {gap_ci}', stiffness",
+                           detail=blind.get("reason") or "rigid twin: no gear to measure", limit=gap_ci))
     elif blind.get("direct_drive"):
         gates.append(_gate("T5", "encoder-blind terms", "pass" if blind.get("ratio_verified") else "partial", detail="direct drive: no gear gap",
                            judgements=[judged("ratio verified", bool(blind.get("ratio_verified")), REQUIRED)]))
@@ -276,8 +282,15 @@ def evaluate(facts: Mapping[str, Any], targets: ServoTargets, *, allocation_mrad
             "stiffness": bool(blind.get("stiffness_measured")),
         }
         status = "pass" if all(parts.values()) else ("partial" if any(parts.values()) or blind.get("gap_ci_half_arcmin") else "fail")
+        detail = ", ".join(f"{name} {'ok' if ok else 'missing'}" for name, ok in parts.items())
+        # WHY (2026-12-11): a twin that carries a gear stiffness must hold it inside the measured CI; a measured spring that
+        # excludes the twin's is a wrong twin, not a missing number.
+        claimed, ci = blind.get("twin_stiffness_nm_rad"), blind.get("stiffness_ci95_nm_rad")
+        if claimed is not None and parts["stiffness"] and ci and not (ci[0] <= claimed <= ci[1]):
+            status = "fail"
+            detail += f"; the twin's stiffness {claimed:g} N.m/rad is outside the measured CI [{ci[0]:.4g}, {ci[1]:.4g}]"
         gates.append(_gate("T5", "encoder-blind terms", status, blind.get("gap_ci_half_arcmin"), f"ratio, gap CI half <= {gap_ci}', stiffness",
-                           ", ".join(f"{name} {'ok' if ok else 'missing'}" for name, ok in parts.items()),
+                           detail,
                            [judged("ratio verified", parts["ratio"], REQUIRED),
                             judged("gap CI half-width, arcmin", blind.get("gap_ci_half_arcmin"), targets.gap_ci_half_arcmin),
                             judged("stiffness measured", parts["stiffness"], REQUIRED)], gap_ci))

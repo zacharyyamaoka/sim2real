@@ -959,8 +959,16 @@ def judge_servo_gates(facts: Mapping[str, Any], wanted: Iterable[str], allocatio
     from ..metrics.servo_gates import evaluate  # noqa: PLC0415
 
     gates = {g.id: g for g in evaluate(facts, SERVO, allocation_mrad=allocation_mrad)}
+    rigid = bool((facts.get("encoder_blind") or {}).get("rigid_twin"))
+
+    def outcome(gid: str) -> str:
+        # WHY: a rigid twin's T5 is not_run (RIGID_TWIN_T5): S6 reads partial at best, never pass and not a fault.
+        if gid == "T5" and rigid and gates[gid].status == "not_run":
+            return "not_run"
+        return "pass" if gates[gid].status == "pass" else "fail"
+
     return answer([measurement(f"{gid} {gates[gid].name}", gates[gid].value if isinstance(gates[gid].value, (int, float)) else None,
-                               "", outcome="pass" if gates[gid].status == "pass" else "fail") for gid in wanted],
+                               "", outcome=outcome(gid)) for gid in wanted],
                   {gid: {"status": gates[gid].status, "detail": gates[gid].detail, "target": str(gates[gid].target)} for gid in wanted})
 
 
@@ -1643,6 +1651,41 @@ def _robot_config(st: Station):
 SPEEDS = (0.1, 0.25, 0.5, 0.75, 1.0)  # robot_skills WarmUpSpeedRamp's rungs
 
 
+# WHY (2026-12-11, dispatcher's call pending Zach's criteria review): the default twins are rigid and no gear stiffness is on record,
+# so T5 on them is not_run, never a planted or invented stiffness; T5 goes green in sim only once the twin carries a measured
+# stiffness (loaded camera staircase).
+RIGID_TWIN_T5 = "rigid twin: no gear to measure; T5 is judged on the real servo or against a planted gear"
+
+
+def twin_gear(st: Station, backend: str) -> dict | None:
+    """The twin of record's gear, or None when its transmission is rigid (no gap and no stiffness on record)."""
+    if backend != "mujoco":
+        return None  # the analytical plant models no gear
+    _, transmission = station_mujoco(st)
+    if transmission.gear_stiffness_nm_rad is None and not transmission.backlash_rad:
+        return None
+    return {"backlash_rad": transmission.backlash_rad, "gear_stiffness_nm_rad": transmission.gear_stiffness_nm_rad}
+
+
+def encoder_blind_facts(st: Station, backend: str, hw=None) -> dict:
+    """T5's facts on the twin: not_run on a rigid twin; otherwise the loaded windup staircase and the twin's own stiffness."""
+    from .gear_windup import pendulum_windup, rack_windup  # noqa: PLC0415
+
+    gear = twin_gear(st, backend)
+    if gear is None:
+        return {"rigid_twin": True, "reason": RIGID_TWIN_T5}
+    if backend == "mujoco":
+        blind = rack_windup(st, _robot_config(st))
+    else:
+        blind = pendulum_windup(hw, bottom_rad=st.bottom_rad, gravity_nm=st.gravity_nm, cap_nm=st.cap_nm)
+    motor_per_output = blind["motor_per_output"]
+    blind["ratio_verified"] = motor_per_output is not None and abs(motor_per_output - 1.0) < 0.01
+    gap_half = blind["windup_gap_ci_half_rad"]
+    blind["gap_ci_half_arcmin"] = None if gap_half is None else math.degrees(gap_half) * 60.0
+    blind["twin_stiffness_nm_rad"] = gear["gear_stiffness_nm_rad"]
+    return blind
+
+
 class TwinSource:
     """Every gate measured on the twin. `faults`: gate ids whose injected fault is applied to the twin (a prefix limits it to a slot)."""
 
@@ -1795,19 +1838,10 @@ class TwinSource:
         gain_error = None
         blind = {}
         if gate == "S6":
-            from .gear_windup import pendulum_windup, rack_windup
-
             gravity = self.gravity(st)
             measured = next((m["value"] for m in gravity["measurements"] if m["name"] == "m*g*r"), None)
             gain_error = None if measured is None else 100.0 * (measured - st.gravity_nm) / st.gravity_nm
-            if self.backend == "mujoco":
-                blind = rack_windup(st, _robot_config(st))
-            else:
-                blind = pendulum_windup(self.plant(st).hw, bottom_rad=st.bottom_rad, gravity_nm=st.gravity_nm, cap_nm=st.cap_nm)
-            motor_per_output = blind["motor_per_output"]
-            blind["ratio_verified"] = motor_per_output is not None and abs(motor_per_output - 1.0) < 0.01
-            gap_half = blind["windup_gap_ci_half_rad"]
-            blind["gap_ci_half_arcmin"] = None if gap_half is None else math.degrees(gap_half) * 60.0
+            blind = encoder_blind_facts(st, self.backend, self.plant(st).hw)
         return {"floor": {"kind": "repeats", "repeats": len(real), "mrad": floor_mrad}, "twin_mrad": twin_mrad,
                 "encoder_blind": blind, "drive_gain_error_pct": gain_error}
 
