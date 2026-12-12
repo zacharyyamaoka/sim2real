@@ -1032,7 +1032,20 @@ FITTED_CAVEATS = {
     "S5": "driver_moteus' rack S5 excursion over all six installed stations' fitted twins on one simulated bus (the four servo slots' "
           "adopted November twins, the pendulums' twins of record); the board firmware is the board twin's, not a hardware measurement",
 }
-FITTED_SOURCE = {"S5": "sim2real.hardware.rack_servo_diagnostics.run_fitted_diagnostics (Codex)"}
+FITTED_CAVEATS["R2"] = ("homing is Codex's fitted S4 on the stops as frozen in station() (CAN 13's lower stop CAD-only, the sought upper "
+                        "measured), then one cold bring-up of this lane's: powered up at the frozen rest with a hidden encoder offset, "
+                        "homed by the deployment's plan, moved to the rest pose and held; the joint frame is checked against the "
+                        "simulation's truth, not a camera")
+FITTED_SOURCE = {"S5": "sim2real.hardware.rack_servo_diagnostics.run_fitted_diagnostics (Codex)",
+                 "R2": "sim2real.hardware.rack_servo_diagnostics.run_fitted_gate S4 (Codex), then fitted_r2_runner's cold bring-up to READY"}
+# R2 on the rack's servo slots (rack-r2-fitted, 2026-12-12): only the hardstop slots have a datum to home to. WHY the free slots stay
+# not_run: their deployment home is empty (Zach 2026-11-29: "anything can be the home"), so "READY from cold" has no criterion until he
+# sets one; scoring them pass would invent it.
+R2_FITTED_SLOTS = ("shoulder_hardstop", "wrist_hardstop")
+FREE_JOINT_R2 = "free joint: R2's READY needs Zach's criteria call on a datum-less home (open in his packet)"
+READY_HOLD_S = 2.0  # the rest pose held this long before READY is read
+READY_TOLERANCE_DEG = 1.0  # judge_ready's |joint - camera| bound, the pendulums' R2 criterion, for the frame and for the held pose
+R2_COLD_OFFSET_RAD = 1.0  # the hidden encoder offset at power-up: the board's frame is unknown until it homes
 JAM = "jam"  # "<slot>.S5.jam": that station clamped by simulated stops at its start, for every slot's S5 run (the jam is physical)
 
 # The pendulums' fitted models for S5's bus (their Station has no twin_json): the twins of record their Station.sources cite, and the
@@ -1124,6 +1137,81 @@ def fitted_s5_runner(pin: FittedTwinPin) -> Callable[..., Mapping[str, Any]]:
             stations = open_fitted_stations(stack, record, installs, jammed_slot=jammed_slot)
             return run_fitted_diagnostics(slot, record, installs, stations, overvoltage=overvoltage, jammed_slot=jammed_slot)
     return run
+
+
+def fitted_r2_runner(pin: FittedTwinPin) -> Callable[..., Mapping[str, Any]]:
+    """run(slot, st, *, moved) -> one hardstop slot's R2 answer: Codex's fitted S4 homing (run_fitted_gate: five cold starts on the
+    measured stop), then READY from cold on the same fitted plant (fitted_ready). `moved`: the sought stop moved 4 allocations (S4's
+    fault, in both). Its status: every measurement's (answer); its record_uuid is the homing's, for the caller's credit."""
+    from .rack_servo_diagnostics import run_fitted_gate  # noqa: PLC0415  (Codex's module, on the pinned tree only)
+
+    def run(slot: str, st: "Station", *, moved: bool = False) -> Mapping[str, Any]:
+        homing = dict(run_fitted_gate("S4", slot, st, fault="S4" if moved else None))
+        if homing.get("status") == "not_run":
+            return homing
+        ready = fitted_ready(slot, st, moved=moved)
+        rows = [dict(m, name=f"S4 homing: {m['name']}") for m in homing.get("measurements") or []] + ready["measurements"]
+        home_ev = dict(homing.get("evidence") or {})
+        return answer(rows, {"record_uuid": home_ev.get("record_uuid"), "homing": home_ev, "ready": ready["evidence"]})
+    return run
+
+
+def fitted_ready(slot: str, st: "Station", *, moved: bool = False) -> dict:
+    """READY from cold on a hardstop slot's fitted plant, built as Codex's run_fitted_gate builds it (station.twin_json at its adopted
+    rest, digest-checked; the board of record and its power config at adoption): powered up at the station's rest with a hidden encoder
+    offset (R2_COLD_OFFSET_RAD), homed by the deployment's own plan (config.homing.home), moved to the rest pose and held READY_HOLD_S.
+    READY = homed AND the joint frame agrees with the truth AND the link holds the rest pose, both within READY_TOLERANCE_DEG."""
+    from datetime import datetime  # noqa: PLC0415
+
+    from bam_rack_twin import pendulum_twin  # noqa: PLC0415  (the rack interpreter's, on the pinned tree only)
+    from bam_rack_twin.stations import LIVE_RECORD_PATH, load_stations  # noqa: PLC0415
+    from config.hardware import BY_JOINT  # noqa: PLC0415  (the deployment's own config)
+    from config.homing import HOMING, home, station_config  # noqa: PLC0415
+    from robot_msgs.control import HardwareInterface, JointCommandSequence, run_sequence  # noqa: PLC0415
+    from robot_msgs.control.helpers import hold, move_to, step, wait  # noqa: PLC0415
+    from robot_skills import homing_result  # noqa: PLC0415
+
+    from .mujoco import MujocoConfig  # noqa: PLC0415
+    from .rack_slot_twins import SLOT_TWINS  # noqa: PLC0415
+
+    installed, frozen, plan = BY_JOINT[slot], SLOT_TWINS[slot], HOMING[slot]
+    if plan is None or slot not in R2_FITTED_SLOTS:
+        raise ValueError(f"{slot}: no hardstop homing plan")
+    fit = Path(st.twin_json).read_bytes()
+    if hashlib.sha256(fit).hexdigest() != frozen["twin_json_sha256"]:
+        raise ValueError(f"{slot}: fitted model differs from its recorded digest")
+    board = next(b for b in load_stations(LIVE_RECORD_PATH) if b.can_id == st.can_id)
+    power = pendulum_twin.board_power_config(board.can_id, at_s=datetime.fromisoformat(frozen["adopted_utc"]).timestamp())
+    label, parameters = pendulum_twin.twin_parameters(board.can_id, json.loads(fit), board=board, bus_v=st.bus_supply_v,
+                                                      power_config=power, rest_rad=frozen["rest_board_rad"], trajectory_limits="none")
+    sign, offset = installed.board_sign, R2_COLD_OFFSET_RAD
+    # The truth's board frame as run_fitted_gate's homing has it: board = sign x joint + the hidden offset; the sought stop moved as
+    # its S4 fault moves it
+    board_side = int(plan.parameters["seek"][slot] * sign)
+    stops = sorted(sign * value + offset for value in st.stops_rad)
+    if moved:
+        stops[int(board_side > 0)] += board_side * 4 * st.stop_allocation_mrad / 1000.0
+    start = sign * st.rest_rad + offset
+    ready_plan = JointCommandSequence(name=f"{slot}: READY (the rest pose, held)", steps=[step(
+        "go to READY and hold it", move_to(slot, st.rest_rad, plan.parameters["seek_speed_rad_s"], installed.cap_nm),
+        hold(slot, installed.cap_nm), wait(READY_HOLD_S))])
+    backend = MujocoConfig(initial_rad=start, stops_rad=tuple(stops), pid=board.output_pid(), cap_nm=installed.cap_nm)
+    with HardwareInterface.from_robot_description(None, backend, config=station_config(slot), parameters=parameters) as hw:
+        homing = run_sequence(hw, home(slot))
+        homed = bool(homing_result(homing.result).homed) and homing.status == "done"
+        ready = run_sequence(hw, ready_plan) if homed else None
+        final = hw.read()
+    joint, truth = float(final.position[0]), sign * (float(final.truth.position[0]) - offset)
+    frame = abs(math.degrees(joint - truth)) if homed else None
+    held = abs(math.degrees(truth - st.rest_rad)) if ready is not None and ready.status == "done" else None
+    rows = [measurement("bring-up from cold: homed by the deployment's plan", homed),
+            measurement("READY: moved to the rest pose and held", None if ready is None else ready.status == "done"),
+            measurement("|joint - truth| after bring-up", frame, "deg", high=READY_TOLERANCE_DEG),
+            measurement(f"|link - rest pose| after a {READY_HOLD_S:g} s hold", held, "deg", high=READY_TOLERANCE_DEG)]
+    return answer(rows, {"start_board_rad": start, "hidden_offset_rad": offset, "stops_board_rad": stops, "moved_stop": moved,
+                         "rest_rad": st.rest_rad, "joint_rad": joint, "truth_joint_rad": truth, "homing_status": homing.status,
+                         "ready_status": None if ready is None else ready.status, "loaded_model": label, "model_source": st.twin_json,
+                         "fit_sha256": frozen["twin_json_sha256"], "cap_nm": installed.cap_nm, "hold_s": READY_HOLD_S})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -3258,6 +3346,37 @@ class PendulumAcceptance:
             return not_run(f"harness: {type(error).__name__}: {error}", slot=slot, **provisional)
         return judge_fitted(slot, gate, station(slot), installed_rack_units()[slot], answer_, pin)
 
+    def fitted_r2(self) -> tuple[dict[str, dict], dict[str, str]]:
+        """R2's servo slots on the twin: ({slot: credited answer} of the hardstop slots the pinned fitted twin brought up, {slot: why
+        not_run} of the rest). Without R2 in $SIM2REAL_FITTED_TWIN every servo slot keeps unmodelled_slots' reason (today's not_run)."""
+        unmodelled = self.unmodelled_slots()
+        pin = self.fitted_pin
+        if pin is None or "R2" not in pin.gates or isinstance(self.source, RackSource):
+            return {}, unmodelled
+        answers, why = {}, {}
+        provisional = {"provisional": pin.provisional} if pin.provisional else {}
+        contains, what = sim2real_contains(pin.sim2real_sha)
+        for slot, reason in unmodelled.items():
+            if slot not in R2_FITTED_SLOTS:
+                why[slot] = f"{slot} ({installed_rack_units()[slot]}): {FREE_JOINT_R2}" if slot in STATION_BUILDERS else reason
+                continue
+            if not contains:
+                why[slot] = (f"{slot}: the sim2real tree under test ({what}) does not contain the pinned {pin.sim2real_sha} cleanly: the "
+                             "fitted R2 is not the pinned one, so it answers nothing")
+                continue
+            try:
+                raw = dict(fitted_r2_runner(pin)(slot, station(slot), moved=f"{slot}.R2" in self.fitted_faults))
+            except Exception as error:  # noqa: BLE001  (a harness that cannot run says nothing about the station)
+                why[slot] = f"{slot}: harness: {type(error).__name__}: {error}"
+                continue
+            out = judge_fitted(slot, "R2", station(slot), installed_rack_units()[slot], raw, pin)
+            if out["status"] == "not_run":
+                why[slot] = f"{slot}: {out['evidence'].get('reason') or 'the fitted R2 did not run'}"
+                continue
+            out["evidence"] = {**out["evidence"], **provisional}
+            answers[slot] = out
+        return answers, why
+
     def unmodelled_slots(self, gate: str = "") -> dict[str, str]:
         """The rack's installed slots this driver has no station (no twin) for, each with why for `gate`. Empty off the rack."""
         if self.deployment.split("/")[0] != RACK:
@@ -3547,11 +3666,18 @@ class PendulumAcceptance:
                 rows.append((each, judge_ready(self.source.ready(each, cold=True, driver=self))))
             return grade(rows)
         def grade(rows):
-            return judge_rack_ready({station.slot: result for station, result in rows if result["status"] != "not_run"},
-                                    expected_units=installed_rack_units(),
-                                    without_twin=None if isinstance(self.source, RackSource) else self.unmodelled_slots(),
-                                    observed_units={s.slot: a["evidence"].get("observed_unit") if isinstance(self.source, RackSource)
-                                                    else s.unit for s, a in rows})
+            fitted, without = ({}, None) if isinstance(self.source, RackSource) else self.fitted_r2()
+            out = judge_rack_ready({**{station.slot: result for station, result in rows if result["status"] != "not_run"}, **fitted},
+                                   expected_units=installed_rack_units(), without_twin=without,
+                                   observed_units={**{s.slot: a["evidence"].get("observed_unit") if isinstance(self.source, RackSource)
+                                                      else s.unit for s, a in rows},
+                                                   # WHY the delegate's record_uuid: coverage credits it by the same full-uuid rule
+                                                   **{slot: a["evidence"].get("record_uuid") for slot, a in fitted.items()}})
+            pin = self.fitted_pin
+            if pin is not None and "R2" in pin.gates and not isinstance(self.source, RackSource):
+                out["evidence"]["fitted"] = {"sim2real": pin.sim2real_sha, "slots": sorted(fitted), "source": FITTED_SOURCE["R2"],
+                                             **({"provisional": pin.provisional} if pin.provisional else {})}
+            return out
         def rack():
             rows = [(each, self._gate_P2(each)) for each in self.stations.values()]
             if all(a["status"] == "not_run" for _, a in rows):

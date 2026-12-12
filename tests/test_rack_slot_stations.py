@@ -600,3 +600,17 @@ def test_an_r2_tree_without_the_pinned_commit_answers_nothing(monkeypatch):
     out = PA.driver("one-dof-test-rack", "twin").run_gate("R2")
     assert all(_rows(out)[slot]["status"] == "not_run" and PIN in _rows(out)[slot]["reason"] for slot in HARDSTOPS)
     assert calls == [] and out["status"] == "partial"
+
+
+def test_a_pinned_r2_without_codexs_module_reads_not_run_never_fail(monkeypatch):
+    """The coordinator (2026-12-12): main must not depend on rack_servo_diagnostics; without it a pinned R2 is today's not_run."""
+    import sys
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    monkeypatch.setenv("SIM2REAL_FITTED_TWIN", json.dumps({"sim2real_sha": PIN, "gates": ["R2"], "provisional": "p"}))
+    monkeypatch.setattr(PA, "sim2real_contains", lambda sha: (True, "the tree under test"))
+    monkeypatch.setitem(sys.modules, "sim2real.hardware.rack_servo_diagnostics", None)  # the module absent: its import raises
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("R2")
+    for slot in HARDSTOPS:
+        row = _rows(out)[slot]
+        assert row["status"] == "not_run" and "harness: ModuleNotFoundError" in row["reason"], row
+    assert out["status"] == "partial"
