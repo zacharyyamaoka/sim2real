@@ -147,35 +147,36 @@ def test_a_saved_receipt_answers_each_unit_without_measuring_again(tmp_path, mon
 
 
 def test_every_board_has_its_verified_estimator_and_a_board_without_one_would_read_not_run():
-    """The coordinator (2026-12-12): j1 / j2 / c1 use the encoder-split estimator, the GIM wrists and the claw the GIM
-    relative-encoder estimator (gim_encoder_fit.py 85113304...); every draw of every drive, seeds 0-13 (seed 8 is W3's failure)."""
+    """The coordinator (2026-12-12): j1 / j2 / c1 keep the encoder-split estimator over seeds 0-13; the GIM wrists and the claw
+    use the position-tapes method (motion_fit.py 345ee128..., replacing gim_encoder_fit.py) over seeds 0-17."""
     assert s6.ESTIMATOR_OF == {"j1": "encoder-split", "j2": "encoder-split", "c1": "encoder-split",
-                               "w1": "gim-relative-encoder", "w2": "gim-relative-encoder", "w3": "gim-relative-encoder",
-                               "claw": "gim-relative-encoder"}
-    assert tuple(s6.SEEDS) == tuple(range(14))
+                               "w1": "position-tapes", "w2": "position-tapes", "w3": "position-tapes", "claw": "position-tapes"}
+    assert tuple(s6.seeds_for("j1")) == tuple(range(14)) and tuple(s6.seeds_for("w3")) == tuple(range(18))
     gates = s6.not_run_unit_gates("w1")
     assert {g: v["status"] for g, v in gates.items()} == {"T1": "not_run", "T2": "not_run", "T5": "not_run", "T6": "not_run"}
     assert gates["T2"]["detail"] == s6.NO_ESTIMATOR and s6.s6_status(gates) == "not_run"
 
 
-def test_the_gim_reversal_tape_is_six_seconds_of_held_steps_and_the_fit_wants_four_tapes():
+def test_the_position_tapes_are_one_smooth_and_one_stepped_tape_and_the_integrator_is_built_from_its_hashed_source(tmp_path):
+    import hashlib
+    from types import SimpleNamespace
+
     import numpy as np
 
-    tape = s6.reversal_targets(1e-3, 8)
-    assert tape.shape == (6000,) and np.all(tape[:200] == 0.0) and np.max(np.abs(tape)) <= 0.45
-    assert np.array_equal(tape, s6.reversal_targets(1e-3, 8)) and not np.array_equal(tape, s6.reversal_targets(1e-3, 9))
-    with pytest.raises(ValueError, match="three smooth"):
-        s6.fit_tracking(object(), 1e-4, [{}] * 3)
-
-
-@pytest.mark.skipif(importlib.util.find_spec("bam_rack_twin") is None, reason="needs bam_rack_twin (drive_gain, backlash)")
-def test_claw_draw_3_fails_t2_on_the_board_only_reference_as_the_peers_refined_result_says():
-    """Independent oracle: the peer's refined-claw-0.json, seed 3: 1.5127x (> 1.5: a FAIL kept, never chased here)."""
-    row = s6.run_seed("claw", 3)
-    assert row["unit_gates"]["T2"]["status"] == "fail" and row["status"] == "fail"
-    assert row["unit_gates"]["T2"]["value"] == pytest.approx(1.5127, abs=0.005)
-    assert row["controls"]["T2-friction-x4"]["caught"] and row["controls"]["T2-friction-x4"]["reference"] == "board-only"
-    assert row["predictive_parameters"]["estimator"] == "gim-relative-encoder"
+    smooth, stepped = s6.motion_targets(SimpleNamespace(CONTROL_DT=1e-3), 8)
+    assert np.all(smooth[:200] == 0.0) and np.max(np.abs(smooth)) <= 0.8 and np.max(np.abs(np.diff(smooth))) < 0.05
+    assert np.max(np.abs(np.diff(stepped))) > 0.05  # the stepped tape's command jumps
+    again = s6.motion_targets(SimpleNamespace(CONTROL_DT=1e-3), 8)
+    assert np.array_equal(smooth, again[0]) and np.array_equal(stepped, again[1])
+    source = s6.INTEGRATOR_SOURCE.read_bytes()
+    assert hashlib.sha256(source).hexdigest() == s6.INTEGRATOR_SHA256 == (
+        "ecf87529a1f388486cf8f49a3de05a685ec493f3d00578662bfbfbd7c8ce26cb")
+    built = s6.build_integrator(tmp_path)
+    assert built.is_file() and s6.INTEGRATOR_SHA256[:12] in built.name
+    bad = tmp_path / "edited.c"
+    bad.write_bytes(source + b"\n")
+    with pytest.raises(ValueError, match="sha256"):
+        s6.build_integrator(tmp_path, source=bad)
 
 
 def test_a_board_with_not_run_draws_is_not_run_and_a_mixed_unit_is_partial_naming_the_unmeasured_drives():
@@ -227,3 +228,15 @@ def test_j2_draw_0_on_the_board_only_reference_matches_the_peers_cross_check():
     control = row["controls"]["T2-friction-x4"]
     assert control["caught"] and control["x_floor"] == pytest.approx(58.23, rel=0.02) and control["reference"] == "board-only"
     assert row["predictive_parameters"]["predictive_only"] and "stiffness_study" in row
+
+
+@pytest.mark.skipif(importlib.util.find_spec("bam_rack_twin") is None, reason="needs bam_rack_twin (drive_gain, backlash)")
+def test_w3_draw_8_passes_on_the_board_only_reference_as_the_peers_motion_result_says():
+    """Independent oracle: the peer's motion-w3-0.json, seed 8: 0.676x (it failed at 1.936x under gim_encoder_fit)."""
+    row = s6.run_seed("w3", 8)
+    assert row["unit_gates"]["T2"]["status"] == "pass" and row["status"] == "partial"
+    assert row["unit_gates"]["T2"]["value"] == pytest.approx(0.676, abs=0.01)
+    assert row["controls"]["T2-friction-x4"]["caught"] and row["controls"]["T2-friction-x4"]["reference"] == "board-only"
+    parameters = row["predictive_parameters"]
+    assert parameters["estimator"] == "position-tapes" and parameters["predictive_only"]
+    assert parameters["output_friction_nm"] > 0 and parameters["stock_replay_matched"] is True
