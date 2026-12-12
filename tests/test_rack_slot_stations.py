@@ -255,3 +255,39 @@ def test_the_fitted_evidence_carries_the_caveats(monkeypatch):
     robot = PA.driver("one-dof-test-rack", "twin")
     assert "CAD" in robot.run_gate("shoulder_hardstop.S4")["evidence"]["caveats"]
     assert "recorded sign" in robot.run_gate("wrist_free.S3")["evidence"]["caveats"]
+
+
+# ---- uuid credit: a full uuid is compared in full (the coordinator's bug report, 2026-12-12) ---------------------------------------
+# _credit_uuid / judge_board_twin credited 3beb3655-...-013b3 against the station's ...-013b2 because the first 8 hex matched.
+WRONG_TAIL = "3beb3655-8858-4efb-b8d9-88900e2013b3"
+
+
+@pytest.mark.parametrize("evidence, station_full, roster, credited", [
+    (FULL["shoulder_free"], FULL["shoulder_free"], "moteus:3beb3655", True),      # exact full
+    (WRONG_TAIL, FULL["shoulder_free"], "moteus:3beb3655", False),                # same prefix, different tail
+    ("3beb3655", FULL["shoulder_free"], "moteus:3beb3655", True),                 # 8 hex only, exact
+    ("3beb3656", FULL["shoulder_free"], "moteus:3beb3655", False),                # 8 hex only, different
+    (WRONG_TAIL, None, "moteus:3beb3655", True),                                  # nothing more than 8 hex on our side
+    (FULL["shoulder_free"], FULL["shoulder_free"], "moteus:2c4971e7", False),     # roster / station conflict
+    ("3beb3655", FULL["shoulder_free"], "moteus:2c4971e7", False),
+    (None, FULL["shoulder_free"], "moteus:3beb3655", False),
+])
+def test_the_uuid_credit_rule(evidence, station_full, roster, credited):
+    assert PA._credit_uuid(roster, station_full, evidence) is credited
+
+
+def test_a_fitted_gate_with_the_right_prefix_and_a_wrong_tail_fails(monkeypatch):
+    _fitted(monkeypatch, _answer("pass", WRONG_TAIL))
+    assert PA.driver("one-dof-test-rack", "twin").run_gate("shoulder_free.S3")["status"] == "fail"
+
+
+def test_a_board_twin_answer_with_the_right_prefix_and_a_wrong_tail_fails(monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+
+    class Board:
+        def run_gate(self, gate_id):
+            uuid = WRONG_TAIL if gate_id.startswith("shoulder_free") else FULL[gate_id.split(".")[0]]
+            return {"status": "pass", "measurements": [PA.measurement("stub", True)], "evidence": {"record_uuid": uuid}}
+    robot = PA.driver("one-dof-test-rack", "twin", board_twin=Board())
+    assert robot.run_gate("shoulder_free.S1")["status"] == "fail"
+    assert robot.run_gate("wrist_free.S1")["status"] == "pass"  # its exact full uuid
