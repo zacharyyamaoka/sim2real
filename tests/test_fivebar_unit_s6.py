@@ -138,6 +138,8 @@ def test_one_wrist_draw_end_to_end_is_partial_with_its_friction_control_caught_a
     assert row["status"] == "partial", row["unit_gates"]
     assert row["unit_gates"]["T5"]["status"] == "not_run" and row["unit_gates"]["T2"]["status"] == "pass"
     assert row["unit_gates"]["T6"]["status"] == "not_run" and abs(row["t6_study"]["drive_gain_error_pct"]) < 5.0
+    assert row["torque_scale"]["used"] == 1.0 and row["torque_scale"]["virtual_mass"] != 1.0
+    assert row["virtual_calibration_study"]["unit_gates"]["T2"]["status"] == "pass"
     assert list(row["controls"]) == ["T2-friction-x4"] and row["controls"]["T2-friction-x4"]["caught"]
     study = row["stiffness_study"]
     assert study["T5-no-load"]["caught"] and study["truth_check"]["planted_inside_ci"]
@@ -154,3 +156,21 @@ def test_a_saved_receipt_answers_each_unit_without_measuring_again(tmp_path, mon
     assert answer["evidence"]["dev_pkgs_commit"] == "abc123" and answer["evidence"]["measured_drives"] == ["w1", "w2", "w3"]
     assert s6.answer_from(path, ("j1", "j2"))["status"] == "not_run"
     assert s6.save_receipt(boards, [0], tmp_path) != path  # versioned, never overwritten
+
+
+def test_t1_t2_run_on_the_boards_nominal_kt_never_on_the_virtual_mass_calibration():
+    """The coordinator (2026-12-12): T1 / T2's replays may use only the torque scale the real cell can know without a load
+    fixture: the board's own Kt (8.27 / Kv, written by its calibration), i.e. scale 1.0; the virtual-mass fit is a study."""
+    from types import SimpleNamespace
+
+    calls = []
+
+    def measure_t6(truth, seed, *, correct=True):
+        calls.append((truth, seed, correct))
+        return {"written_torque_scale": 1.07, "drive_gain_error_pct": 0.1, "raw": {"rack_error_pct": 7.0}}
+
+    module = SimpleNamespace(measure_t6=measure_t6)
+    s6.use_nominal_kt(module)
+    t6 = module.measure_t6("truth", 3)
+    assert t6["written_torque_scale"] == s6.NOMINAL_TORQUE_SCALE == 1.0
+    assert t6["virtual_mass_torque_scale"] == 1.07 and t6["drive_gain_error_pct"] == 0.1 and calls == [("truth", 3, True)]
