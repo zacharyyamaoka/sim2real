@@ -1,0 +1,1 @@
+CAN16 calibration now requires a fresh observation before reporting READY and checks that archived command tapes came from distinct matching runs. Use `encoder-replay MEASUREMENTS --publish` for encoder-only bench evidence. Virtual camera and weighed-mass studies stay in the experiment archive.

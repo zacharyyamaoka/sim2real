@@ -22,12 +22,12 @@ What it does, per independently perturbed plant (``--seeds``):
 WHY a hidden two-inertia plant and not the stock MuJoCo bench (traj_integration_tests' MjcfEngine): the stock bench is one rigid
 inertia with Coulomb friction, so it has no gear gap, no compliance and no drive-gain error, which are exactly what T5 / T6 measure. The
 truth (``Truth``) is drawn per seed around the deployment's description and is used by the plant and by the independent scorer; every calibration step
-sees the board's encoder, the board's reported torque and a noisy camera, as on the bench.
+uses the simulated board encoder, reported torque and virtual output camera. The as-built bench has no output camera of record.
 
 WHY provisional (the Servo M2 lane's brief, 2026-12-10): a simulation can show that the procedure and the fits recover a planted truth;
 it cannot score physical fidelity (whether the real CAN 16 gearbox looks like this plant). The receipts say so, the archive check scores
 the real CAN 16 tapes where they support a gate, and nothing here writes ~/.local/share/robot_acceptance{,_twin}/*/latest.json.
-CAN 16 has no stop allocation of record (cards/servo_gates.STOP_ALLOCATION_MRAD); 10 mrad is assumed here, the 10:1 wrist servos' value.
+CAN 16 has no stop allocation of record (cards/servo_gates.STOP_ALLOCATION_MRAD). Its nominal S4 result stays partial.
 """
 
 from __future__ import annotations
@@ -224,20 +224,38 @@ def boot_plan(record: ReadyRecord | None, boot_stamp: int, *, trust_stale: bool 
     return ["pick_turn"]
 
 
+def camera_frames_from_hold(log: Mapping[str, np.ndarray], start: float, end: float) -> bool:
+    # WHY: a frame replayed from one rotor sector away can agree exactly with the single-turn encoder.
+    times = log["cam_t"]
+    return (times.size > 0 and times.shape == log["cam"].shape and
+            start <= times[0] and times[-1] <= end and bool(np.all(np.diff(times) > 0)))
+
+
 def camera_dwell(plant: Plant, q_joint: float, zero: float, *, approach: float, seconds: float = 1.0) -> tuple[float, float]:
     """(encoder joint, camera) means at a hold reached from ``approach`` side (+1 from below), the first 0.4 s dropped."""
     plant.move(plant.raw() - zero, q_joint - approach * 0.15, 1.0, zero=zero)
     plant.move(q_joint - approach * 0.15, q_joint, 0.3, zero=zero)
+    start = plant.t
     log = plant.hold(q_joint, seconds, zero=zero)
+    if not camera_frames_from_hold(log, start, plant.t):
+        return math.nan, math.nan
     keep = log["cam_t"] >= log["t"][0] + 0.4
+    if not np.any(keep):
+        return math.nan, math.nan
     return float(np.mean(log["q"][int(0.4 / CONTROL_DT):])), float(np.mean(log["cam"][keep]))
 
 
-def reference_observation(plant: Plant, record: ReadyRecord | None) -> str:
+def reference_observation(plant: Plant, record: ReadyRecord | None, *, same_boot: bool = False) -> str:
     """Compare stationary independent output angle, single-turn phase and the unwrapped cached frame."""
     if record is None:
         return "missing"
+    boot = plant.boot_stamp()
+    if same_boot and record.boot != boot:
+        return "boot changed"
     raw, camera, rotor = plant.raw(), plant.camera(), plant.rotor_abs()
+    # WHY: a stationary power cut can leave all three angles plausible while invalidating the saved frame.
+    if plant.boot_stamp() != boot:
+        return "boot changed"
     samples = (raw, camera, rotor, record.zero, record.origin_rad)
     if not all(value is not None and math.isfinite(value) for value in samples):
         return "missing"
@@ -252,25 +270,42 @@ def reference_observation(plant: Plant, record: ReadyRecord | None) -> str:
     return "valid" if round(difference / SECTOR_RAD) == 0 else "wrong turn"
 
 
+def _confirm_ready(plant: Plant, candidate: ReadyRecord, detail: dict[str, Any]) -> tuple[ReadyRecord | None, dict[str, Any]]:
+    # WHY: a validly timed camera clip shifted by one output sector agrees exactly with the single-turn encoder.
+    # Check the recovered frame against a fresh stationary observation before returning READY to the caller.
+    observation = reference_observation(plant, candidate, same_boot=True)
+    if observation != "valid":
+        return None, {**detail, "refused": f"recovered home: {observation}"}
+    return candidate, detail
+
+
 def run_plan(plant: Plant, plan: Sequence[str], record: ReadyRecord | None) -> tuple[ReadyRecord | None, dict[str, Any]]:
     """Execute a boot plan on the plant's sensors only; returns the new READY record (None: refused) and what it did."""
+    plan = list(plan)
+    # WHY: only an explicit re-reference requests the moving dwell sequence.
+    if plan not in ([], ["pick_turn"], ["re_reference"]):
+        return None, {"plan": plan, "moved": False, "refused": "unknown boot plan"}
     if record is not None and not all(value is not None and math.isfinite(value) for value in (record.zero, record.origin_rad)) and plan != ["re_reference"]:
         return None, {"plan": plan, "refused": "cached reference is not finite"}
     if not plan:
-        observation = reference_observation(plant, record)
+        observation = reference_observation(plant, record, same_boot=True)
         if observation != "valid":
             return None, {"plan": [], "moved": False, "refused": f"cached home: {observation}"}
         return record, {"plan": [], "moved": False}
     # A power cycle resets the encoder frame. All samples behind a READY record must share its boot.
     boot = plant.boot_stamp()
     if plan == ["pick_turn"]:
-        assert record is not None
+        if record is None:
+            return None, {"plan": plan, "moved": False, "refused": "missing turn reference"}
         start = plant.raw()
         if not math.isfinite(start):
             return None, {"plan": plan, "refused": "missing encoder reading before hold"}
+        hold_start = plant.t
         log = plant.hold(start, 0.6, zero=0.0)
+        if not camera_frames_from_hold(log, hold_start, plant.t):
+            return None, {"plan": plan, "refused": "invalid camera timestamps during hold"}
         samples = log["cam"][-6:]
-        if len(samples) == 0 or not np.all(np.isfinite(samples)):
+        if not np.all(np.isfinite(samples)):
             return None, {"plan": plan, "refused": "missing camera reading during hold"}
         cam = float(np.mean(samples))
         rotor = plant.rotor_abs()
@@ -288,8 +323,8 @@ def run_plan(plant: Plant, plan: Sequence[str], record: ReadyRecord | None) -> t
         zero = raw - joint
         if plant.boot_stamp() != boot:
             return None, {"plan": plan, "refused": "boot changed during turn selection"}
-        return ReadyRecord(boot, zero, record.origin_rad), {"plan": plan, "turn": best, "residual_rad": errors[best],
-                                                                          "moved": False}
+        return _confirm_ready(plant, ReadyRecord(boot, zero, record.origin_rad),
+                              {"plan": plan, "turn": best, "residual_rad": errors[best], "moved": False})
     # re_reference: the joint frame from camera dwells approached from both sides (the gear gap cancels in their mean)
     raw, camera = plant.raw(), plant.camera()
     if any(value is None or not math.isfinite(value) for value in (raw, camera)):
@@ -300,7 +335,10 @@ def run_plan(plant: Plant, plan: Sequence[str], record: ReadyRecord | None) -> t
         for approach in (+1.0, -1.0):
             if plant.boot_stamp() != boot:
                 return None, {"plan": plan, "refused": "boot changed during reference dwells"}
-            rows.append(camera_dwell(plant, q, zero, approach=approach))
+            dwell = camera_dwell(plant, q, zero, approach=approach)
+            if not all(map(math.isfinite, dwell)):
+                return None, {"plan": plan, "refused": "missing dwell or encoder reference"}
+            rows.append(dwell)
     offset = float(np.mean([enc - cam for enc, cam in rows]))
     zero += offset
     joint = plant.raw() - zero
@@ -309,8 +347,8 @@ def run_plan(plant: Plant, plan: Sequence[str], record: ReadyRecord | None) -> t
         return None, {"plan": plan, "refused": "missing dwell or encoder reference"}
     if plant.boot_stamp() != boot:
         return None, {"plan": plan, "refused": "boot changed during reference dwells"}
-    return ReadyRecord(boot, zero, origin), {"plan": plan, "dwells": len(rows), "moved": True,
-                                                           "offset_rad": offset}
+    return _confirm_ready(plant, ReadyRecord(boot, zero, origin),
+                          {"plan": plan, "dwells": len(rows), "moved": True, "offset_rad": offset})
 
 
 def boots(truth: Truth, seed: int, *, sequence: str = "WCCWLCCWCCLC", trust_stale: bool = False) -> dict[str, Any]:
@@ -678,6 +716,21 @@ def truth_check(truth: Truth, params: TwinParams, t5: Mapping[str, Any], t6: Map
 
 
 # =========================================================================== the archive: the real CAN 16 tapes
+def _same_bench_commands(reference, trace, *, regenerated: bool) -> bool:
+    if not np.array_equal(reference.t, trace.t):
+        return False
+    for key in ("q_target", "qd_target", "qdd_target", "tau_ff"):
+        sent, replayed = getattr(reference, key), getattr(trace, key)
+        if not np.all(np.isfinite(sent)) or not np.all(np.isfinite(replayed)):
+            return False
+        # WHY: the July physical replays used the identical tape. Regenerating the sim tape on a later
+        # math runtime changes cancellation near zero by a few rounding units of the channel's scale.
+        tolerance = 32 * np.finfo(float).eps * np.max(np.abs(sent)) if regenerated else 0.0
+        if not np.allclose(sent, replayed, atol=tolerance, rtol=0):
+            return False
+    return True
+
+
 def archive_check(root: Path = ARCHIVE_TAPES) -> dict[str, Any]:
     """What the real Jul 28 tapes can grade: T1 (two identical plays of each tape: below the 5-repeat minimum) and T2 of the stock MuJoCo
     twin (the 2026-12-10 servo-roadmap sim bundle) over the real pair floor, which is a proxy floor (2 repeats), so partial at best."""
@@ -696,12 +749,41 @@ def archive_check(root: Path = ARCHIVE_TAPES) -> dict[str, Any]:
         except (OSError, FileNotFoundError, KeyError) as error:
             rows.append({"tape": tape_name, "refused": str(error)})
             continue
+        def same_play(trace, environment):
+            return (trace.trajectory_name == tape_name and trace.environment == environment and not trace.aborted
+                    and trace.control_mode == "ff_fb" and a.meta.get("pid") and trace.meta.get("pid") == a.meta["pid"]
+                    and (environment == "sim" or trace.meta.get("can_id") == CAN_ID)
+                    and np.all(np.isfinite(trace.q_meas))
+                    and _same_bench_commands(a, trace, regenerated=environment == "sim"))
+
+        if not (same_play(a, "real") and same_play(b, "real") and same_play(sim, "sim")):
+            rows.append({"tape": tape_name, "refused": "station, commands, controller, or completed observations differ"})
+            continue
+        if not a.started_at or not b.started_at or a.started_at == b.started_at:
+            rows.append({"tape": tape_name, "refused": "two distinct physical execution times required"})
+            continue
         floor = 1000.0 * float(sim_real_rms_rad(a, b))
         twin = 1000.0 * float(np.median([sim_real_rms_rad(sim, a), sim_real_rms_rad(sim, b)]))
+        if floor <= 0 or not math.isfinite(floor):
+            rows.append({"tape": tape_name, "real_pair_floor_mrad": floor, "stock_twin_mrad": twin,
+                         "refused": "the pair provides no positive finite floor for a fidelity ratio"})
+            continue
         gates = {g.id: g for g in evaluate({"floor": {"kind": "pair", "repeats": 2, "mrad": floor}, "twin_mrad": twin}, SERVO,
                                            allocation_mrad=ALLOCATION_MRAD)}
-        rows.append({"tape": tape_name, "real_pair_floor_mrad": floor, "stock_twin_mrad": twin, "ratio": twin / floor,
-                     "T1": gates["T1"].status, "T2": gates["T2"].status})
+        row = {"tape": tape_name, "real_pair_floor_mrad": floor, "stock_twin_mrad": twin, "ratio": twin / floor,
+               "T1": gates["T1"].status, "T2": gates["T2"].status}
+        # The shakeout includes a third gentle step. Keep the historical two-run metric comparable.
+        if (root / "hw_shakeout" / f"{name}.npz").is_file():
+            extra = RunTrace.load(root / "hw_shakeout", name)
+            trials = [a, b, extra]
+            if same_play(extra, "real") and extra.started_at and extra.started_at not in (a.started_at, b.started_at):
+                score = replay_score(sim.q_meas, np.stack([r.q_meas for r in trials]))
+                row["matched_archive_replays"] = {
+                    "bundles": [*REAL_BUNDLES, "hw_shakeout"], "started_at": [r.started_at for r in trials],
+                    "start_position_rad": [r.meta.get("start_position_rad") for r in trials],
+                    "floor": score["floor"], "twin_mrad": score["twin_mrad"],
+                    "T1": next(g.status for g in evaluate(score, SERVO, allocation_mrad=ALLOCATION_MRAD) if g.id == "T1")}
+        rows.append(row)
     return {"source": f"{root} ({', '.join(REAL_BUNDLES)} real; {STOCK_SIM_BUNDLE} stock MuJoCo twin), ff_fb tapes",
             "rows": rows, "T5": "not_run: no output-side camera dwells or staircase on the real tapes",
             "T6": "not_run: no known-mass sweeps of CAN 16 on record"}
@@ -748,6 +830,34 @@ def receipt(seeds: Sequence[int], faults: Sequence[str] = (), *, with_archive: b
     }
 
 
+def encoder_replay_receipt(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Score the bench encoder experiment separately from the virtual fixture study."""
+    from ..cards.servo_gates import SERVO, UNIT_GATES
+    from ..metrics.servo_gates import evaluate
+
+    seeds = [row["seed"] for row in rows]
+    if not seeds or len(set(seeds)) != len(seeds):
+        raise ValueError("expected distinct nonempty replay seeds")
+    trials = []
+    for row in rows:
+        floor, error = row["floor"], row["twin_mrad"]
+        if not (math.isfinite(floor["mrad"]) and floor["mrad"] > 0 and math.isfinite(error) and error >= 0):
+            raise ValueError("invalid measured replay error or repeat floor")
+        facts = {"floor": floor, "twin_mrad": error}
+        gates = {g.id: g.status for g in evaluate(facts, SERVO, allocation_mrad=None) if g.id in UNIT_GATES}
+        trials.append({"seed": row["seed"], **facts, **gates})
+    status = "fail" if any("fail" in (r["T1"], r["T2"]) for r in trials) else "partial"
+    stamp = time.strftime("%Y-%m-%dT%H-%M-%S", time.gmtime()) + f".{int(time.time() * 1e6) % 1_000_000:06d}Z"
+    evidence = {"provisional": True, "simulated": True, "per_seed": trials, "observer": "board encoder"}
+    return {"schema": "robot_acceptance/1", "deployment": DEPLOYMENT, "rung": "servo", "model": "servo",
+            "mode": "twin", "stamp": stamp, "verdict": "red", "provisional": True, "faults": [], "seeds": seeds,
+            "producer": "sim2real.hardware.bench_rotor_m2", "protocol": "encoder_replay",
+            "counts": {s: int(status == s) for s in ("pass", "fail", "partial", "not_run")},
+            "gates": [{"id": "S6", "subject": DEPLOYMENT, "stage": "performance", "title": "Unit twin gates T1 T2 T5 T6 pass",
+                       "status": status, "evidence": evidence}],
+            "disclosure": "Board-relative zero and nominal torque scale. T5 requires output-side evidence and T6 an independent torque reference."}
+
+
 def save(result: Mapping[str, Any], root: Path = RECEIPTS) -> Path:
     """One versioned file per run (``<stamp>[-fault-X].json``), never latest.json: other lanes own the deployment's latest records."""
     root.mkdir(parents=True, exist_ok=True)
@@ -761,6 +871,8 @@ def publish(result: Mapping[str, Any], root: Path = TWIN_RESULTS) -> Path:
     fault run (Servo M2 lane brief, 2026-12-10): other lanes own the deployment's latest records, and a mutation run is not the robot's."""
     if result["faults"]:
         raise ValueError("fault runs are controls: they stay in the archive receipts, never in robot_acceptance_twin")
+    if result.get("protocol") != "encoder_replay":
+        raise ValueError("virtual fixture study belongs in archive receipts only")
     root.mkdir(parents=True, exist_ok=True)
     path = root / f"{result['stamp']}.json"
     if path.exists():
@@ -789,8 +901,28 @@ def _main(argv: list[str] | None = None) -> int:
     run.add_argument("--fault", action="append", default=[], help="S4 (stale boot record trusted), S6 (no identification), T6 (no scale)")
     run.add_argument("--no-archive", action="store_true")
     run.add_argument("--no-save", action="store_true")
-    run.add_argument("--publish", action="store_true", help="also write the nominal receipt to robot_acceptance_twin (versioned, no faults)")
+    run.add_argument("--publish", action="store_true", help="use encoder-replay MEASUREMENTS --publish for a bench receipt")
+    replay = sub.add_parser("encoder-replay", help="score fixture-free bench replay measurements")
+    replay.add_argument("measurements", type=Path)
+    replay.add_argument("--publish", action="store_true")
     args = parser.parse_args(argv)
+    if args.verb == "encoder-replay":
+        import hashlib
+
+        raw = args.measurements.read_bytes()
+        experiment = json.loads(raw)
+        if (experiment["deployment"] != DEPLOYMENT or experiment["protocol"] != "encoder_replay"
+                or experiment["camera"] != "disconnected" or experiment["mass_attached"] is not False):
+            parser.error("expected CAN16 bench replay with the output camera disconnected and no attached mass")
+        result = encoder_replay_receipt(experiment["per_seed"])
+        result["measurements_sha256"] = hashlib.sha256(raw).hexdigest()
+        result["source"] = experiment["source"]
+        print(save(result))
+        if args.publish:
+            print(publish(result))
+        return 0
+    if args.publish:
+        parser.error("publish fixture-free results with encoder-replay; run saves the virtual fixture study")
     result = receipt([int(s) for s in args.seeds.split(",") if s], args.fault, with_archive=not args.no_archive)
     for row in result["per_seed"]:
         s4, s6 = row["S4"], row["S6"]
