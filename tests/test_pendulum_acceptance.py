@@ -1624,3 +1624,33 @@ def test_the_board_twins_timeout_partial_and_not_run_are_carried_unchanged(slot,
     assert s1["status"] == "partial" and s1["evidence"]["reason"] == "timeout after the uuid answered"
     assert s2["status"] == "not_run" and s2["evidence"]["reason"] == "config read timed out"
     assert len(s2["measurements"]) == 16 and {m["outcome"] for m in s2["measurements"]} == {"not_run"}
+
+
+# driver_moteus 3cb60ef (rack-stray-reply, 2026-12-12): a stray reply on a free CAN id is charged to the station whose uuid it
+# carries (`misaddressed_onto_free_can_<id>`), the bus keeps `bus_unidentified_replies_on_free_can_<id>`; the old
+# `replies_to_free_can_<id>` rows are gone. The writer carries the new rows and the charge unchanged, and an address fault on one
+# slot turns only that slot red.
+def _stray(misaddressed):
+    def answers(gate_id):
+        slot = gate_id.split(".")[0]
+        replies = [{"id": 16, "uuid": f"{ROSTER[misaddressed]}-full", "charged_to": misaddressed}]
+        mine = slot == misaddressed
+        rows = [PA.measurement("answered_on_can_id", not mine),
+                PA.measurement("misaddressed_onto_free_can_16", 1 if mine else 0, high=0),
+                PA.measurement("bus_unidentified_replies_on_free_can_16", 0, high=0)]
+        return {"status": "fail" if mine else "pass", "measurements": rows,
+                "evidence": {"record_uuid": ROSTER[slot], "free_can_replies": replies, "stray_reply_ids": None if mine else [16]}}
+    return answers
+
+
+@pytest.mark.parametrize("misaddressed", list(ROSTER))
+def test_the_stray_reply_rows_are_carried_and_charge_only_the_misaddressed_slot(misaddressed, monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    robot, _ = _rack_with(_stray(misaddressed))
+    for slot in ROSTER:
+        out = robot.run_gate(f"{slot}.S1")
+        names = [m["name"] for m in out["measurements"]]
+        assert "misaddressed_onto_free_can_16" in names and "bus_unidentified_replies_on_free_can_16" in names
+        assert not any(n.startswith("replies_to_free_can_") for n in names)
+        assert out["evidence"]["free_can_replies"] == [{"id": 16, "uuid": f"{ROSTER[misaddressed]}-full", "charged_to": misaddressed}]
+        assert out["status"] == ("fail" if slot == misaddressed else "pass"), (slot, out)
