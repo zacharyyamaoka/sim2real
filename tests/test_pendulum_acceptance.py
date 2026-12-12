@@ -1237,6 +1237,8 @@ def test_the_can15_s3_track_step_runs_a_frozen_copy_of_tools_camera_track():
 # 11's uuid e68d08fb, and the three S3 "fails" were CAN 11 re-stepped to where it already stood (~0 rad of motion). Those four slots
 # joined the rack roster in deployment-db 367d150 (2026-12-11); sim2real has no twin of them.
 _SERVO_SLOTS = ("shoulder_free", "shoulder_hardstop", "wrist_free", "wrist_hardstop")
+NO_MECHANICAL_TWIN = "no fitted mechanical twin of this station"
+BOARD_TWIN_PENDING = "awaiting board twin (driver_moteus RackTwinAcceptance)"
 
 
 @pytest.mark.parametrize("backend", ["twin", "rack"])
@@ -1244,10 +1246,14 @@ _SERVO_SLOTS = ("shoulder_free", "shoulder_hardstop", "wrist_free", "wrist_hards
 def test_a_rack_slot_without_a_station_reads_not_run_never_another_stations_answer(slot, backend, monkeypatch):
     monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
     robot = PA.driver("one-dof-test-rack", backend)
-    for gate in ("S1", "S2", "S3", "S4"):
+    for gate in ("S1", "S2", "S3", "S4", "S5", "S6"):
         out = robot.run_gate(f"{slot}.{gate}")
         assert out["status"] == "not_run", (slot, gate, out)
-        assert slot in out["evidence"]["reason"] and "no twin" in out["evidence"]["reason"]
+        # WHY two wordings (the coordinator's contract with Codex and bam_roadmap 15f9be8, 2026-12-11): the board gates await
+        # driver_moteus' board twin; the mechanical gates have no fitted twin. "no twin of this station" voids a station's older
+        # twin results in the roadmap scorer, so it is never written
+        want = BOARD_TWIN_PENDING if gate in ("S1", "S2", "S5") else NO_MECHANICAL_TWIN
+        assert slot in out["evidence"]["reason"] and want in out["evidence"]["reason"], (gate, out["evidence"]["reason"])
         assert "e68d08fb" not in json.dumps(out) and "3d5b7053" not in json.dumps(out)
 
 
@@ -1259,7 +1265,7 @@ def test_the_rack_twin_r2_reads_stations_without_a_twin_not_run_and_never_passes
     for slot in ("shoulder_pendulum", "wrist_pendulum"):
         assert slots[slot]["status"] == "pass" and slots[slot]["has_evidence"]
     for slot in _SERVO_SLOTS:
-        assert slots[slot]["status"] == "not_run" and "no twin" in slots[slot]["reason"]
+        assert slots[slot]["status"] == "not_run" and NO_MECHANICAL_TWIN in slots[slot]["reason"]
         outcomes = [m["outcome"] for m in nominal["measurements"] if m["name"].startswith(f"{slot}:")]
         assert outcomes and set(outcomes) == {"not_run"}
     assert nominal["status"] == "partial"  # four stations unmeasured: never a pass
@@ -1316,7 +1322,7 @@ def test_the_rack_twin_r3_reads_stations_without_a_twin_not_run_and_its_fault_st
     slots = nominal["evidence"]["slots"]
     assert set(slots) == {"shoulder_pendulum", "wrist_pendulum", *_SERVO_SLOTS}  # no station dropped from the gate
     for slot in _SERVO_SLOTS:
-        assert "no twin" in slots[slot]["reason"]
+        assert NO_MECHANICAL_TWIN in slots[slot]["reason"]
         outcomes = [m["outcome"] for m in nominal["measurements"] if m["name"].startswith(f"{slot}:")]
         assert outcomes and set(outcomes) == {"not_run"}
     for slot in ("shoulder_pendulum", "wrist_pendulum"):
@@ -1344,3 +1350,15 @@ def test_the_real_rack_r3_still_fails_closed_on_a_missing_station():
     run = dict(t=[0., 1., 2.], q=[0., 0.1, 0.2], voltage=[24., 25., 25.], reason="complete")
     traces = {"a": [{**run, "time_factor": s} for s in PA.SPEEDS], "b": []}
     assert PA.judge_shared_bus(st, traces, expected_units=units, observed_units=units)["status"] == "fail"
+
+
+def test_no_rack_twin_receipt_says_no_twin_of_this_station(monkeypatch):
+    """bam_roadmap 15f9be8 voids every older twin result of a station whose newer receipt says "no twin of this station"."""
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    robot = PA.driver("one-dof-test-rack", "twin")
+    result = run_acceptance_test(("one-dof-test-rack", "pendulum_rack"), robot=robot, save=False)
+    text = json.dumps([[g.id, g.status, g.evidence, list(g.measurements)] for g in result.gates])
+    assert "no twin of this station" not in text
+    assert NO_MECHANICAL_TWIN in text and BOARD_TWIN_PENDING in text
+    direct = json.dumps([robot.run_gate(g) for g in ("R2", "R3", *(f"{s}.{x}" for s in _SERVO_SLOTS for x in PA.FAULTS if x[0] == "S"))])
+    assert "no twin of this station" not in direct
