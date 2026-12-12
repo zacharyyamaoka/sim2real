@@ -19,7 +19,8 @@ WHY T5 reads not_run and S6 partial at best (the roadmap coordinator's ruling, 2
 judged only against what the REAL cell can measure, and neither the pilot cell nor North Shore's design has an output-observing
 camera per joint or a weighed load fixture (REAL_CELL_FIXTURES). The recipe still measures the windup stiffness on the twin
 (twist encoder - camera against a weighed mass's load); that is kept as a STUDY in every row (``stiffness_study``) and in
-docs/fivebar-unit-s6-stiffness-study.md, never as gate evidence.
+docs/fivebar-unit-s6-stiffness-study.md, never as gate evidence. T6 (known-mass drive gain) uses the same virtual weighed mass,
+so it reads not_run too (NO_REAL_T6) and its numbers live in each row's ``t6_study``.
 
 The must-fail control, per board, every seed, on that board's own drive (robot_skills slot_credit: a slot is credited only with
 a caught control on one of its drives):
@@ -84,6 +85,9 @@ FRICTION_FAULT = 4.0
 # against an output-observing camera per joint and loads it with a weighed mass; neither real cell has either. A cell gets
 # T5 back only when BOTH are named here, from its own records.
 NO_REAL_T5 = "no output observation / load fixture on the real cell"
+# WHY T6 too (the coordinator, 2026-12-12): its known-mass drive gain goes through the same virtual weighed mass; T1 / T2 with
+# the friction control carry what is real. bench_rotor_m2 (CAN 16) still credits T6 through its virtual mass: its owners decide.
+NO_REAL_T6 = "no load fixture on the real cell"
 REAL_CELL_FIXTURES = {
     "bam_fb_pilot_nov_28_2026": {
         "output_observation": None, "load_fixture": None,
@@ -104,26 +108,35 @@ def real_t5(cell: str = "bam_fb_pilot_nov_28_2026") -> bool:
     return bool(fixtures.get("output_observation") and fixtures.get("load_fixture"))
 
 
+def real_t6(cell: str = "bam_fb_pilot_nov_28_2026") -> bool:
+    return bool((REAL_CELL_FIXTURES.get(cell) or {}).get("load_fixture"))
+
+
 def gate_unit_gates(facts: Mapping[str, Any], *, cell: str = "bam_fb_pilot_nov_28_2026") -> dict[str, dict[str, Any]]:
     """S6's unit gates on ``facts`` as the real cell can judge them: T5 not_run with NO_REAL_T5 unless the cell has both fixtures."""
     from ..cards.servo_gates import SERVO, UNIT_GATES  # noqa: PLC0415
     from ..metrics.servo_gates import evaluate  # noqa: PLC0415
 
-    judged_facts = dict(facts) if real_t5(cell) else {k: v for k, v in facts.items() if k != "encoder_blind"}
+    dropped = ({"encoder_blind"} if not real_t5(cell) else set()) | ({"drive_gain_error_pct"} if not real_t6(cell) else set())
+    judged_facts = {k: v for k, v in facts.items() if k not in dropped}
     gates = {g.id: g for g in evaluate(judged_facts, SERVO, allocation_mrad=None)}
     out = {gid: {"status": gates[gid].status, "value": gates[gid].value, "target": str(gates[gid].target), "detail": gates[gid].detail}
            for gid in UNIT_GATES}
     if not real_t5(cell):
         out["T5"]["detail"] = NO_REAL_T5
+    if not real_t6(cell):
+        out["T6"]["detail"] = NO_REAL_T6
     return out
 
 
 def s6_status(gates: Mapping[str, Mapping[str, Any]]) -> str:
-    """pass when T1 T2 T5 T6 pass; partial when T5 alone is not_run and the rest pass (the pendulum's rule); else fail."""
+    """pass when T1 T2 T5 T6 pass; partial when only T5 / T6 are not_run (no fixture on the real cell) and the rest pass (the
+    pendulum's rule); else fail."""
     statuses = {gid: gate["status"] for gid, gate in gates.items()}
     if all(s == "pass" for s in statuses.values()):
         return "pass"
-    if statuses.get("T5") == "not_run" and all(s == "pass" for g, s in statuses.items() if g != "T5"):
+    excused = {g for g in ("T5", "T6") if statuses.get(g) == "not_run"}
+    if excused and all(s == "pass" for g, s in statuses.items() if g not in excused):
         return "partial"
     return "fail"
 ARCMIN = math.pi / (180.0 * 60.0)
@@ -346,7 +359,7 @@ def run_seed(name: str, seed: int, *, controls: Iterable[str] = CONTROLS, show=_
                                                                      "stiffness_nm_rad", "stiffness_ci95_nm_rad", "stiffness_holds",
                                                                      "backlash_rad")}},
            "truth_check": {k: v for k, v in nominal["truth_check"].items() if k not in ("stiffness_nm_rad", "backlash_arcmin")},
-           "t6": {"drive_gain_error_pct": nominal["t6"]["drive_gain_error_pct"], "raw_error_pct": nominal["t6"]["raw"]["rack_error_pct"],
+           "t6_study": {"drive_gain_error_pct": nominal["t6"]["drive_gain_error_pct"], "raw_error_pct": nominal["t6"]["raw"]["rack_error_pct"],
                   "written_torque_scale": nominal["t6"]["written_torque_scale"]},
            "controls": {}}
     described = module.unit_twin(truth, seed, faults=("S6",))
@@ -420,6 +433,7 @@ def board_answer(name: str, rows: Sequence[Mapping[str, Any]], b: Board) -> dict
                 "planted_inside_ci": sum(bool(t["planted_inside_ci"]) for t in truth), "draws": len(truth),
                 "max_abs_error_pct": max((abs(t["error_pct"]) for t in truth if t["error_pct"] is not None and math.isfinite(t["error_pct"])),
                                          default=None),
+                "t6_drive_gain_error_pct": [r.get("t6_study", {}).get("drive_gain_error_pct") for r in rows],
                 "no_load_caught": {"caught_draws": sum(bool(c["caught"]) for _, c in no_load), "draws": len(no_load),
                                    "missed": [{"seed": seed, **{k: c.get(k) for k in ("T5", "stiffness_nm_rad", "stiffness_ci95_nm_rad")}}
                                               for seed, c in no_load if not c["caught"]]}},
@@ -447,7 +461,7 @@ def s6_answer(boards: Mapping[str, Mapping[str, Any]], drives: Sequence[str], *,
     controls = {f"{d}:{c}": {"drives": [d], "caught": boards[d]["control_power"][c]["caught_draws"] == boards[d]["control_power"][c]["draws"],
                              "caught_draws": boards[d]["control_power"][c]["caught_draws"], "draws": boards[d]["control_power"][c]["draws"]}
                 for d in drives if d in boards for c in REQUIRED_CONTROLS}
-    measurements = [{"name": f"{d} S6 (T1 T2 T6 over {len(boards[d]['seeds'])} hidden draws, T5 not_run, friction control caught)",
+    measurements = [{"name": f"{d} S6 (T1 T2 over {len(boards[d]['seeds'])} hidden draws, T5 T6 not_run, friction control caught)",
                      "value": boards[d]["status"], "outcome": "pass" if boards[d]["status"] in ("pass", "partial") else "fail"}
                     for d in drives if d in boards]
     evidence = {
@@ -456,12 +470,12 @@ def s6_answer(boards: Mapping[str, Mapping[str, Any]], drives: Sequence[str], *,
         **({"receipt": receipt["path"], "receipt_stamp": receipt["stamp"], "dev_pkgs_commit": receipt["dev_pkgs_commit"],
             "sim2real_commit": receipt.get("sim2real_commit")} if receipt else {}),
         "provisional": True, "simulated": True, "measured_drives": [d for d in drives if d in boards], "controls": controls,
-        "T5": NO_REAL_T5, "real_cell_fixtures": REAL_CELL_FIXTURES,
+        "T5": NO_REAL_T5, "T6": NO_REAL_T6, "real_cell_fixtures": REAL_CELL_FIXTURES,
         "boards": {d: {k: v for k, v in boards[d].items() if k not in ("rows", "stiffness_study")} for d in drives if d in boards},
         "stiffness_study": "docs/fivebar-unit-s6-stiffness-study.md (virtual fixtures; not gate evidence)",
         "disclosure": ("Simulation only, provisional: hidden two-inertia plants drawn per seed around each board's own record; the "
-                       "procedure's T1 T2 T6 run on virtual fixtures too (camera-aligned zero, weighed mass for T6) as bench_rotor_m2 "
-                       "does; T5 is not_run because the real cells have no output observation or load fixture. It cannot show the "
+                       "procedure's T1 T2 use a camera-aligned zero as bench_rotor_m2 does; T5 and T6 are not_run because the real "
+                       "cells have no output observation or load fixture (their numbers: the study doc). It cannot show the "
                        "real gearbox behaves like this plant."),
     }
     if missing:
