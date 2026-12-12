@@ -70,6 +70,11 @@ test = ["pytest>=8", "robot-models-lib[contact]", "scipy>=1.11"]
 # scene_objects / probed_surfaces / contact_records, sim2real.sim.probe_world and sim2real.probe forward to robot_probe
 # (a leaf), imported only when those modules are; robot_probe is not on PyPI yet, so CI (--no-sources) never asks for it.
 probe = ["robot-probe"]
+# WHY its own extra (rack-s3-r2, 2026-12-11): the rack twin's board twin (driver_moteus.installed_rack, pinned per run through
+# $SIM2REAL_BOARD_TWIN) builds moteus messages with moteus' codec (Controller / Stream) over its Renode SharedEmulatedBus; no device
+# transport is opened. 1.0.0 is the version driver_moteus declares (moteus==1.0.0). driver_moteus itself is not declared: it is
+# not public yet and is put on the path of the one run that pins it.
+board-twin = ["moteus==1.0.0"]
 
 [tool.uv.sources]
 robot-msgs = { path = "/home/bam/robot_msgs", editable = true }
