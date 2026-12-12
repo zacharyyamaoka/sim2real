@@ -1038,6 +1038,12 @@ FITTED_CAVEATS["R2"] = ("homing is Codex's fitted S4 on the stops as frozen in s
                         "simulation's truth, not a camera")
 FITTED_SOURCE = {"S5": "sim2real.hardware.rack_servo_diagnostics.run_fitted_diagnostics (Codex)",
                  "R2": "sim2real.hardware.rack_servo_diagnostics.run_fitted_gate S4 (Codex), then fitted_r2_runner's cold bring-up to READY"}
+FITTED_CAVEATS["R3"] = ("each servo slot's plant is its adopted November twin (Codex's fitted build: station.twin_json, the board of "
+                        "record and its power config at adoption), moved from its rest without homing on its family pendulum's tape "
+                        "(amplitude clipped to its own board window and 10 deg short of its frozen stops); its bus rise is the pendulums' "
+                        "bus model (+0.05 V/W braking, -0.016 V/W driving, fitted to the 11-30 CAN 11 sweep) on its own shaft power, "
+                        "summed on one 24 V supply; the regen caps of record (servo.max_power_W) are carried, not re-applied")
+FITTED_SOURCE["R3"] = "pendulum_acceptance.fitted_r3_motion on the fitted plant Codex's run_fitted_gate builds (sim2real 7b4d380's module)"
 # R2 on the rack's servo slots (rack-r2-fitted, 2026-12-12): only the hardstop slots have a datum to home to. WHY the free slots stay
 # not_run: their deployment home is empty (Zach 2026-11-29: "anything can be the home"), so "READY from cold" has no criterion until he
 # sets one; scoring them pass would invent it.
@@ -1047,6 +1053,15 @@ READY_HOLD_S = 2.0  # the rest pose held this long before READY is read
 READY_TOLERANCE_DEG = 1.0  # judge_ready's |joint - camera| bound, the pendulums' R2 criterion, for the frame and for the held pose
 R2_COLD_OFFSET_RAD = 1.0  # the hidden encoder offset at power-up: the board's frame is unknown until it homes
 JAM = "jam"  # "<slot>.S5.jam": that station clamped by simulated stops at its start, for every slot's S5 run (the jam is physical)
+# R3 on all six installed stations (rack-r3-fitted, 2026-12-12): the four servo slots move on their fitted plants beside the pendulums.
+# WHY no homing for any servo slot: R3 is the shared bus under motion, not READY (R2 is READY). Each slot plays its tape in the board's
+# own frame from where it rests, as the rack runner's staircase / gravity steps do; the free slots have no datum to home to anyway.
+FREE_JOINT_R3 = ("the free slots (and the hardstop slots) move from their rest in the board's own frame, without homing: R3 is the "
+                 "shared bus under motion, not READY")
+R3_STOP_MARGIN_RAD = math.radians(10.0)  # a hardstop slot's tape ends this far short of its frozen stop (never touches it)
+R3_MOVED_FRACTION = 0.5  # a rung moved when the link's range is at least this fraction of its commanded range (a jam is ~0)
+R3_SPIKE_OVER_V = 2.0  # "<slot>.R3": that slot's board puts a spike this far over max_bus_voltage_v on the shared bus (injected)
+R3_SPIKE_SAMPLES = 3
 
 # The pendulums' fitted models for S5's bus (their Station has no twin_json): the twins of record their Station.sources cite, and the
 # time each was frozen (its board power config is the one it held then, as the servo slots' is at adoption)
@@ -1212,6 +1227,153 @@ def fitted_ready(slot: str, st: "Station", *, moved: bool = False) -> dict:
                          "rest_rad": st.rest_rad, "joint_rad": joint, "truth_joint_rad": truth, "homing_status": homing.status,
                          "ready_status": None if ready is None else ready.status, "loaded_model": label, "model_source": st.twin_json,
                          "fit_sha256": frozen["twin_json_sha256"], "cap_nm": installed.cap_nm, "hold_s": READY_HOLD_S})
+
+
+def regen_rise_v(power_w: Any) -> Any:
+    """One station's contribution to the bus over its supply at shaft power `power_w` (W; < 0 is braking, the regen).
+    WHY this model: TwinStation.run's, which R3 already uses for the pendulums (the agent's fit to the 11-30 real sweep: +2.5 V at ~51 W
+    braking, -2 V at ~122 W drive); the servo slots get the same, on their own fitted shaft power."""
+    power = np.asarray(power_w, dtype=float)
+    return 0.05 * np.maximum(0.0, -power) - 0.016 * np.maximum(0.0, power)
+
+
+def shared_bus(runs: Mapping[str, Mapping[str, Any]], supply_v: float) -> dict:
+    """One rung's shared bus: {"t", "voltage", "station_peak_v", "peak_from"}. The supply plus every station's own rise (its voltage
+    trace less the supply), each on the union of every station's sample times (linear between its samples, 0 outside its run: at rest).
+    `peak_from`: the station with the largest rise at the shared peak."""
+    traces = {slot: (np.asarray(run["t"], dtype=float), np.asarray(run["voltage"], dtype=float)) for slot, run in runs.items()}
+    times = np.unique(np.concatenate([t for t, _ in traces.values()]))
+    rises = {slot: np.interp(times, t, v - supply_v, left=0.0, right=0.0) for slot, (t, v) in traces.items()}
+    voltage = supply_v + sum(rises.values())
+    at = int(np.argmax(voltage))
+    return {"t": times, "voltage": voltage, "station_peak_v": {slot: float(np.max(v)) for slot, (_, v) in traces.items()},
+            "peak_from": max(rises, key=lambda slot: rises[slot][at])}
+
+
+def r3_tape(slot: str, st: "Station") -> dict:
+    """A servo slot's R3 tape in its BOARD frame: its family pendulum's 1.0x tape (CAN 11 for the shoulder, CAN 15 for the wrist: the
+    same leg, so the rungs run side by side), from its rest toward the side with more room, the amplitude clipped to its board window
+    (config.hardware board_window_rad, the 2026-11-15 commanded envelope) and R3_STOP_MARGIN_RAD short of its frozen stops."""
+    from config.hardware import BY_JOINT  # noqa: PLC0415  (the deployment's own config)
+
+    from .rack_slot_twins import SLOT_TWINS  # noqa: PLC0415
+
+    frozen, installed = SLOT_TWINS[slot], BY_JOINT[slot]
+    family = station(SLOTS[f"{installed.family}_pendulum"])
+    rest = float(frozen["rest_board_rad"])
+    low, high = (float(v) for v in installed.board_window_rad)
+    stops = list(frozen["stops_board_rad"])
+    if stops[0] is not None:
+        low = max(low, stops[0] + R3_STOP_MARGIN_RAD)
+    if stops[1] is not None:
+        high = min(high, stops[1] - R3_STOP_MARGIN_RAD)
+    up, down = high - rest, rest - low
+    direction = 1.0 if up > down else -1.0  # WHY toward the room: a tie goes negative, as both pendulum tapes do
+    amplitude = min(abs(family.tape_rad), max(up, down))
+    if not amplitude > 0.0:
+        raise ValueError(f"{slot}: no room to move inside its travel ({low:.3f}, {high:.3f}) board rad from rest {rest:.3f}")
+    return {"amplitude_board_rad": direction * amplitude, "leg_s": family.tape_leg_s, "rest_board_rad": rest,
+            "travel_board_rad": [low, high], "stops_board_rad": stops, "family_pendulum": family.deployment,
+            "board_window_rad": list(installed.board_window_rad)}
+
+
+def fitted_r3_motion(slot: str, st: "Station", record: Path, installs: Path, *, jammed: bool = False) -> dict:
+    """R3's motion of one servo slot on its fitted plant, built as Codex's run_fitted_gate builds it (station.twin_json at its adopted
+    rest and stops, digest-checked; the rack record's board and its power config at adoption; the installed cap), never homed: every
+    rung of SPEEDS plays r3_tape at leg / speed after a 0.5 s hold, in the board's frame from its rest, the board's own gains.
+    Returns an answer plus "runs" (one per rung: t from the tape's start, q / q_target in the joint reading, the link's board angle,
+    and "voltage": the supply plus this station's regen_rise_v). `jammed`: the plant clamped at its rest (+-0.1 mrad), the S5 jam."""
+    from datetime import datetime  # noqa: PLC0415
+
+    from bam_rack_twin import pendulum_twin  # noqa: PLC0415  (the rack interpreter's, on the pinned tree only)
+    from bam_rack_twin.stations import load_stations  # noqa: PLC0415
+    from config.hardware import BY_JOINT  # noqa: PLC0415  (the deployment's own config)
+    from config.homing import station_config  # noqa: PLC0415
+    from driver_moteus.installed_rack import InstalledRackElectronics  # noqa: PLC0415
+    from robot_msgs.control import HardwareInterface, ServoCommand  # noqa: PLC0415
+    from robot_msgs.std import Header  # noqa: PLC0415
+
+    from .mujoco import MujocoConfig  # noqa: PLC0415
+    from .rack_slot_twins import SLOT_TWINS  # noqa: PLC0415
+
+    unit = InstalledRackElectronics(record, installs).boards[slot]
+    if unit.can_id != st.can_id or unit.uuid is None:
+        raise ValueError(f"{slot}: the installed board ({unit.can_id}, {unit.uuid}) is not station {st.deployment}'s (CAN {st.can_id})")
+    frozen, installed = SLOT_TWINS[slot], BY_JOINT[slot]
+    fit = Path(st.twin_json).read_bytes()
+    if hashlib.sha256(fit).hexdigest() != frozen["twin_json_sha256"]:
+        raise ValueError(f"{slot}: fitted model differs from its recorded digest")
+    board = {b.can_id: b for b in load_stations(record)}[st.can_id]
+    power = pendulum_twin.board_power_config(st.can_id, at_s=datetime.fromisoformat(frozen["adopted_utc"]).timestamp())
+    label, parameters = pendulum_twin.twin_parameters(st.can_id, json.loads(fit), board=board, bus_v=st.bus_supply_v, power_config=power,
+                                                      rest_rad=frozen["rest_board_rad"], trajectory_limits="none")
+    plan = r3_tape(slot, st)
+    rest, stops = plan["rest_board_rad"], plan["stops_board_rad"]
+    plant_stops = (rest - 1e-4, rest + 1e-4) if jammed else (tuple(stops) if any(v is not None for v in stops) else None)
+    config = MujocoConfig(initial_rad=rest, pid=board.output_pid(), cap_nm=installed.cap_nm, stops_rad=plant_stops)
+    runs, tracking = [], []
+    with HardwareInterface.from_robot_description(None, config, config=station_config(slot), parameters=parameters) as hw:
+        names, period = hw.joint_names, float(hw.period_s)
+        first = hw.read()
+        q0, board0 = float(first.position[0]), float(first.truth.position[0])
+        # the command's frame: the joint reading turns as board_sign x board (station_config's JointTable); checked, never assumed
+        frame = installed.board_sign
+        clock = 0.0
+
+        def send(q: float, qd: float) -> None:
+            nonlocal clock
+            hw.write(ServoCommand(name=names, position=[q], velocity=[qd], feedforward_effort=[0.0], header=Header(stamp=clock)))
+            clock += period
+
+        for speed in SPEEDS:
+            for _ in range(int(round(0.5 / period))):  # the prelude: hold where it rests (the runner's tape prelude)
+                send(q0, 0.0)
+            target = raised_cosine(frame * plan["amplitude_board_rad"], plan["leg_s"] / speed)
+            n = int(round((target.duration_s + 0.3) / period))  # type: ignore[attr-defined]
+            rows = {k: np.empty(n) for k in ("t", "q_target", "q", "q_board", "tau", "qd", "voltage")}
+            for i in range(n):
+                local = i * period
+                q_c, qd_c, _ = target(local)
+                send(q0 + q_c, qd_c)
+                state = hw.read()
+                rows["t"][i], rows["q_target"][i] = local, q0 + target(local + period)[0]
+                rows["q"][i], rows["q_board"][i] = float(state.position[0]), float(state.truth.position[0])
+                rows["tau"][i], rows["qd"][i] = float(state.effort[0]), float(state.velocity[0])
+            rows["voltage"] = st.bus_supply_v + regen_rise_v(rows["tau"] * rows["qd"])
+            finite = all(np.all(np.isfinite(v)) for v in rows.values())
+            runs.append({"name": f"{slot} R3 {speed:g}x", "time_factor": speed, "reason": "complete" if finite else "nonfinite", **rows})
+            tracking.append(float(np.max(np.abs(rows["q"] - rows["q_target"]))))
+    span = [float(min(np.min(r["q_board"]) for r in runs)), float(max(np.max(r["q_board"]) for r in runs))]
+    clearance = None if not any(v is not None for v in stops) else math.degrees(min(
+        span[0] - stops[0] if stops[0] is not None else math.inf, stops[1] - span[1] if stops[1] is not None else math.inf))
+    rows = [measurement("every rung played on the fitted plant", all(r["reason"] == "complete" for r in runs)),
+            measurement("the link moved toward its planned side", bool(np.sign(np.mean(runs[-1]["q_board"]) - board0)
+                                                                         == np.sign(plan["amplitude_board_rad"])) or jammed)]
+    if clearance is not None:
+        rows.append(measurement("never reached its frozen stops", clearance > 0.0))
+    cap_w = float(power.get("servo.max_power_W", math.nan))
+    return answer(rows, {
+        "record_uuid": unit.uuid, "loaded_model": label, "model_source": st.twin_json, "fit_sha256": frozen["twin_json_sha256"],
+        "homing": FREE_JOINT_R3, "plan": plan, "jammed": jammed, "plant_stops_board_rad": list(plant_stops) if plant_stops else None,
+        "start_board_rad": board0, "start_joint_reading_rad": q0, "board_sign": frame, "board_span_rad": span,
+        "stop_clearance_deg": clearance, "cap_nm": installed.cap_nm, "board_pid_rev": [board.output_pid().kp, board.output_pid().kd],
+        "peak_tracking_error_deg": [math.degrees(e) for e in tracking],
+        "regen_cap_of_record": {"servo.max_power_W": cap_w if math.isfinite(cap_w) else "nan",
+                                "source": power.get("source"),
+                                "note": ("carried, not re-applied: the fitted drive limits its own power" if math.isfinite(cap_w) else
+                                         "nan on record: the board's own ceiling (unknown here); nothing clips this board's regen")}},
+    ) | {"runs": runs}
+
+
+def fitted_r3_runner(pin: FittedTwinPin) -> Callable[..., Mapping[str, Any]]:
+    """run(slot, st, *, jammed) -> fitted_r3_motion on the pin's rack record and installs.jsonl (the roster the board is read back from)."""
+    if not (pin.record and pin.installs):
+        raise ValueError("R3 needs the rack record and installs.jsonl in the pin ($SIM2REAL_FITTED_TWIN record / installs)")
+    record, installs = Path(pin.record), Path(pin.installs)
+
+    def run(slot: str, st: "Station", *, jammed: bool = False) -> Mapping[str, Any]:
+        return fitted_r3_motion(slot, st, record, installs, jammed=jammed)
+    return run
 
 
 @dataclasses.dataclass(frozen=True)
@@ -3377,6 +3539,106 @@ class PendulumAcceptance:
             answers[slot] = out
         return answers, why
 
+    def fitted_r3(self, st: Station) -> dict | None:
+        """R3 with every installed station moving (rack-r3-fitted): the pendulums' tapes as speed_ladder plays them, and each servo slot
+        on its fitted plant (fitted_r3_runner), rung by rung on one shared bus (shared_bus). None without R3 in $SIM2REAL_FITTED_TWIN
+        (speed_ladder answers, today's not_run for the servo slots). Faults: "<slot>.R3" a spike from that slot's board on the shared bus,
+        "<slot>.R3.jam" that slot clamped by simulated stops; each fails only its slot's rows (and the rack's shared rows)."""
+        pin = self.fitted_pin
+        if pin is None or "R3" not in pin.gates or isinstance(self.source, RackSource):
+            return None
+        source, limit_v = self.source, st.max_bus_voltage_v
+        plants = list(source.plants.values())
+        units = {p.st.slot: p.st.unit for p in plants}
+        traces: dict[str, list[dict]] = {p.st.slot: [] for p in plants}
+        if all(source.ensure_homed(p.st) for p in plants):
+            for speed in SPEEDS:
+                for p in plants:  # as speed_ladder: each pendulum's tape starts on the same rung boundary
+                    run = p.tape(f"{p.st.deployment} {speed:g}x", p.st.tape_rad, p.st.tape_leg_s / speed, time_factor=speed)
+                    traces[p.st.slot].append({**run, "t": run["t"] - run["t"][0]})
+        provisional = {"provisional": pin.provisional} if pin.provisional else {}
+        contains, what = sim2real_contains(pin.sim2real_sha)
+        roster = installed_rack_units()
+        answers, why, extra = {}, {}, {}
+        for slot, reason in self.unmodelled_slots().items():
+            if slot not in STATION_BUILDERS:
+                why[slot] = reason
+                continue
+            if not contains:
+                why[slot] = (f"{slot}: the sim2real tree under test ({what}) does not contain the pinned {pin.sim2real_sha} cleanly: the "
+                             "fitted R3 is not the pinned one, so it answers nothing")
+                continue
+            try:
+                raw = dict(fitted_r3_runner(pin)(slot, station(slot), jammed=f"{slot}.R3.{JAM}" in self.fitted_faults))
+            except Exception as error:  # noqa: BLE001  (a harness that cannot run says nothing about the station)
+                why[slot] = f"{slot}: harness: {type(error).__name__}: {error}"
+                continue
+            if raw.get("status") == "not_run":
+                why[slot] = f"{slot}: {(raw.get('evidence') or {}).get('reason') or 'the fitted R3 did not run'}"
+                continue
+            traces[slot] = [dict(r) for r in raw.pop("runs", None) or []]
+            answers[slot], units[slot] = raw, (raw.get("evidence") or {}).get("record_uuid")
+        # "<slot>.R3": that board's spike on the shared bus at its own 1.0x peak, over max_bus_voltage_v on the bus and on its own trace
+        for slot in sorted(answers):
+            if f"{slot}.R3" in self.fitted_faults and traces[slot]:
+                last = len(traces[slot]) - 1
+                runs = {s: group[last] for s, group in traces.items() if len(group) > last}
+                bus = shared_bus(runs, st.bus_supply_v)
+                own = traces[slot][last]
+                v = np.array(own["voltage"], dtype=float)
+                at = int(np.argmax(v))
+                on_bus = float(np.interp(own["t"][at], bus["t"], bus["voltage"]))
+                add = max(limit_v + R3_SPIKE_OVER_V - on_bus, limit_v + R3_SPIKE_OVER_V - v[at])
+                v[at:at + R3_SPIKE_SAMPLES] += add
+                traces[slot][last] = {**own, "voltage": v}
+                extra.setdefault(slot, {})["injected"] = f"{slot}.R3: a {add:.1f} V spike from this board on the shared bus at {own['t'][at]:.3f} s of the 1.0x rung"
+        shared_runs, rungs = [], []
+        for idx, speed in enumerate(SPEEDS):
+            runs = {s: group[idx] for s, group in traces.items() if len(group) > idx}
+            if not runs:
+                continue
+            bus = shared_bus(runs, st.bus_supply_v)
+            shared_runs.append({"name": f"shared {speed:g}x", "time_factor": speed, "reason": "complete", "t": bus["t"],
+                                "voltage": bus["voltage"]})
+            rungs.append({"time_factor": speed, "shared_peak_v": round(float(np.max(bus["voltage"])), 4), "peak_from": bus["peak_from"],
+                          "station_peak_v": {s: round(v, 4) for s, v in bus["station_peak_v"].items()}})
+        spike = max([r["shared_peak_v"] for r in rungs] or [st.bus_supply_v])
+        # the pendulums' own "R3" fault (the limit under the spike), as speed_ladder injects it
+        limit = st.bus_supply_v + 0.5 * (spike - st.bus_supply_v) if "R3" in source._faults_for(st) else None
+        out = judge_shared_bus(st, traces, expected_units=roster, observed_units=units, max_v=limit,
+                               shared_runs=shared_runs if shared_runs else None, without_twin=why)
+        rows, slots = list(out["measurements"]), out["evidence"]["slots"]
+        judged_v = limit_v if limit is None else limit
+        not_moving = []
+        for slot, group in traces.items():
+            moved = bool(group) and all(np.ptp(np.asarray(r["q_target"], dtype=float)) > 0 and np.ptp(np.asarray(r["q"], dtype=float))
+                                        >= R3_MOVED_FRACTION * np.ptp(np.asarray(r["q_target"], dtype=float)) for r in group)
+            if not moved:
+                not_moving.append(slot)
+            own_peak = peak_bus_voltage_v(group) if group else None
+            rows += [measurement(f"{slot}: moved on every rung", moved),
+                     measurement(f"{slot}: own bus voltage", own_peak, "V", high=judged_v)]
+        for slot, raw in answers.items():
+            judged = judge_fitted(slot, "R3", station(slot), roster[slot], raw, pin)
+            judged["evidence"] = {**judged["evidence"], **extra.get(slot, {}), **provisional}
+            rows += [dict(m, name=f"{slot}: {m['name']}") for m in judged["measurements"]]
+            slots[slot]["evidence"] = judged["evidence"]
+            slots[slot]["fitted_status"] = judged["status"]
+        for slot in slots:
+            if slot in why:
+                slots[slot]["status"] = "not_run"
+                continue
+            mine = [m for m in rows if m["name"].startswith(f"{slot}: ")]
+            status = answer(mine)["status"]
+            carried = slots[slot].get("fitted_status")
+            # WHY the worse of the two: the delegate's status is carried unchanged unless this rack's own rows for the slot fail
+            slots[slot]["status"] = carried if carried in ("fail", "partial") and status != "fail" else status
+        evidence = {**out["evidence"], "fitted": {
+            "sim2real": pin.sim2real_sha, "slots": sorted(answers), "source": FITTED_SOURCE["R3"], "caveats": FITTED_CAVEATS["R3"],
+            "free_slots": FREE_JOINT_R3, "rungs": rungs, "not_moving": not_moving, "max_bus_voltage_v": judged_v,
+            "shared_peak_from": max(rungs, key=lambda r: r["shared_peak_v"])["peak_from"] if rungs else None, **provisional}}
+        return answer(rows, evidence)
+
     def unmodelled_slots(self, gate: str = "") -> dict[str, str]:
         """The rack's installed slots this driver has no station (no twin) for, each with why for `gate`. Empty off the rack."""
         if self.deployment.split("/")[0] != RACK:
@@ -3596,7 +3858,8 @@ class PendulumAcceptance:
         return self.source.speed_ladder(st)
 
     def _gate_R3(self, st):
-        return self.source.speed_ladder(st, shared=True)
+        fitted = self.fitted_r3(st)
+        return self.source.speed_ladder(st, shared=True) if fitted is None else fitted
 
     def _gate_S6(self, st):
         def rack():
@@ -3721,7 +3984,9 @@ def _attach_board_twin(robot: PendulumAcceptance, board_twin: Any, faults: tuple
     unmodelled = robot.unmodelled_slots()
     mine = frozenset(f for f in faults if f.split(".")[0] in unmodelled and f.endswith("." + UUID_MISMATCH))
     # WHY not "<slot>.R2" (rack-r2-fitted, 2026-12-12): R2's slot fault moves a fitted twin's stop; the board twin refuses it
-    theirs = tuple(f for f in faults if f.split(".")[0] in unmodelled and f not in mine and not f.endswith(".R2"))
+    # WHY not "<slot>.R3" / "<slot>.R3.jam" either (rack-r3-fitted): R3's slot faults are the fitted R3's (a spike, a jam)
+    theirs = tuple(f for f in faults if f.split(".")[0] in unmodelled and f not in mine
+                   and not f.endswith((".R2", ".R3", f".R3.{JAM}")))
     robot.board_twin_faults = mine
     if board_twin is not None:
         robot.board_twin = board_twin
