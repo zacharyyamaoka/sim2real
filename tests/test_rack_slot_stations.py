@@ -472,3 +472,131 @@ def test_the_s5_evidence_carries_its_caveat(monkeypatch):
     _fitted_s5(monkeypatch, _s5_answer())
     caveat = PA.driver("one-dof-test-rack", "twin").run_gate("shoulder_free.S5")["evidence"]["caveats"]
     assert "six" in caveat and "not a hardware measurement" in caveat
+
+
+# ---- R2 on the two hardstop slots: Codex's fitted S4 homing, then READY, pinned like S3 / S4 / S5 (rack-r2-fitted, 2026-12-12) ------
+# The coordinator: delegated only when $SIM2REAL_FITTED_TWIN names R2; credited by the full uuid (_credit_uuid); a raising harness reads
+# not_run "harness: ..."; the status carried unchanged; provisional, with the pins in the evidence. Fault "<slot>.R2" = that slot's
+# sought stop moved (its homing lands off the recorded stop): only that slot's row may fail. The free slots stay not_run with why.
+HARDSTOPS, FREES = ("shoulder_hardstop", "wrist_hardstop"), ("shoulder_free", "wrist_free")
+
+
+def _fitted_r2(monkeypatch, answer, *, contains=True, gates=("S3", "S4", "R2")):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    monkeypatch.setenv("SIM2REAL_FITTED_TWIN", json.dumps({"sim2real_sha": PIN, "gates": list(gates),
+                                                         "provisional": "pin 5ae80c17 local-only"}))
+    calls = []
+
+    def run(slot, station, *, moved=False):
+        calls.append((slot, station.slot, moved))
+        return answer(slot, moved)
+    monkeypatch.setattr(PA, "fitted_r2_runner", lambda pin: run)
+    monkeypatch.setattr(PA, "fitted_gate_runner", lambda pin: pytest.fail("R2 goes through fitted_r2_runner"))
+    monkeypatch.setattr(PA, "sim2real_contains", lambda sha: (contains, "the tree under test"))
+    return calls
+
+
+def _r2_answer(uuid="full", status="pass"):
+    def answer(slot, moved):
+        evidence = {} if uuid is None else {"record_uuid": FULL[slot] if uuid == "full" else uuid}
+        if moved:  # the homing lands 4 allocations off the recorded stop
+            return {"status": "fail", "evidence": evidence,
+                    "measurements": [PA.measurement("S4: maximum error from recorded stop", 14.4, "mrad", high=3.6),
+                                     PA.measurement("|joint - truth| after bring-up", 0.8, "deg", high=1.0)]}
+        return {"status": status, "evidence": evidence,
+                "measurements": [PA.measurement("S4: maximum error from recorded stop", 0.2, "mrad", high=3.6),
+                                 PA.measurement("|joint - truth| after bring-up", 0.01, "deg", high=1.0)]
+                + ([PA.measurement("hold", None, outcome="not_run")] if status == "partial" else [])}
+    return answer
+
+
+def _rows(out):
+    return out["evidence"]["slots"]
+
+
+def test_without_r2_in_the_fitted_pin_every_servo_slot_keeps_todays_not_run(monkeypatch):
+    calls = _fitted_r2(monkeypatch, _r2_answer(), gates=("S3", "S4"))
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("R2")
+    for slot in SLOTS:
+        assert _rows(out)[slot]["status"] == "not_run" and PA.NO_MECHANICAL_TWIN in _rows(out)[slot]["reason"]
+    assert out["status"] == "partial" and calls == []
+    monkeypatch.delenv("SIM2REAL_FITTED_TWIN")
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("R2")
+    assert all(PA.NO_MECHANICAL_TWIN in _rows(out)[slot]["reason"] for slot in SLOTS) and calls == []
+
+
+def test_a_pinned_r2_brings_each_hardstop_slot_up_credited_by_its_full_uuid(monkeypatch):
+    calls = _fitted_r2(monkeypatch, _r2_answer())
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("R2")
+    rows = _rows(out)
+    for slot in HARDSTOPS:
+        assert rows[slot]["status"] == "pass" and rows[slot]["has_evidence"], (slot, rows[slot])
+        assert rows[slot]["observed_unit"] == FULL[slot]
+        ev = rows[slot]["evidence"]
+        assert ev["provisional"] == "pin 5ae80c17 local-only" and ev["sim2real"] == PIN and ev["caveats"]
+        named = {m["name"]: m["outcome"] for m in out["measurements"]}
+        assert named[f"{slot}: cold READY measured"] == "pass"
+        assert named[f"{slot}: {slot}: board uuid == deployment-db roster"] == "pass"
+    for slot in ("shoulder_pendulum", "wrist_pendulum"):
+        assert rows[slot]["status"] == "pass"
+    assert sorted(c[0] for c in calls) == sorted(HARDSTOPS) and all(s == st and not m for s, st, m in calls)
+    assert out["status"] == "partial"  # the free slots: never a pass while they read not_run
+    assert out["evidence"]["fitted"]["provisional"] == "pin 5ae80c17 local-only"
+
+
+def test_the_free_slots_never_pass(monkeypatch):
+    calls = _fitted_r2(monkeypatch, _r2_answer())  # a stub that would pass any slot it is asked
+    for faults in ([], [f"{slot}.R2" for slot in FREES]):
+        out = PA.driver("one-dof-test-rack", "twin", faults=faults).run_gate("R2")
+        for slot in FREES:
+            row = _rows(out)[slot]
+            assert row["status"] == "not_run" and row["reason"].endswith(PA.FREE_JOINT_R2), row
+            outcomes = {m["outcome"] for m in out["measurements"] if m["name"].startswith(f"{slot}:")}
+            assert outcomes == {"not_run"}
+    assert {c[0] for c in calls} == set(HARDSTOPS)
+
+
+@pytest.mark.parametrize("moved", HARDSTOPS)
+def test_a_moved_stop_fails_only_that_slots_r2_row(moved, monkeypatch):
+    calls = _fitted_r2(monkeypatch, _r2_answer())
+    out = PA.driver("one-dof-test-rack", "twin", faults=[f"{moved}.R2"]).run_gate("R2")
+    rows = _rows(out)
+    assert {s: rows[s]["status"] for s in (*HARDSTOPS, "shoulder_pendulum", "wrist_pendulum")} == \
+        {**{s: "pass" for s in (*HARDSTOPS, "shoulder_pendulum", "wrist_pendulum")}, moved: "fail"}
+    assert out["status"] == "fail"
+    failed = {m["name"].split(":")[0] for m in out["measurements"] if m["outcome"] == "fail"}
+    assert failed == {moved}
+    assert [(s, m) for s, _, m in calls if m] == [(moved, True)]
+
+
+@pytest.mark.parametrize("uuid", [WRONG_TAIL, "e68d08fb-0000-4000-8000-000000000000", None])
+def test_an_r2_answer_with_another_boards_uuid_or_none_never_passes(uuid, monkeypatch):
+    _fitted_r2(monkeypatch, _r2_answer(uuid))
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("R2")
+    assert all(_rows(out)[slot]["status"] == "fail" for slot in HARDSTOPS) and out["status"] == "fail"
+
+
+def test_an_r2_answers_partial_is_carried_unchanged(monkeypatch):
+    _fitted_r2(monkeypatch, _r2_answer(status="partial"))
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("R2")
+    assert all(_rows(out)[slot]["status"] == "partial" for slot in HARDSTOPS)
+    assert out["status"] != "pass"
+
+
+@pytest.mark.parametrize("error", [ImportError("cannot import name 'run_fitted_gate'"), RuntimeError("plant failed to build")])
+def test_a_raising_r2_harness_reads_not_run_harness_never_fail(error, monkeypatch):
+    def answer(slot, moved):
+        raise error
+    _fitted_r2(monkeypatch, answer)
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("R2")
+    for slot in HARDSTOPS:
+        row = _rows(out)[slot]
+        assert row["status"] == "not_run" and f"harness: {type(error).__name__}: {error}" in row["reason"], row
+    assert out["status"] == "partial"
+
+
+def test_an_r2_tree_without_the_pinned_commit_answers_nothing(monkeypatch):
+    calls = _fitted_r2(monkeypatch, _r2_answer(), contains=False)
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("R2")
+    assert all(_rows(out)[slot]["status"] == "not_run" and PIN in _rows(out)[slot]["reason"] for slot in HARDSTOPS)
+    assert calls == [] and out["status"] == "partial"
