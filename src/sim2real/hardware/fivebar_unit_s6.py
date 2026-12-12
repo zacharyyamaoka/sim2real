@@ -22,7 +22,8 @@ camera per joint or a weighed load fixture (REAL_CELL_FIXTURES). The recipe stil
 docs/fivebar-unit-s6-stiffness-study.md, never as gate evidence. T6 (known-mass drive gain) uses the same virtual weighed mass,
 so it reads not_run too (NO_REAL_T6) and its numbers live in each row's ``t6_study``. T1 / T2 use NO fixture input: the peer's
 verified encoder-only estimator (ENCODER_ONLY_BOARDS j1 / j2 / c1, ESTIMATOR_SOURCE) scored on the board-only held-out
-reference (j1 / j2 / c1); the wrists and the claw use the peer's GIM relative-encoder estimator (GIM_ESTIMATOR_SOURCE). The
+reference (j1 / j2 / c1); the wrists and the claw use the peer's position-tapes method (POSITION_TAPES_SOURCE, replacing
+gim_encoder_fit.py). The
 recipe's own camera-aligned, virtual-fixture T1 / T2 are kept as ``virtual_calibration_study``.
 
 The must-fail control, per board, every seed, on that board's own drive (robot_skills slot_credit: a slot is credited only with
@@ -70,7 +71,7 @@ BOARDS = {"w1": ("bam-fb-arm", "can14"), "w2": ("bam-fb-arm", "can15"), "w3": ("
           "j1": ("fivebar-bench", "can11"), "j2": ("fivebar-bench", "can12"), "c1": ("fivebar-bench", "can13"),
           "claw": ("fivebar-bench", "can17")}
 UNITS = {"bam-fb-arm": ("w1", "w2", "w3"), "fivebar-bench": ("j1", "j2", "c1")}
-SEEDS = tuple(range(14))  # WHY 14 (the coordinator, 2026-12-12): every peer-verified seed, incl. seed 8 (W3's failure)
+SEEDS = tuple(range(14))  # WHY 14 (the coordinator, 2026-12-12): every peer-verified encoder-split seed
 CONTROLS = ("T2-friction-x4", "T5-no-load")
 # WHY only T2-friction-x4 is REQUIRED on every draw (2026-12-12, 24 first draws): T5's "stiffness measured" is a 95 % CI that
 # excludes zero compliance, so with NO load the fit still calls a (meaningless) stiffness measured on about one draw in twenty
@@ -360,9 +361,157 @@ def _no_load_plant(module: ModuleType):
 # stiffness, so T5 stays not_run. Verified on j1 / j2 / c1 only: the wrists and the claw are not extrapolated to.
 ENCODER_ONLY_BOARDS = ("j1", "j2", "c1")
 GIM_BOARDS = ("w1", "w2", "w3", "claw")
-ESTIMATOR_OF = {**{b: "encoder-split" for b in ENCODER_ONLY_BOARDS}, **{b: "gim-relative-encoder" for b in GIM_BOARDS}}
-GIM_ESTIMATOR_SOURCE = ("/archive/datasets/bam_rig/servo_m1_sim/wrist-encoder-jBQ9YN/gim_encoder_fit.py sha256 "
-                        "8511330476220c5f4b2abb10ec9c76c3c0dc0a4d207caae4c5e8a54ae1e6ec61 (call as verify_helper.py)")
+ESTIMATOR_OF = {**{b: "encoder-split" for b in ENCODER_ONLY_BOARDS}, **{b: "position-tapes" for b in GIM_BOARDS}}
+# WHY 18 for the position tapes (the coordinator, 2026-12-12): the peer's 18 verified seeds per drive, 16 and 17 fresh
+SEEDS_OF = {"encoder-split": tuple(range(14)), "position-tapes": tuple(range(18))}
+POSITION_TAPES_SOURCE = ("/archive/datasets/bam_rig/servo_m1_sim/output-inertia-XtWfkp/motion_fit.py sha256 "
+                         "345ee1282d955f0f30bff144c5d3160d18c228f1638cc727142ba4d9c8a936bd, called as run_motion.py (sha256 "
+                         "eeb661a40123997bf4b5b51ac319be164d898aca0a41c24208e4e9d0a3ed539b); replaces gim_encoder_fit.py 85113304")
+INTEGRATOR_SOURCE = Path(__file__).with_name("closed_integrator.c")
+INTEGRATOR_SHA256 = "ecf87529a1f388486cf8f49a3de05a685ec493f3d00578662bfbfbd7c8ce26cb"
+INTEGRATOR_CACHE = Path.home() / ".cache" / "sim2real"
+
+
+def seeds_for(name: str) -> tuple[int, ...]:
+    return SEEDS_OF.get(ESTIMATOR_OF.get(name, ""), SEEDS)
+
+
+def build_integrator(cache: Path = INTEGRATOR_CACHE, *, source: Path = INTEGRATOR_SOURCE) -> Path:
+    """closed_integrator.so built from the HASHED C source (never a copied binary); refuses a source whose sha256 differs."""
+    text = Path(source).read_bytes()
+    digest = hashlib.sha256(text).hexdigest()
+    if digest != INTEGRATOR_SHA256:
+        raise ValueError(f"{source}: sha256 {digest} is not the verified closed_integrator.c {INTEGRATOR_SHA256}")
+    cache = Path(cache)
+    cache.mkdir(parents=True, exist_ok=True)
+    built = cache / f"closed_integrator-{digest[:12]}.so"
+    if not built.is_file():
+        partial = cache / f".{built.name}.{time.time_ns()}"
+        subprocess.run(["cc", "-O2", "-shared", "-fPIC", "-o", str(partial), str(source), "-lm"], check=True, capture_output=True)
+        partial.replace(built)
+    return built
+
+
+# The position-tapes method, copied from the peer's motion_fit.py (sha256 345ee128..., checked 2026-12-12): one smooth and one
+# stepped position tape, a 7-parameter fit (inertia, output inertia, Coulomb, output friction, viscous, gap, stiffness) on the
+# C integrator (training ONLY: it must match the stock twin_replay to 1e-8 for two parameter sets on both tapes, else refused);
+# final scores and faults stay on the stock recipe.twin_replay. Prediction only, never a measured stiffness.
+def motion_targets(recipe, seed):
+    rng = np.random.default_rng(153000 + seed)
+    dt = recipe.CONTROL_DT
+    tapes = []
+    for smooth in (True, False):
+        parts = [np.zeros(round(.2 / dt))]
+        previous = 0.
+        for _ in range(8):
+            new = rng.uniform(-.8, .8)
+            n = round(rng.uniform(.12, .46) / dt)
+            cmd = (previous + (new - previous) * .5 * (1 - np.cos(np.linspace(0, np.pi, n)))) if smooth else np.full(n, new)
+            parts.append(cmd)
+            parts.append(np.full(round(rng.uniform(.05, .18) / dt), new))
+            previous = new
+        tapes.append(np.concatenate(parts))
+    return tapes
+
+
+def fit_motion(recipe, prior, output_guess, bearing_guess, runs, *, library: Path):
+    import ctypes  # noqa: PLC0415
+
+    from scipy.optimize import least_squares  # noqa: PLC0415
+
+    lib = ctypes.CDLL(str(library))
+    arr = np.ctypeslib.ndpointer(dtype=np.float64, ndim=1, flags="C_CONTIGUOUS")
+    lib.closed_trace.argtypes = [arr, arr, ctypes.c_size_t, ctypes.c_double, ctypes.c_int, arr, ctypes.c_double, ctypes.c_double,
+                                 ctypes.c_double, arr]
+    lib.closed_trace.restype = None
+    data = [(r["q_target"], np.gradient(r["q_target"], recipe.CONTROL_DT), r["q"]) for r in runs]
+
+    def predict(values, target, velocity):
+        q = np.empty_like(target)
+        lib.closed_trace(values, target, len(q), recipe.DT, round(recipe.CONTROL_DT / recipe.DT), velocity, recipe.KP, recipe.KD,
+                         recipe.CAP_NM, q)
+        return q
+
+    total = prior.inertia_kg_m2 + output_guess
+    friction = prior.coulomb_nm + bearing_guess
+    initial = np.array([total, output_guess, friction, bearing_guess, max(prior.viscous_nm_s_rad, .0001), math.radians(15 / 60), 64.])
+
+    def unpack(point):
+        mass, out, fc, bearing, visc, gap, stiff = initial * np.exp(point)
+        return np.array([mass - out, out, fc - bearing, bearing, visc, gap, stiff])
+
+    # The training predictor must BE the stock replay: two parameter sets, both training tapes (else refused, never used)
+    for scale in (.8, 1.2):
+        values = unpack(np.full(7, np.log(scale)))
+        inertia, out, fc, bearing, visc, gap, stiff = values
+        params = dataclasses.replace(prior, inertia_kg_m2=inertia, coulomb_nm=fc, viscous_nm_s_rad=visc, backlash_rad=gap,
+                                     stiffness_nm_rad=stiff)
+        recipe.REPLAY_OUTPUT_INERTIA = out
+        recipe.REPLAY_OUTPUT_FRICTION = bearing
+        for target, velocity, _ in data:
+            delta = recipe.twin_replay(params, target) - predict(values, target, velocity)
+            if not np.max(np.abs(delta)) < 1e-8:
+                raise ValueError(f"closed_integrator disagrees with the stock twin_replay by {np.max(np.abs(delta)):.3g} rad")
+
+    def residual(point):
+        values = unpack(point)
+        if np.min(values) <= 0:
+            return np.full(sum(len(q[::4]) for _, _, q in data), 1e3)
+        return np.concatenate([(predict(values, t, v) - q)[::4] for t, v, q in data])
+
+    def loss(point):
+        r = residual(point)
+        return r @ r if np.all(np.isfinite(r)) else 1e8
+
+    starts = []
+    for share in (.6, 1., 1.6, 2.):
+        for gap in (.25, 1., 2.):
+            for stiff in (.25, 1., 4., 16.):
+                point = np.log([1., share, 1., 1., 1., gap, stiff])
+                starts.append((loss(point), point))
+
+    def jac(point):
+        delta = .002
+        return np.column_stack([(residual(point + axis * delta) - residual(point - axis * delta)) / (2 * delta) for axis in np.eye(7)])
+
+    limits = (np.log([.75, .25, .6, .2, .02, .05, .1]),
+              np.log([1.25, min(4., .7 * total / output_guess), 1.5, min(5., .55 * friction / bearing_guess), 10., 4., 20.]))
+    candidates = []
+    for _, start in sorted(starts, key=lambda r: r[0])[:3]:
+        res = least_squares(residual, start, jac=jac, bounds=limits, max_nfev=28)
+        candidates.append((loss(res.x), res.x))
+    rms, point = min(candidates, key=lambda x: x[0])
+    inertia, out, fc, bearing, visc, gap, stiff = unpack(point)
+    return (dataclasses.replace(prior, inertia_kg_m2=inertia, coulomb_nm=fc, viscous_nm_s_rad=visc, backlash_rad=gap, stiffness_nm_rad=stiff),
+            out, bearing, math.sqrt(rms / len(residual(point))))
+
+
+def position_tapes_estimate(module, b: Board, truth, seed: int) -> dict[str, Any]:
+    """run_motion.py's call: board-zeroed training tapes -> identify (output inertia AND friction reset to the board's own first)
+    -> two board-zeroed position tapes -> fit_motion; REPLAY_OUTPUT_INERTIA / _FRICTION left at the fitted values for both the
+    replay and the negative control."""
+    library = build_integrator()
+    runs = board_zero_training(module, truth, seed)
+    module.REPLAY_OUTPUT_FRICTION = b.servo_type.replay_output_friction
+    module.REPLAY_OUTPUT_INERTIA = b.servo_type.replay_output_inertia
+    base, _ = module.identify(runs, gain=1.0)
+    training = []
+    for i, target in enumerate(motion_targets(module, seed)):
+        plant = module.Plant(truth, 120000 + seed * 2 + i, start_rad=0.0)
+        zero = plant.raw()
+        plant.hold(0.0, 0.3, zero=zero)
+        training.append(plant.run(target, zero=zero))
+    params, output, bearing, rms = fit_motion(module, base, b.servo_type.replay_output_inertia, b.servo_type.replay_output_friction,
+                                              training, library=library)
+    module.REPLAY_OUTPUT_INERTIA = output
+    module.REPLAY_OUTPUT_FRICTION = bearing
+    return {"params": params, "gap_arcmin": math.degrees(params.backlash_rad) * 60.0, "stiffness_nm_rad": params.stiffness_nm_rad,
+            "output_inertia_kg_m2": output, "output_friction_nm": bearing, "training_rms_rad": rms,
+            "motion_span_deg": [math.degrees(float(np.ptp(r["q"]))) for r in training], "stock_replay_matched": True,
+            "predictive_only": True, "estimator": "position-tapes", "source": POSITION_TAPES_SOURCE,
+            "integrator": f"{library.name} built from closed_integrator.c sha256 {INTEGRATOR_SHA256}"}
+
+
 ESTIMATOR_SOURCE = ("/archive/datasets/bam_rig/servo_m1_sim/j1-replay-b2clU4/crosscheck.py sha256 "
                     "d52a1b3d5a3ed1d8a8dd32234db30c28877a24c020858d2f1554598966c7102e; board-only reference encoder_zero_all.py "
                     "sha256 9349ec71aa6d6b7a45dfa046e8feb78bcfc70122b632d70c4e21223b0b05d696")
@@ -370,85 +519,6 @@ GAP_GRID_ARCMIN = (0, 3, 6)
 STIFFNESS_GRID_NM_RAD = (1000, 3000, 6000, 12000)
 HELD_OUT_REPEATS = 40
 NO_ESTIMATOR = "no fixture-free T1 / T2 estimator verified on this board yet"
-
-
-# The GIM relative-encoder estimator, copied from the peer's gim_encoder_fit.py (sha256 85113304..., checked 2026-12-12): three
-# multisine training tapes + one 6 s command-reversal tape, board-relative start, nominal Kt, a grid over output share / gap /
-# stiffness by training encoder RMS, then a bounded least-squares refinement of inertia, Coulomb and viscous. Prediction only.
-@dataclass(frozen=True)
-class TrackingFit:
-    params: object
-    output_inertia_kg_m2: float
-    grid_rms_rad: float
-    refined_rms_rad: float
-
-
-def reversal_targets(control_period_s, seed):
-    """Six seconds of piecewise constant simulated targets on the stock control clock."""
-    rng = np.random.default_rng(93000 + seed)
-    targets = np.zeros(round(6.0 / control_period_s))
-    start = round(0.2 / control_period_s)
-    while start < len(targets):
-        length = int(rng.integers(12, 39))
-        targets[start:start + length] = rng.uniform(-0.45, 0.45)
-        start += length
-    return targets
-
-
-def fit_tracking(recipe, nominal_output_inertia, runs):
-    if len(runs) != 4:
-        raise ValueError("expected three smooth training tapes followed by one reversal tape")
-    from scipy.optimize import least_squares  # noqa: PLC0415
-
-    recipe.REPLAY_OUTPUT_INERTIA = nominal_output_inertia
-    base, _ = recipe.identify(runs[:3], gain=1.0)
-    total_inertia = base.inertia_kg_m2 + nominal_output_inertia
-    best_rms_squared = math.inf
-    best = None
-    for output in sorted({total_inertia / 3, total_inertia / 2, 2 * total_inertia / 3, nominal_output_inertia}):
-        if output >= total_inertia:
-            continue
-        recipe.REPLAY_OUTPUT_INERTIA = output
-        for gap_arcmin in (0, 7.5, 15, 30):
-            for stiffness in (16, 64, 256, 1024):
-                candidate = dataclasses.replace(base, inertia_kg_m2=total_inertia - output, backlash_rad=math.radians(gap_arcmin / 60),
-                                                stiffness_nm_rad=stiffness)
-                errors = [np.mean((recipe.twin_replay(candidate, run["q_target"]) - run["q"]) ** 2) for run in runs]
-                loss = float(np.mean(errors))
-                if np.isfinite(loss) and loss < best_rms_squared:
-                    best_rms_squared = loss
-                    best = (candidate, output)
-    if best is None:
-        raise ValueError("no finite encoder training fit")
-    initial, output = best
-    recipe.REPLAY_OUTPUT_INERTIA = output
-
-    def parameters(scales):
-        return dataclasses.replace(initial, inertia_kg_m2=initial.inertia_kg_m2 * scales[0], coulomb_nm=initial.coulomb_nm * scales[1],
-                                   viscous_nm_s_rad=initial.viscous_nm_s_rad * scales[2])
-
-    def residual(scales):
-        candidate = parameters(scales)
-        return np.concatenate([(recipe.twin_replay(candidate, run["q_target"]) - run["q"])[::8] for run in runs])
-
-    result = least_squares(residual, np.ones(3), bounds=(0.5, 2.0), diff_step=0.003, max_nfev=16)
-    return TrackingFit(parameters(result.x), output, math.sqrt(best_rms_squared), float(np.sqrt(np.mean(residual(result.x) ** 2))))
-
-
-def gim_estimate(module, b: Board, truth, seed: int) -> dict[str, Any]:
-    """verify_helper.py's call: board-zeroed training + reversal tapes -> fit_tracking; REPLAY_OUTPUT_INERTIA left at the fit's
-    output for both the replay and the negative control."""
-    runs = board_zero_training(module, truth, seed)
-    probe = module.Plant(truth, 93000 + seed, start_rad=0.0)
-    zero = probe.raw()
-    probe.hold(0.0, 0.3, zero=zero)
-    runs.append(probe.run(reversal_targets(module.CONTROL_DT, seed), zero=zero))
-    fit = fit_tracking(module, b.servo_type.replay_output_inertia, runs)
-    module.REPLAY_OUTPUT_INERTIA = fit.output_inertia_kg_m2
-    params = fit.params
-    return {"params": params, "gap_arcmin": math.degrees(params.backlash_rad) * 60.0, "stiffness_nm_rad": params.stiffness_nm_rad,
-            "output_inertia_kg_m2": fit.output_inertia_kg_m2, "training_rms_rad": fit.refined_rms_rad, "grid_rms_rad": fit.grid_rms_rad,
-            "predictive_only": True, "estimator": "gim-relative-encoder", "source": GIM_ESTIMATOR_SOURCE}
 
 
 def not_run_unit_gates(name: str) -> dict[str, dict[str, Any]]:
@@ -509,8 +579,8 @@ def encoder_only_t1_t2(module, b: Board, truth, seed: int) -> dict[str, Any]:
     from ..cards.servo_gates import SERVO  # noqa: PLC0415
     from ..metrics.servo_gates import evaluate  # noqa: PLC0415
 
-    if ESTIMATOR_OF.get(b.name) == "gim-relative-encoder":
-        estimate = gim_estimate(module, b, truth, seed)
+    if ESTIMATOR_OF.get(b.name) == "position-tapes":
+        estimate = position_tapes_estimate(module, b, truth, seed)
     else:
         estimate = {**encoder_only_estimate(module, b, board_zero_training(module, truth, seed)), "estimator": "encoder-split",
                     "source": ESTIMATOR_SOURCE}
@@ -553,6 +623,7 @@ def run_seed(name: str, seed: int, *, controls: Iterable[str] = CONTROLS, show=_
     out["status"] = s6_status(gates)
     # studies (virtual fixtures, camera-aligned: never gate evidence)
     module.REPLAY_OUTPUT_INERTIA = b.servo_type.replay_output_inertia
+    module.REPLAY_OUTPUT_FRICTION = b.servo_type.replay_output_friction
     virtual = module.unit_twin(truth, seed)
     out["virtual_calibration_study"] = {"unit_gates": {g: {"status": v["status"], "value": v["value"]} for g, v in virtual["unit_gates"].items()},
                                         "torque_scale": virtual["t6"]["written_torque_scale"]}
@@ -624,8 +695,9 @@ def board_answer(name: str, rows: Sequence[Mapping[str, Any]], b: Board) -> dict
             "sources": {**b.sources, **b.servo_type.sources}, "rows": list(rows)}
 
 
-def measure(names: Sequence[str], seeds: Sequence[int] = SEEDS, *, workers: int = 6) -> dict[str, dict[str, Any]]:
-    jobs = [(name, seed) for name in names for seed in seeds]
+def measure(names: Sequence[str], seeds: Sequence[int] | None = None, *, workers: int = 6) -> dict[str, dict[str, Any]]:
+    """Every board over ``seeds`` (default: its estimator's verified seeds, seeds_for)."""
+    jobs = [(name, seed) for name in names for seed in (seeds if seeds is not None else seeds_for(name))]
     with ProcessPoolExecutor(max_workers=max(1, min(workers, len(jobs)))) as pool:
         rows = list(pool.map(_run, jobs))
     return {name: board_answer(name, [r for r in rows if r["board"] == name], board(name)) for name in names}
@@ -659,7 +731,7 @@ def s6_answer(boards: Mapping[str, Mapping[str, Any]], drives: Sequence[str], *,
         "provisional": True, "simulated": True, "measured_drives": measured, "unmeasured_drives": unmeasured, "controls": controls,
         "t1_t2": {"reference": "board-only held-out (each repeat zeroed on its board's raw start, no camera)",
                   "estimators": {d: ESTIMATOR_OF.get(d) for d in drives},
-                  "sources": {"encoder-split": ESTIMATOR_SOURCE, "gim-relative-encoder": GIM_ESTIMATOR_SOURCE}},
+                  "sources": {"encoder-split": ESTIMATOR_SOURCE, "position-tapes": POSITION_TAPES_SOURCE}},
         "T5": NO_REAL_T5, "T6": NO_REAL_T6, "real_cell_fixtures": REAL_CELL_FIXTURES,
         "boards": {d: {k: v for k, v in boards[d].items() if k not in ("rows", "stiffness_study")} for d in drives if d in boards},
         "stiffness_study": "docs/fivebar-unit-s6-stiffness-study.md (virtual fixtures; not gate evidence)",
@@ -698,12 +770,12 @@ def _sim2real_commit() -> str | None:
         return None
 
 
-def save_receipt(boards: Mapping[str, Mapping[str, Any]], seeds: Sequence[int], root: Path = RECEIPTS) -> Path:
+def save_receipt(boards: Mapping[str, Mapping[str, Any]], seeds: Sequence[int] | Mapping[str, Sequence[int]], root: Path = RECEIPTS) -> Path:
     """Every board's draws, controls and truth check in one versioned file (never overwritten); the gate answers are read from it."""
     stamp = time.strftime("%Y-%m-%dT%H-%M-%S", time.gmtime()) + f".{int(time.time() * 1e6) % 1_000_000:06d}Z"
     root.mkdir(parents=True, exist_ok=True)
     path = root / f"{stamp}.json"
-    payload = {"schema": SCHEMA, "stamp": stamp, "path": str(path), "mode": "twin", "provisional": True, "seeds": list(seeds),
+    payload = {"schema": SCHEMA, "stamp": stamp, "path": str(path), "mode": "twin", "provisional": True, "seeds": dict(seeds) if isinstance(seeds, Mapping) else list(seeds),
                "dev_pkgs_commit": dev_commit(), "recipe_sha256": recipe_sha256(), "sim2real_commit": _sim2real_commit(),
                "boards": dict(boards)}
     path.write_text(json.dumps(payload, indent=1, default=_plain) + "\n")
@@ -725,7 +797,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     run = sub.add_parser("run", help="measure boards and save one versioned receipt under RECEIPTS; prints its path")
     run.add_argument("names", nargs="*", choices=sorted(BOARDS), default=sorted(BOARDS))
     for p in (one, run):
-        p.add_argument("--seeds", type=lambda text: [int(x) for x in text.split(",")], default=list(SEEDS))
+        p.add_argument("--seeds", type=lambda text: [int(x) for x in text.split(",")], default=None,
+                       help="default: each board's verified seeds (seeds_for)")
         p.add_argument("--workers", type=int, default=6)
     run.add_argument("--receipts", type=Path, default=RECEIPTS)
     ans = sub.add_parser("answer", help="the RunGate answer for S6 over a unit's or named drives, read from a saved receipt")
@@ -741,7 +814,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "board":
         print(json.dumps({k: v for k, v in boards[args.name].items() if k != "rows"}, default=_plain))
         return 0
-    print(save_receipt(boards, args.seeds, args.receipts))
+    print(save_receipt(boards, args.seeds or {n: list(seeds_for(n)) for n in names}, args.receipts))
     return 0
 
 
