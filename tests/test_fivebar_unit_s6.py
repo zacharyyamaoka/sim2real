@@ -99,7 +99,9 @@ def test_the_gate_answer_names_its_drives_and_a_control_on_each():
     assert answer["evidence"]["measured_drives"] == ["w1", "w2", "w3"]
     for drive in ("w1", "w2", "w3"):
         control = answer["evidence"]["controls"][f"{drive}:T2-friction-x4"]
-        assert control["drives"] == [drive] and control["caught"] and control["required"]
+        assert control["drives"] == [drive] and control["caught"]
+        assert f"{drive}:T5-no-load" not in answer["evidence"]["controls"]  # a power statistic, never a must-fail control
+        assert answer["evidence"]["stiffness_power"]["T5-no-load"][drive]["draws"] == 2
     boards["w2"] = {**boards["w2"], "status": "fail"}
     assert s6.s6_answer(boards, ("w1", "w2", "w3"))["status"] == "fail"
     assert s6.s6_answer({"w1": boards["w1"]}, ("w1", "w2"))["status"] == "not_run"

@@ -381,10 +381,13 @@ def s6_answer(boards: Mapping[str, Mapping[str, Any]], drives: Sequence[str], *,
     missing = [d for d in drives if d not in boards]
     statuses = [boards[d]["status"] for d in drives if d in boards]
     status = "not_run" if missing else ("pass" if all(s == "pass" for s in statuses) else "fail")
-    controls = {f"{d}:{c}": {"drives": [d], "caught": all(row["controls"][c]["caught"] for row in boards[d]["rows"]),
-                             "caught_draws": boards[d]["control_power"][c]["caught_draws"], "draws": boards[d]["control_power"][c]["draws"],
-                             "required": c in REQUIRED_CONTROLS, "seeds": boards[d]["seeds"]}
-                for d in drives if d in boards for c in CONTROLS}
+    # WHY only the required controls under "controls" (2026-12-12): readers apply M1's rule "a control that stays green turns the
+    # gate red" to every entry there; the no-load check is a statistic of the stiffness test (caught on ~95 % of draws by
+    # construction), so it goes under "stiffness_power", never read as a blind must-fail control
+    power = {d: boards[d]["control_power"][c] for d in drives if d in boards for c in CONTROLS if c not in REQUIRED_CONTROLS}
+    controls = {f"{d}:{c}": {"drives": [d], "caught": boards[d]["control_power"][c]["caught_draws"] == boards[d]["control_power"][c]["draws"],
+                             "caught_draws": boards[d]["control_power"][c]["caught_draws"], "draws": boards[d]["control_power"][c]["draws"]}
+                for d in drives if d in boards for c in REQUIRED_CONTROLS}
     measurements = [{"name": f"{d} S6 (T1 T2 T5 T6 over {len(boards[d]['seeds'])} hidden draws, controls caught)",
                      "value": boards[d]["status"] == "pass", "outcome": "pass" if boards[d]["status"] == "pass" else "fail"}
                     for d in drives if d in boards]
@@ -394,11 +397,12 @@ def s6_answer(boards: Mapping[str, Mapping[str, Any]], drives: Sequence[str], *,
         **({"receipt": receipt["path"], "receipt_stamp": receipt["stamp"], "dev_pkgs_commit": receipt["dev_pkgs_commit"],
             "sim2real_commit": receipt.get("sim2real_commit")} if receipt else {}),
         "provisional": True, "simulated": True, "measured_drives": [d for d in drives if d in boards], "controls": controls,
+        "stiffness_power": {"T5-no-load": power},
         "boards": {d: {k: v for k, v in boards[d].items() if k != "rows"} for d in drives if d in boards},
         "stiffness": "real: fit_windup regresses encoder-minus-camera twist on a weighed mass's load m g r sin(q) (24 loaded holds "
                      "per draw); scored against each draw's planted stiffness (boards.*.stiffness_truth). Its power: with the mass "
                      "absent and the load still assumed (T5-no-load) the 95 % CI test still reads 'measured' on ~5 % of draws "
-                     "(controls *:T5-no-load caught_draws / draws)",
+                     "(stiffness_power: caught_draws / draws per drive)",
         "disclosure": ("Simulation only, provisional: hidden two-inertia plants drawn per seed around each board's own record; the "
                        "output camera and weighed mass are virtual fixtures; no real five-bar tape is scored. It cannot show the real "
                        "gearbox behaves like this plant."),
