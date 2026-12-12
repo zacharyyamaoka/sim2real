@@ -335,3 +335,140 @@ def test_the_coverage_r3_shares_fails_the_same_prefix_with_another_tail():
     out = PA._rack_coverage(ROSTER, {**FULL, "wrist_hardstop": FULL["wrist_hardstop"][:-1] + "d"}, set(ROSTER))
     named = {m["name"]: m["outcome"] for m in out[0]}
     assert named["wrist_hardstop: measured installed unit"] == "fail" and named["wrist_free: measured installed unit"] == "pass"
+
+
+# ---- S5 from Codex's run_fitted_diagnostics (all six installed stations fitted on one simulated bus), pinned like S3 / S4 ------------
+# The coordinator (rack-s5, 2026-12-12): delegated only when $SIM2REAL_FITTED_TWIN names S5 (with the rack record and installs it runs
+# on); credited by the full uuid (the fixed rule); a raising harness reads not_run "harness: ..."; the status is carried unchanged;
+# provisional, with the pins in the evidence. Faults: "<slot>.S5" = that slot's run on an overvoltage supply (board fault 34);
+# "<slot>.S5.jam" = that station clamped by simulated stops for every slot's run (only the jammed one may fail).
+S5_RECORD, S5_INSTALLS = "/rack/record.json", "/rack/installs.jsonl"
+
+
+def _fitted_s5(monkeypatch, answer, *, contains=True, gates=("S5",), inputs=True):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    pin = {"sim2real_sha": PIN, "gates": list(gates), "provisional": "pin 5ae80c17 local-only; driver_moteus b9cc9e83 local-only"}
+    if inputs:
+        pin.update(record=S5_RECORD, installs=S5_INSTALLS)
+    monkeypatch.setenv("SIM2REAL_FITTED_TWIN", json.dumps(pin))
+    calls, pins = [], []
+
+    def run(slot, *, overvoltage=False, jammed_slot=None):
+        calls.append((slot, overvoltage, jammed_slot))
+        return answer(slot, overvoltage, jammed_slot)
+
+    def runner(pin_):
+        pins.append(pin_)
+        if not (pin_.record and pin_.installs):
+            raise ValueError("S5 needs the rack record and installs.jsonl in the pin")
+        return run
+    monkeypatch.setattr(PA, "fitted_s5_runner", runner)
+    monkeypatch.setattr(PA, "fitted_gate_runner", lambda pin_: pytest.fail("S5 must not go through run_fitted_gate"))
+    monkeypatch.setattr(PA, "sim2real_contains", lambda sha: (contains, "the tree under test"))
+    return calls
+
+
+def _s5_answer(uuid="full"):
+    def answer(slot, overvoltage, jammed):
+        evidence = {"record_uuid": FULL[slot] if uuid == "full" else uuid, "physics_ticks": 4000}
+        if overvoltage:
+            return {"status": "fail", "evidence": {**evidence, "board_fault_at_end": 34},
+                    "measurements": [PA.measurement("replies", 120, low=400), PA.measurement("board_fault_code_at_end", 34, high=0)]}
+        travel = 0.01 if jammed == slot else 4.6
+        return {"status": "fail" if jammed == slot else "pass", "evidence": {**evidence, "board_fault_at_end": 0},
+                "measurements": [PA.measurement("replies", 400, low=400),
+                                 PA.measurement("fitted_shaft_travel_deg", travel, "deg", low=1.0)]}
+    return answer
+
+
+def test_without_s5_in_the_fitted_pin_s5_is_never_delegated(monkeypatch):
+    calls = _fitted_s5(monkeypatch, _s5_answer(), gates=("S3", "S4"))
+    monkeypatch.setattr(PA, "fitted_gate_runner", lambda pin_: (lambda *a, **k: pytest.fail("S3/S4 runner on S5")))
+    robot = PA.driver("one-dof-test-rack", "twin")
+    for slot in SLOTS:
+        assert robot.run_gate(f"{slot}.S5")["status"] == "not_run"
+    assert calls == []
+
+
+def test_a_pinned_s5_passes_each_servo_slot_credited_by_its_full_uuid(monkeypatch):
+    calls = _fitted_s5(monkeypatch, _s5_answer())
+    robot = PA.driver("one-dof-test-rack", "twin")
+    for slot in SLOTS:
+        out = robot.run_gate(f"{slot}.S5")
+        assert out["status"] == "pass", (slot, out)
+        ev = out["evidence"]
+        assert ev["provisional"] == "pin 5ae80c17 local-only; driver_moteus b9cc9e83 local-only" and ev["sim2real"] == PIN
+        assert ev["source"].startswith("sim2real.hardware.rack_servo_diagnostics.run_fitted_diagnostics")
+        assert (ev["record"], ev["installs"]) == (S5_RECORD, S5_INSTALLS) and ev["caveats"]
+        assert ev["physics_ticks"] == 4000  # the delegate's own evidence is carried
+        named = {m["name"]: m["outcome"] for m in out["measurements"]}
+        assert named[f"{slot}: board uuid == deployment-db roster"] == "pass" and named["replies"] == "pass"
+    assert calls == [(slot, False, None) for slot in SLOTS]
+
+
+@pytest.mark.parametrize("uuid, status", [(WRONG_TAIL, "fail"), ("3beb3655", "pass"), ("e68d08fb-0000-4000-8000-000000000000", "fail"),
+                                          (None, "fail")])
+def test_s5_credit_is_the_full_uuid_rule(uuid, status, monkeypatch):
+    _fitted_s5(monkeypatch, lambda slot, ov, jam: {"status": "pass", "measurements": [PA.measurement("replies", 400, low=400)],
+                                                   "evidence": {} if uuid is None else {"record_uuid": uuid}})
+    assert PA.driver("one-dof-test-rack", "twin").run_gate("shoulder_free.S5")["status"] == status
+
+
+@pytest.mark.parametrize("status", ["not_run", "partial", "fail"])
+def test_s5s_status_is_carried_unchanged(status, monkeypatch):
+    def answer(slot, ov, jam):
+        if status == "not_run":
+            return {"status": "not_run", "evidence": {"reason": "driver: no reply stream"}}
+        return {"status": status, "measurements": [PA.measurement("replies", None, outcome="not_run")],
+                "evidence": {"record_uuid": FULL[slot]}}
+    _fitted_s5(monkeypatch, answer)
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("wrist_hardstop.S5")
+    assert out["status"] == status
+    if status == "not_run":
+        assert out["evidence"]["reason"] == "driver: no reply stream"
+
+
+@pytest.mark.parametrize("error", [ImportError("cannot import name 'run_fitted_diagnostics'"), RuntimeError("scene failed to build")])
+def test_a_raising_s5_harness_reads_not_run_harness(error, monkeypatch):
+    def answer(slot, ov, jam):
+        raise error
+    _fitted_s5(monkeypatch, answer)
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("wrist_free.S5")
+    assert out["status"] == "not_run" and out["evidence"]["reason"] == f"harness: {type(error).__name__}: {error}"
+    assert out["evidence"]["provisional"]
+
+
+def test_s5_without_the_rack_record_in_the_pin_reads_not_run_harness(monkeypatch):
+    _fitted_s5(monkeypatch, _s5_answer(), inputs=False)
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("wrist_free.S5")
+    assert out["status"] == "not_run" and out["evidence"]["reason"].startswith("harness: ValueError")
+
+
+def test_an_s5_tree_without_the_pinned_commit_answers_nothing(monkeypatch):
+    calls = _fitted_s5(monkeypatch, _s5_answer(), contains=False)
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("shoulder_hardstop.S5")
+    assert out["status"] == "not_run" and PIN in out["evidence"]["reason"] and calls == []
+
+
+def test_the_overvoltage_fault_turns_only_its_slot_red_with_fault_34(monkeypatch):
+    calls = _fitted_s5(monkeypatch, _s5_answer())
+    robot = PA.driver("one-dof-test-rack", "twin", faults=["wrist_free.S5"])
+    out = {slot: robot.run_gate(f"{slot}.S5") for slot in SLOTS}
+    assert {s: a["status"] for s, a in out.items()} == {s: "fail" if s == "wrist_free" else "pass" for s in SLOTS}
+    assert out["wrist_free"]["evidence"]["board_fault_at_end"] == 34
+    assert [c for c in calls if c[1]] == [("wrist_free", True, None)]
+
+
+@pytest.mark.parametrize("jammed", list(SLOTS))
+def test_one_jam_fails_only_the_jammed_station(jammed, monkeypatch):
+    calls = _fitted_s5(monkeypatch, _s5_answer())
+    robot = PA.driver("one-dof-test-rack", "twin", faults=[f"{jammed}.S5.jam"])
+    statuses = {slot: robot.run_gate(f"{slot}.S5")["status"] for slot in SLOTS}
+    assert statuses == {slot: "fail" if slot == jammed else "pass" for slot in SLOTS}
+    assert calls == [(slot, False, jammed) for slot in SLOTS]  # the jam is physical: every sibling runs beside it
+
+
+def test_the_s5_evidence_carries_its_caveat(monkeypatch):
+    _fitted_s5(monkeypatch, _s5_answer())
+    caveat = PA.driver("one-dof-test-rack", "twin").run_gate("shoulder_free.S5")["evidence"]["caveats"]
+    assert "six" in caveat and "not a hardware measurement" in caveat
