@@ -85,10 +85,49 @@ robot-probe = { path = "/home/bam/robot_probe", editable = true }
 [dependency-groups]
 # WHY a dev group: `uv run pytest` here (the forwarding modules' tests) needs robot_probe from its checkout; CI installs
 # with `uv pip install --no-sources ".[...]"`, which reads no groups, so the portable suite is unchanged.
-dev = ["robot-probe"]
+dev = ["robot-probe", "towncrier>=24.7", "griffe>=1"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sim2real"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
+
+# The changelog (versioning/1): one fragment per change in changes/<slug>.<type>.md; tools/release.py runs towncrier.
+[tool.towncrier]
+directory = "changes"
+filename = "CHANGELOG.md"
+start_string = "<!-- towncrier release notes start -->\n"
+title_format = "## {version} — {project_date}"
+# WHY our own template: towncrier's markdown default prints each fragment's slug as an issue link and lists trivial.
+template = "tools/changelog_template.md"
+
+[[tool.towncrier.type]]
+directory = "breaking"
+name = "Breaking"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "added"
+name = "Added"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "changed"
+name = "Changed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "deprecated"
+name = "Deprecated"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "fixed"
+name = "Fixed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "trivial"
+name = "Trivial"
+showcontent = false
