@@ -111,7 +111,9 @@ The gap, stiffness and output share it selects are **predictive parameters, neve
 pick the grid's top, 12000 N.m/rad. So T5 stays not_run. The estimator is verified on j1 / j2 / c1 only. On w1 / w2 / w3 and
 the claw, T1 / T2 read not_run and so does S6, because nothing fixture-free is measured there yet.
 
-## The wrists and the claw: GIM relative-encoder estimator (2026-12-12, sim2real `e31a264`)
+## SUPERSEDED: the wrists and the claw by the GIM relative-encoder estimator (2026-12-12, sim2real `e31a264`)
+
+> Superseded by the position-tapes method below, the same day. Its result is kept as it was recorded: **54/56 wrist + claw draws** passed, with w3 s8 (1.936x) and claw s3 (1.513x) failing.
 
 w1 / w2 / w3 and the claw use the peer's GIM relative-encoder estimator (`gim_encoder_fit.py` sha256 85113304..., called as
 in `verify_helper.py`). It fits on three multisine tapes plus a 6 s command-reversal tape, board-relative start, at nominal
@@ -132,3 +134,31 @@ predictive only. Every drive now runs seeds 0-13. Board-only reference, limit 1.
 Both failures are kept, and not chased here: the peer's user is on them. A board with a failing draw fails, so w3 fails the
 pilot's `arm` slot. The claw is in no pilot slot but is in North Shore's seven-drive arm, so it fails that arm's S6.
 w1 and w2 pass with little margin (1.452, 1.495).
+
+## The wrists and the claw: the position-tapes method (2026-12-12, sim2real `f6481f8`), current
+
+The position-tapes method replaced `gim_encoder_fit.py` on w1 / w2 / w3 and the claw. It is the peer's `motion_fit.py`
+(sha256 345ee128...), called as `run_motion.py` (sha256 eeb661a4...). The torque-packet candidate was not adopted.
+
+How it works:
+
+- **Training data.** The three board-zeroed multisine tapes feed `identify()`. One smooth and one stepped board-zeroed
+  position tape then feed a 7-parameter fit: inertia, output inertia, Coulomb, output friction, viscous, gap, stiffness.
+- **Training predictor.** The fit runs on `closed_integrator.so`, built here from the hashed `closed_integrator.c`
+  (ecf87529...); no binary is copied. Each case refuses to run unless the integrator matches the stock `twin_replay`
+  to 1e-8 for two parameter sets on both tapes.
+- **Scoring.** Final scores and the friction x4 control stay on the stock replay. REPLAY_OUTPUT_INERTIA and
+  REPLAY_OUTPUT_FRICTION are set to the fitted values for both; both are reset to the board's own values before `identify()`.
+- **Status of the parameters.** They are predictive only. T5 and T6 stay not_run.
+
+Results: board-only reference, limit 1.5x, seeds 0-17, receipt `2026-12-12T07-53-03.591661Z.json`.
+
+| drive | T2 pass | worst | friction x4 caught (lowest) | against the peer's motion-<drive>-0.json |
+|---|---|---|---|---|
+| w1 | 18/18 | 0.935 (s15) | 18/18 (49.9x) | identical, 18/18 |
+| w2 | 18/18 | 0.912 (s17) | 18/18 (52.1x) | identical, 18/18 |
+| w3 | 18/18 | 0.909 (s11); s8 now 0.676 | 18/18 (48.2x) | identical, 18/18 |
+| claw | 18/18 | 0.874 (s16); s3 now 0.746 | 18/18 (49.8x) | identical, 18/18 |
+
+j1 / j2 / c1 are unchanged: encoder-split, seeds 0-13, 42/42 pass. The peer's chirp transfer test is supporting evidence only
+(not confirmed by the peer's user) and enters no gate.
