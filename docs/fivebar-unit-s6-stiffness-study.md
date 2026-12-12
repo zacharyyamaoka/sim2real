@@ -55,3 +55,25 @@ below come from receipt `2026-12-12T07-02-30.315303Z.json`, 8 draws per board, w
 Note: T1 / T2's held-out replays run with the torque scale this T6 calibration wrote, as bench_rotor_m2 does. Inconsistency,
 left to its owners: the CAN 16 bench recipe (`bench_rotor_m2`) still credits T5 and T6 through its own virtual camera and
 weighed mass.
+
+## How much the virtual calibration was carrying for T1 / T2 (2026-12-12)
+
+Since `f74c59e`, T1 / T2 identify and replay on the board's **nominal Kt** (the moteus 8.27 / Kv already in every reported
+torque, scale 1.0). That is what the real bring-up knows without a load fixture. Before, they used the scale T6's
+virtual weighed mass wrote. Both runs are in receipt `2026-12-12T07-14-03.375162Z.json`; each row keeps the virtual run as
+`virtual_calibration_study`. Planted drive gain 0.90-1.10. T2 limit: 1.5x the repeat floor.
+
+| board | T2 x floor, nominal Kt | T2 x floor, virtual-mass scale | T1 | twin-friction x4 control caught |
+|---|---|---|---|---|
+| w1 | 0.88-1.28 | 0.84-1.29 | pass 8/8 | 8/8 |
+| w2 | 0.90-1.36 | 0.84-1.32 | pass 8/8 | 8/8 |
+| w3 | 1.01-1.46 | 0.97-1.49 | pass 8/8 | 8/8 |
+| j1 | 0.70-**1.51** | 0.70-1.35 | pass 8/8 | 8/8 |
+| j2 | 0.53-0.76 | 0.53-0.80 | pass 8/8 | 8/8 |
+| c1 | 0.59-0.81 | 0.66-0.81 | pass 8/8 | 8/8 |
+| claw | 0.86-1.37 | 0.88-1.31 | pass 8/8 | 8/8 |
+
+The virtual calibration carried little: T2 moves by at most a few hundredths on 55 of 56 draws. The exception is **j1 seed 5**
+(planted drive gain 1.057): **1.51x** on nominal Kt against **1.35x** with the virtual scale. That draw fails T2, so j1, and
+with it the pilot's `fivebar` slot, reads **fail**. It is recorded as the honest result. w3 sits close to the limit on both
+(up to 1.46-1.49x).
