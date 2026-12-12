@@ -1,6 +1,7 @@
 """Unit-twin S6 (T1 T2 T5 T6) for the five-bar pilot's boards, each on its own record, in SIMULATION.
 
-    env -u VIRTUAL_ENV ~/bam_ws/src/dev/bam_rack_twin/.venv/bin/python -m sim2real.hardware.fivebar_unit_s6 unit bam-fb-arm
+    env -u VIRTUAL_ENV ~/bam_ws/src/dev/bam_rack_twin/.venv/bin/python -m sim2real.hardware.fivebar_unit_s6 run      # every board -> a receipt
+    env -u VIRTUAL_ENV ~/bam_ws/src/dev/bam_rack_twin/.venv/bin/python -m sim2real.hardware.fivebar_unit_s6 answer <receipt> bam-fb-arm
     env -u VIRTUAL_ENV ~/bam_ws/src/dev/bam_rack_twin/.venv/bin/python -m sim2real.hardware.fivebar_unit_s6 board j2 --seeds 0,1
 
 The slot units of bam_fb_pilot_nov_28_2026 (Deployment DB installs): ``bam-fb-arm`` = w1-w3 (CAN 14-16, moteus c1 + SteadyWin
@@ -14,19 +15,19 @@ backlash fit + the gear stiffness from that mass's windup by ``gear_windup.fit_w
 tape), loaded as a private module copy per board whose description is rebound to that board's record. Nothing in
 bench_rotor_m2 is edited; its sha256 goes into every answer.
 
-WHY the stiffness T5 credits is real (the roadmap peer's 2026-12-11 finding on CAN 11 / 15: a "stiffness measured" from a finite
-encoder-vs-camera slope with no torque input): fit_windup regresses twist (encoder - camera) on the LOAD, a weighed mass's
-m g r sin(q) at clearly loaded holds, and calls the stiffness measured only when the compliance's 95 % CI excludes zero. The
-must-fail control ``T5-no-load`` runs the same procedure with the mass taken off the plant while the procedure still assumes it:
-the twist then carries no load, and T5 must not pass. The scorer also reads each draw's planted stiffness against the CI.
+WHY T5 reads not_run and S6 partial at best (the roadmap coordinator's ruling, 2026-12-12, the pendulum's option b): T5 is
+judged only against what the REAL cell can measure, and neither the pilot cell nor North Shore's design has an output-observing
+camera per joint or a weighed load fixture (REAL_CELL_FIXTURES). The recipe still measures the windup stiffness on the twin
+(twist encoder - camera against a weighed mass's load); that is kept as a STUDY in every row (``stiffness_study``) and in
+docs/fivebar-unit-s6-stiffness-study.md, never as gate evidence.
 
-Per board two must-fail controls on that board's own drive, every seed (robot_skills slot_credit: a slot is credited only with a
-caught control on one of its drives):
+The must-fail control, per board, every seed, on that board's own drive (robot_skills slot_credit: a slot is credited only with
+a caught control on one of its drives):
 
 - ``T2-friction-x4``: the identified twin of record's Coulomb friction x4 (pendulum_acceptance's S6 fault), replayed on the same
-  held-out repeats: T2 must fail (bench_rotor_m2's own S6 fault, the description as the twin, is run and reported but cannot be
-  a required control: on a draw near the description it stays green);
-- ``T5-no-load``: the weighed mass absent during the windup holds: T5 must not pass.
+  held-out repeats: T2 must fail. (bench_rotor_m2's own S6 fault, the description as the twin, is run and reported but cannot
+  be a required control: on a draw near the description it stays green.) The study's ``T5-no-load`` (mass absent, load still
+  assumed) is the stiffness test's power, not a control.
 
 WHY provisional (as bench_rotor_m2): a simulation shows the procedure and the fits recover a planted truth on this board's own
 gains, current limit, ratio and torque constant; it cannot score whether the real gearbox behaves like this plant. The output
@@ -77,6 +78,54 @@ REQUIRED_CONTROLS = ("T2-friction-x4",)
 # reported (``description_twin``). The pendulum's S6 fault (pendulum_acceptance TwinSource: "the twin of record's friction x4")
 # separates on every draw.
 FRICTION_FAULT = 4.0
+
+# WHY T5 is not_run (the roadmap coordinator's ruling, 2026-12-12, the pendulum's option b): T5 is judged only against what
+# the REAL cell can measure; a twin may not claim stiffness through a fixture the real cell lacks. The windup measures twist
+# against an output-observing camera per joint and loads it with a weighed mass; neither real cell has either. A cell gets
+# T5 back only when BOTH are named here, from its own records.
+NO_REAL_T5 = "no output observation / load fixture on the real cell"
+REAL_CELL_FIXTURES = {
+    "bam_fb_pilot_nov_28_2026": {
+        "output_observation": None, "load_fixture": None,
+        "checked": ("robotparts boms/pilot-cell.toml + five-bar-arm.toml: cameras are the overhead D435 042222070792 (pick / "
+                    "hand-eye, the tool, not each joint's output), a side D435 and the OBSBOT side view (observability); "
+                    "bam_dev_pkgs origin/main src/deployments/bam_fb_pilot_nov_28_2026 (description/devices_of_record.py, "
+                    "calibration/: one hand-eye pose + joint offsets, no per-joint output tag track); no weighed-mass or load "
+                    "fixture in any of them (2026-12-12)")},
+    "north_shore_transfer_station": {
+        "output_observation": None, "load_fixture": None,
+        "checked": ("North Shore's arm is the same bam_fb_v2 five-bar (driver_moteus north_shore_m2_acceptance ARM_DRIVES); its "
+                    "design names no per-joint output camera or load fixture (2026-12-12)")},
+}
+
+
+def real_t5(cell: str = "bam_fb_pilot_nov_28_2026") -> bool:
+    fixtures = REAL_CELL_FIXTURES.get(cell) or {}
+    return bool(fixtures.get("output_observation") and fixtures.get("load_fixture"))
+
+
+def gate_unit_gates(facts: Mapping[str, Any], *, cell: str = "bam_fb_pilot_nov_28_2026") -> dict[str, dict[str, Any]]:
+    """S6's unit gates on ``facts`` as the real cell can judge them: T5 not_run with NO_REAL_T5 unless the cell has both fixtures."""
+    from ..cards.servo_gates import SERVO, UNIT_GATES  # noqa: PLC0415
+    from ..metrics.servo_gates import evaluate  # noqa: PLC0415
+
+    judged_facts = dict(facts) if real_t5(cell) else {k: v for k, v in facts.items() if k != "encoder_blind"}
+    gates = {g.id: g for g in evaluate(judged_facts, SERVO, allocation_mrad=None)}
+    out = {gid: {"status": gates[gid].status, "value": gates[gid].value, "target": str(gates[gid].target), "detail": gates[gid].detail}
+           for gid in UNIT_GATES}
+    if not real_t5(cell):
+        out["T5"]["detail"] = NO_REAL_T5
+    return out
+
+
+def s6_status(gates: Mapping[str, Mapping[str, Any]]) -> str:
+    """pass when T1 T2 T5 T6 pass; partial when T5 alone is not_run and the rest pass (the pendulum's rule); else fail."""
+    statuses = {gid: gate["status"] for gid, gate in gates.items()}
+    if all(s == "pass" for s in statuses.values()):
+        return "pass"
+    if statuses.get("T5") == "not_run" and all(s == "pass" for g, s in statuses.items() if g != "T5"):
+        return "partial"
+    return "fail"
 ARCMIN = math.pi / (180.0 * 60.0)
 MOTEUS_KT = 8.27  # moteus: torque constant N.m/A = 8.27 / Kv (rpm/V), rotor side
 
@@ -285,10 +334,18 @@ def run_seed(name: str, seed: int, *, controls: Iterable[str] = CONTROLS, show=_
     truth = module.draw_truth(seed)
     started = time.time()
     nominal = module.unit_twin(truth, seed)
-    out = {"board": name, "seed": seed, "truth": dataclasses.asdict(truth), "status": nominal["status"],
-           "unit_gates": nominal["unit_gates"], "facts": nominal["facts"], "truth_check": nominal["truth_check"],
-           "t5": {k: nominal["t5"][k] for k in ("ratio_verified", "gap_ci_half_arcmin", "stiffness_measured", "stiffness_nm_rad",
-                                                 "stiffness_ci95_nm_rad", "stiffness_holds", "backlash_rad")},
+    gates = gate_unit_gates(nominal["facts"])
+    out = {"board": name, "seed": seed, "truth": dataclasses.asdict(truth), "status": s6_status(gates),
+           "unit_gates": gates, "facts": {k: v for k, v in nominal["facts"].items() if k != "encoder_blind"},
+           # WHY a study, never gate evidence (the coordinator's ruling): the windup goes through a virtual output camera and
+           # weighed mass the real cell lacks
+           "stiffness_study": {"unit_gates_with_virtual_fixtures": nominal["unit_gates"],
+                               "truth_check": nominal["truth_check"]["stiffness_nm_rad"],
+                               "backlash_truth": nominal["truth_check"]["backlash_arcmin"],
+                               "t5": {k: nominal["t5"][k] for k in ("ratio_verified", "gap_ci_half_arcmin", "stiffness_measured",
+                                                                     "stiffness_nm_rad", "stiffness_ci95_nm_rad", "stiffness_holds",
+                                                                     "backlash_rad")}},
+           "truth_check": {k: v for k, v in nominal["truth_check"].items() if k not in ("stiffness_nm_rad", "backlash_arcmin")},
            "t6": {"drive_gain_error_pct": nominal["t6"]["drive_gain_error_pct"], "raw_error_pct": nominal["t6"]["raw"]["rack_error_pct"],
                   "written_torque_scale": nominal["t6"]["written_torque_scale"]},
            "controls": {}}
@@ -324,7 +381,7 @@ def run_seed(name: str, seed: int, *, controls: Iterable[str] = CONTROLS, show=_
             from ..metrics.servo_gates import evaluate  # noqa: PLC0415
 
             t5_gate = next(g for g in evaluate(facts, SERVO, allocation_mrad=None) if g.id == "T5")
-            out["controls"][control] = {"drives": [name], "caught": t5_gate.status != "pass", "expect": "T5 does not pass",
+            out["stiffness_study"][control] = {"caught": t5_gate.status != "pass", "expect": "T5 does not pass",
                                         "T5": t5_gate.status, "detail": t5_gate.detail, "stiffness_measured": t5["stiffness_measured"],
                                         "stiffness_nm_rad": t5["stiffness_nm_rad"], "stiffness_ci95_nm_rad": t5["stiffness_ci95_nm_rad"],
                                         "injected": "the weighed mass absent from the plant during the windup holds; the procedure "
@@ -340,28 +397,32 @@ def _run(args: tuple[str, int]) -> dict[str, Any]:
 
 
 def board_answer(name: str, rows: Sequence[Mapping[str, Any]], b: Board) -> dict[str, Any]:
-    """A board's S6 over its draws: pass only when every draw passes AND every REQUIRED control is caught on every draw; the
-    no-load stiffness control is reported as caught draws / draws (see REQUIRED_CONTROLS' WHY)."""
+    """A board's S6 over its draws: the worst draw's status (fail < partial < pass), and fail when a REQUIRED control stayed
+    green on any draw. The stiffness study (virtual fixtures) is summarised apart, never in the verdict."""
     if not rows:
         raise ValueError(f"{name}: no draws (a verdict over zero plants would pass vacuously)")
     statuses = [r["status"] for r in rows]
     blind = sorted({c for r in rows for c, v in r["controls"].items() if not v["caught"] and c in REQUIRED_CONTROLS})
     missing = [c for c in REQUIRED_CONTROLS if any(c not in r["controls"] for r in rows)]
-    power = {c: {"caught_draws": sum(bool(r["controls"][c]["caught"]) for r in rows if c in r["controls"]),
-                 "draws": sum(c in r["controls"] for r in rows),
-                 "missed": [{"seed": r["seed"], **{k: r["controls"][c].get(k) for k in ("T5", "stiffness_nm_rad", "stiffness_ci95_nm_rad")}}
-                            for r in rows if c in r["controls"] and not r["controls"][c]["caught"]]}
-             for c in CONTROLS}
-    status = "pass" if all(s == "pass" for s in statuses) else "fail"
-    if status == "pass" and (blind or missing):
+    status = next((s for s in ("fail", "partial") if s in statuses), "pass") if all(s in ("pass", "partial", "fail") for s in statuses) else "fail"
+    if status != "fail" and (blind or missing):
         status = "fail"  # a control that stayed green: the gate could not have gone red
-    stiffness = [r["truth_check"]["stiffness_nm_rad"] for r in rows]
+    study = [r.get("stiffness_study") or {} for r in rows]
+    truth = [s_["truth_check"] for s_ in study if "truth_check" in s_]
+    no_load = [(r["seed"], s_["T5-no-load"]) for r, s_ in zip(rows, study) if "T5-no-load" in s_]
     return {"board": name, "unit": b.unit, "can_id": b.can_id, "status": status, "seeds": [r["seed"] for r in rows],
             "per_seed": {str(r["seed"]): {"status": r["status"], **_unit_gates(r), "controls": {c: v["caught"] for c, v in r["controls"].items()}}
                          for r in rows},
-            "controls_not_caught": blind, "control_power": power,
-            "stiffness_truth": {"planted_inside_ci": sum(bool(s["planted_inside_ci"]) for s in stiffness), "draws": len(stiffness),
-                                "max_abs_error_pct": max(abs(s["error_pct"]) for s in stiffness)},
+            "controls_not_caught": blind,
+            "control_power": {c: {"caught_draws": sum(bool(r["controls"][c]["caught"]) for r in rows if c in r["controls"]),
+                                  "draws": sum(c in r["controls"] for r in rows)} for c in REQUIRED_CONTROLS},
+            "stiffness_study": {
+                "planted_inside_ci": sum(bool(t["planted_inside_ci"]) for t in truth), "draws": len(truth),
+                "max_abs_error_pct": max((abs(t["error_pct"]) for t in truth if t["error_pct"] is not None and math.isfinite(t["error_pct"])),
+                                         default=None),
+                "no_load_caught": {"caught_draws": sum(bool(c["caught"]) for _, c in no_load), "draws": len(no_load),
+                                   "missed": [{"seed": seed, **{k: c.get(k) for k in ("T5", "stiffness_nm_rad", "stiffness_ci95_nm_rad")}}
+                                              for seed, c in no_load if not c["caught"]]}},
             "board_of_record": {"kp_nm_rad": b.kp_nm_rad, "kd_nm_s_rad": b.kd_nm_s_rad, "max_current_A": b.max_current_a,
                                 "ratio": b.ratio, "kv": b.kv, "kt_out_nm_a": b.kt_out_nm_a, "cap_nm": b.cap_nm,
                                 "drive_cap_nm": b.drive_cap_nm, "type": b.servo_type.name},
@@ -380,16 +441,14 @@ def s6_answer(boards: Mapping[str, Mapping[str, Any]], drives: Sequence[str], *,
     ``measured_drives`` and ``controls`` per drive are what robot_skills' slot_credit reads."""
     missing = [d for d in drives if d not in boards]
     statuses = [boards[d]["status"] for d in drives if d in boards]
-    status = "not_run" if missing else ("pass" if all(s == "pass" for s in statuses) else "fail")
+    status = "not_run" if missing else next((s for s in ("fail", "partial") if s in statuses), "pass")
     # WHY only the required controls under "controls" (2026-12-12): readers apply M1's rule "a control that stays green turns the
-    # gate red" to every entry there; the no-load check is a statistic of the stiffness test (caught on ~95 % of draws by
-    # construction), so it goes under "stiffness_power", never read as a blind must-fail control
-    power = {d: boards[d]["control_power"][c] for d in drives if d in boards for c in CONTROLS if c not in REQUIRED_CONTROLS}
+    # gate red" to every entry there; the stiffness study's no-load check is never one
     controls = {f"{d}:{c}": {"drives": [d], "caught": boards[d]["control_power"][c]["caught_draws"] == boards[d]["control_power"][c]["draws"],
                              "caught_draws": boards[d]["control_power"][c]["caught_draws"], "draws": boards[d]["control_power"][c]["draws"]}
                 for d in drives if d in boards for c in REQUIRED_CONTROLS}
-    measurements = [{"name": f"{d} S6 (T1 T2 T5 T6 over {len(boards[d]['seeds'])} hidden draws, controls caught)",
-                     "value": boards[d]["status"] == "pass", "outcome": "pass" if boards[d]["status"] == "pass" else "fail"}
+    measurements = [{"name": f"{d} S6 (T1 T2 T6 over {len(boards[d]['seeds'])} hidden draws, T5 not_run, friction control caught)",
+                     "value": boards[d]["status"], "outcome": "pass" if boards[d]["status"] in ("pass", "partial") else "fail"}
                     for d in drives if d in boards]
     evidence = {
         "receipt_schema": SCHEMA,
@@ -397,15 +456,13 @@ def s6_answer(boards: Mapping[str, Mapping[str, Any]], drives: Sequence[str], *,
         **({"receipt": receipt["path"], "receipt_stamp": receipt["stamp"], "dev_pkgs_commit": receipt["dev_pkgs_commit"],
             "sim2real_commit": receipt.get("sim2real_commit")} if receipt else {}),
         "provisional": True, "simulated": True, "measured_drives": [d for d in drives if d in boards], "controls": controls,
-        "stiffness_power": {"T5-no-load": power},
-        "boards": {d: {k: v for k, v in boards[d].items() if k != "rows"} for d in drives if d in boards},
-        "stiffness": "real: fit_windup regresses encoder-minus-camera twist on a weighed mass's load m g r sin(q) (24 loaded holds "
-                     "per draw); scored against each draw's planted stiffness (boards.*.stiffness_truth). Its power: with the mass "
-                     "absent and the load still assumed (T5-no-load) the 95 % CI test still reads 'measured' on ~5 % of draws "
-                     "(stiffness_power: caught_draws / draws per drive)",
+        "T5": NO_REAL_T5, "real_cell_fixtures": REAL_CELL_FIXTURES,
+        "boards": {d: {k: v for k, v in boards[d].items() if k not in ("rows", "stiffness_study")} for d in drives if d in boards},
+        "stiffness_study": "docs/fivebar-unit-s6-stiffness-study.md (virtual fixtures; not gate evidence)",
         "disclosure": ("Simulation only, provisional: hidden two-inertia plants drawn per seed around each board's own record; the "
-                       "output camera and weighed mass are virtual fixtures; no real five-bar tape is scored. It cannot show the real "
-                       "gearbox behaves like this plant."),
+                       "procedure's T1 T2 T6 run on virtual fixtures too (camera-aligned zero, weighed mass for T6) as bench_rotor_m2 "
+                       "does; T5 is not_run because the real cells have no output observation or load fixture. It cannot show the "
+                       "real gearbox behaves like this plant."),
     }
     if missing:
         evidence["reason"] = f"no unit-twin S6 measured for {missing}"
