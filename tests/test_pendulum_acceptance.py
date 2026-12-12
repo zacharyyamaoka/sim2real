@@ -1561,3 +1561,43 @@ def test_the_rack_twin_runner_never_resolves_or_opens_a_device_path(monkeypatch)
     robot, _ = _rack_with(_board("pass"))
     run_acceptance_test(("one-dof-test-rack", "pendulum_rack"), robot=robot, save=False)
     assert touched == []
+
+
+def test_importing_and_running_the_rack_twin_never_resolves_a_device_path(tmp_path):
+    """06:11Z pinned run: the harness saw /dev/serial/by-id statted. sim2real.hardware.pendulum and pendulum_can15 resolved their
+    adapter's by-id path at import (DEVICE / ROBOT_CONFIG), and the twin plant took that config. A fresh interpreter guards every
+    path call from before the first sim2real import; a whole rack twin run (stub board twin) must touch nothing under /dev."""
+    import subprocess
+    import sys
+
+    script = tmp_path / "guard.py"
+    script.write_text(f'''
+import os, sys
+touched = []
+def guard(real):
+    def wrapped(path, *args, **kwargs):
+        try:
+            text = os.fsdecode(os.fspath(path))
+        except TypeError:
+            text = ""
+        if text.startswith("/dev") and not text.startswith(("/dev/null", "/dev/urandom", "/dev/shm", "/dev/fd")):
+            touched.append(text)
+        return real(path, *args, **kwargs)
+    return wrapped
+for name in ("open", "stat", "lstat", "listdir", "scandir"):
+    setattr(os, name, guard(getattr(os, name)))
+import json
+sys.path.insert(0, {str(Path(__file__).parent)!r})
+from robot_skills.tasks.acceptance import run_acceptance_test
+from sim2real.hardware import pendulum_acceptance as PA
+from test_pendulum_acceptance import StubBoardTwin, _board
+robot = PA.driver("one-dof-test-rack", "twin", board_twin=StubBoardTwin(_board("pass")))
+run_acceptance_test(("one-dof-test-rack", "pendulum_rack"), robot=robot, save=False)
+print("TOUCHED", json.dumps(sorted(set(touched))))
+''')
+    env = {**os.environ, "ROBOT_ACCEPTANCE": str(tmp_path / "acceptance"), "ROBOT_BT_STATE_TWIN": str(tmp_path / "bt")}
+    env.pop("DEPLOYMENT_INSTALLS", None)
+    out = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, env=env, timeout=600)
+    line = next((l for l in out.stdout.splitlines() if l.startswith("TOUCHED ")), None)
+    assert line is not None, out.stderr[-2000:]
+    assert json.loads(line.removeprefix("TOUCHED ")) == []
