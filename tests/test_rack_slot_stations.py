@@ -291,3 +291,47 @@ def test_a_board_twin_answer_with_the_right_prefix_and_a_wrong_tail_fails(monkey
     robot = PA.driver("one-dof-test-rack", "twin", board_twin=Board())
     assert robot.run_gate("shoulder_free.S1")["status"] == "fail"
     assert robot.run_gate("wrist_free.S1")["status"] == "pass"  # its exact full uuid
+
+
+# ---- the real rack's per-slot unit match (R2 / R3 coverage) follows the same credit rule (the coordinator, 2026-12-12) ---------------
+# _rack_coverage / _unit_matches accepted a full uuid when only its first 8 hex matched the roster.
+ROSTER = {slot: f"moteus:{uuid}" for slot, (_can, uuid, _v) in SLOTS.items()}
+
+
+@pytest.mark.parametrize("observed, station_full, roster, matches", [
+    (FULL["shoulder_free"], FULL["shoulder_free"], "moteus:3beb3655", True),      # exact full
+    (WRONG_TAIL, FULL["shoulder_free"], "moteus:3beb3655", False),                # same prefix, different tail
+    ("moteus:3beb3655", FULL["shoulder_free"], "moteus:3beb3655", True),          # 8 hex only, exact
+    ("3beb3656", FULL["shoulder_free"], "moteus:3beb3655", False),                # 8 hex only, different
+    (WRONG_TAIL, None, "moteus:3beb3655", True),                                  # nothing more than 8 hex on our side
+    (FULL["shoulder_free"], FULL["shoulder_free"], "moteus:2c4971e7", False),     # roster / station conflict
+    ("moteus:2c4971e7", FULL["shoulder_free"], "moteus:2c4971e7", False),
+    (None, FULL["shoulder_free"], "moteus:3beb3655", False),
+])
+def test_the_unit_match_is_the_credit_rule(observed, station_full, roster, matches):
+    assert PA._unit_matches(roster, observed, station_full) is matches
+
+
+def _ready(slots):
+    return {slot: PA.answer([PA.measurement("homed", True)]) for slot in slots}
+
+
+def test_rack_coverage_takes_each_servo_slots_full_uuid_of_record():
+    exact = PA.judge_rack_ready(_ready(ROSTER), expected_units=ROSTER, observed_units=dict(FULL))
+    assert exact["status"] == "pass"
+    wrong = PA.judge_rack_ready(_ready(ROSTER), expected_units=ROSTER, observed_units={**FULL, "shoulder_free": WRONG_TAIL})
+    assert wrong["status"] == "fail"
+    named = {m["name"]: m["outcome"] for m in wrong["measurements"]}
+    assert named["shoulder_free: measured installed unit"] == "fail" and named["wrist_free: measured installed unit"] == "pass"
+
+
+def test_rack_coverage_fails_a_roster_that_conflicts_with_the_station():
+    conflict = {**ROSTER, "shoulder_free": "moteus:2c4971e7"}  # the roster's 8 hex are not the station's full uuid of record
+    out = PA.judge_rack_ready(_ready(conflict), expected_units=conflict, observed_units={**FULL, "shoulder_free": "moteus:2c4971e7"})
+    assert out["status"] == "fail"
+
+
+def test_the_coverage_r3_shares_fails_the_same_prefix_with_another_tail():
+    out = PA._rack_coverage(ROSTER, {**FULL, "wrist_hardstop": FULL["wrist_hardstop"][:-1] + "d"}, set(ROSTER))
+    named = {m["name"]: m["outcome"] for m in out[0]}
+    assert named["wrist_hardstop: measured installed unit"] == "fail" and named["wrist_free: measured installed unit"] == "pass"
