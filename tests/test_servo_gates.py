@@ -173,3 +173,30 @@ def test_schedule_targets_are_cards_data():
                                   "deployment_weighted_pct": 99.0, "reversals": 50, "reversal_q_cells": 8, "stops_per_direction": 20,
                                   "stop_positions": 5, "condition_number": 20.0, "ci_half_width_pct": 20.0}
     assert ladders.GATE_PCT == cards.MINIMUM_COVERAGE_PCT  # the cards' coverage gate is the schedule's, one number
+
+
+# ---- T5 on a rigid twin (m2w12 task 2, the dispatcher's option (b), 2026-12-11) ---------------------------------------------
+RIGID = "rigid twin: no gear to measure; T5 is judged on the real servo or against a planted gear"
+
+
+def _t5(blind):
+    return next(g for g in _evaluate(11, {"encoder_blind": blind}) if g.id == "T5")
+
+
+def test_t5_on_a_rigid_twin_is_not_run_with_its_reason():
+    t5 = _t5({"rigid_twin": True, "reason": RIGID})
+    assert t5.status == "not_run" and t5.detail == RIGID
+
+
+def test_t5_against_a_planted_gear_passes_on_the_right_stiffness_and_fails_on_the_wrong_one():
+    measured = {"direct_drive": False, "ratio_verified": True, "gap_ci_half_arcmin": 0.4, "stiffness_measured": True,
+                "stiffness_ci95_nm_rad": [285.0, 316.0]}
+    assert _t5({**measured, "twin_stiffness_nm_rad": 300.0}).status == "pass"
+    wrong = _t5({**measured, "twin_stiffness_nm_rad": 900.0})
+    assert wrong.status == "fail" and "900" in wrong.detail
+
+
+def test_t5_without_an_output_observation_still_fails_closed():
+    blind = {"stiffness_measured": False, "gap_ci_half_arcmin": None, "ratio_verified": False,
+             "reason": "the twin has no separate output-angle observation"}
+    assert _t5(blind).status == "fail"

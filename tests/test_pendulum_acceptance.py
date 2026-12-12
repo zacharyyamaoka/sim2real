@@ -81,10 +81,11 @@ def test_each_injected_fault_turns_its_gate_red_mutation_score_100(monkeypatch):
         nominal = PA.driver(deployment, "twin").run_gate(gate)
         faulted = PA.driver(deployment, "twin", faults=[gate]).run_gate(gate)
         if gate == "S6":
-            # A rigid hinge has no observable gear windup. The separate friction fault must still be detected by T2.
+            # A rigid hinge has no gear to measure: T5 not_run (the dispatcher's option (b), 2026-12-11), so nominal S6 is
+            # partial, never green. The separate friction fault must still be detected by T2.
             assert nominal["evidence"]["T2"]["status"] == "pass"
-            assert nominal["evidence"]["T5"]["status"] == "fail"
-            assert nominal["evidence"]["windup"]["stiffness_measured"] is False
+            assert nominal["evidence"]["T5"]["status"] == "not_run"
+            assert nominal["evidence"]["windup"]["rigid_twin"] is True
             assert faulted["evidence"]["T2"]["status"] == "fail"
         if gate in ("R2", "R3"):
             assert set(nominal["evidence"]["missing_slots"]) == {"shoulder_free", "shoulder_hardstop", "wrist_free", "wrist_hardstop"}
@@ -93,13 +94,44 @@ def test_each_injected_fault_turns_its_gate_red_mutation_score_100(monkeypatch):
                 return [m["outcome"] for m in result["measurements"] if name in m["name"] and
                         (gate == "R3" or m["name"].startswith("shoulder_pendulum:"))]
             assert fault_checks(nominal) == ["pass"] and fault_checks(faulted) == ["fail"]
-        want = {"P11": "partial", "S6": "fail", "R2": "fail", "R3": "fail"}.get(gate, "pass")
+        want = {"P11": "partial", "S6": "partial", "R2": "fail", "R3": "fail"}.get(gate, "pass")
         ok = nominal["status"] == want and faulted["status"] == "fail"
         caught += ok
         if not ok:
             missed.append((deployment, gate, nominal["status"], faulted["status"]))
     print(f"\ntwin mutation score: {caught}/{len(CASES)} injected faults caught = {100.0 * caught / len(CASES):.1f} %")
     assert missed == []
+
+
+# ---- T5 on a rigid twin (the dispatcher's option (b), 2026-12-11) ------------------------------------------------------
+@pytest.mark.parametrize("deployment", ["pendulum_can11", "pendulum_can15"])
+def test_a_rigid_twin_reads_t5_not_run_and_never_turns_s6_green(deployment):
+    s6 = PA.driver(deployment, "twin").run_gate("S6")
+    assert s6["evidence"]["T5"]["status"] == "not_run"
+    assert s6["evidence"]["T5"]["detail"] == PA.RIGID_TWIN_T5
+    assert s6["evidence"]["windup"] == {"rigid_twin": True, "reason": PA.RIGID_TWIN_T5}
+    assert s6["status"] in ("partial", "not_run")
+
+
+def test_a_rigid_twin_cannot_make_s6_green_even_when_every_other_gate_passes():
+    facts = {"floor": {"kind": "repeats", "repeats": 5, "mrad": 1.0}, "twin_mrad": 1.0, "drive_gain_error_pct": 0.0,
+             "encoder_blind": {"rigid_twin": True, "reason": PA.RIGID_TWIN_T5}}
+    out = PA.judge_servo_gates(facts, ("T1", "T2", "T5", "T6"), 1.0)
+    assert out["evidence"]["T1"]["status"] == out["evidence"]["T2"]["status"] == out["evidence"]["T6"]["status"] == "pass"
+    assert out["status"] == "partial"
+    t5 = next(m for m in out["measurements"] if m["name"].startswith("T5"))
+    assert t5["outcome"] == "not_run"
+
+
+def test_a_geared_twin_without_an_output_observation_still_fails_closed(monkeypatch):
+    """The analytical plant reports no output angle. Told it carries a gear, T5 must fail, not skip."""
+    st = PA.station("pendulum_can11")
+    monkeypatch.setattr(PA, "twin_gear", lambda station, backend: {"backlash_rad": 0.004, "gear_stiffness_nm_rad": 300.0})
+    blind = PA.encoder_blind_facts(st, "analytical", PA.TwinStation(st, ()).hw)
+    assert blind["reason"] == "the twin has no separate output-angle observation" and not blind.get("rigid_twin")
+    facts = {"floor": {"kind": "repeats", "repeats": 5, "mrad": 1.0}, "twin_mrad": 1.0, "drive_gain_error_pct": 0.0, "encoder_blind": blind}
+    out = PA.judge_servo_gates(facts, ("T1", "T2", "T5", "T6"), 1.0)
+    assert out["evidence"]["T5"]["status"] == "fail" and out["status"] == "fail"
 
 
 def test_whole_twin_dat_of_pendulum_can11_end_to_end():
