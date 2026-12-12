@@ -15,6 +15,7 @@ import math
 import subprocess
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from sim2real.hardware import pendulum_acceptance as PA
@@ -806,3 +807,35 @@ def test_r3_slot_faults_never_reach_the_board_twin(monkeypatch):
     monkeypatch.setattr(PA, "board_twin_from_pin", lambda pin_, faults=(): seen.append(tuple(faults)) or object())
     PA.driver("one-dof-test-rack", "twin", faults=["shoulder_free.R3", "wrist_hardstop.R3.jam", "wrist_free.S1"])
     assert seen == [("wrist_free.S1",)]
+
+
+# The coordinator (rack-r3-fitted fix, 2026-12-12): the 2026-11-15 commanded window (config.hardware board_window_rad) is the travel these
+# boards were commanded over on this install, so an R3 tape stays a margin inside it, as the hardstop slots stop short of their stops.
+# The first run's free slots left it at 1.0x (wrist_free -3.358 against -3.33 rad, shoulder_free -2.903 against -2.9).
+WINDOWS = {"shoulder_free": (-2.9, 3.05), "shoulder_hardstop": (-0.2, 3.05), "wrist_free": (-3.33, 2.85), "wrist_hardstop": (-2.97, 2.59)}
+FAMILY = {"shoulder_free": "shoulder", "shoulder_hardstop": "shoulder", "wrist_free": "wrist", "wrist_hardstop": "wrist"}
+
+
+@pytest.fixture
+def deployment_windows(monkeypatch):
+    import sys  # noqa: PLC0415
+    import types  # noqa: PLC0415
+
+    hardware = types.ModuleType("config.hardware")
+    hardware.BY_JOINT = {slot: types.SimpleNamespace(board_window_rad=WINDOWS[slot], family=FAMILY[slot]) for slot in WINDOWS}
+    config = types.ModuleType("config")
+    config.hardware = hardware
+    monkeypatch.setitem(sys.modules, "config", config)
+    monkeypatch.setitem(sys.modules, "config.hardware", hardware)
+
+
+@pytest.mark.parametrize("slot", list(SLOTS))
+def test_an_r3_tape_never_leaves_its_commanded_window_at_any_rung(slot, deployment_windows):
+    plan = PA.r3_tape(slot, PA.station(slot))
+    low, high = WINDOWS[slot]
+    rest, amplitude = plan["rest_board_rad"], plan["amplitude_board_rad"]
+    for speed in PA.SPEEDS:  # every rung plays the same excursion (only the leg scales): 0 -> amplitude -> 0 from rest
+        target = PA.raised_cosine(amplitude, plan["leg_s"] / speed)
+        reach = [rest + target(t)[0] for t in np.linspace(0.0, target.duration_s, 400)]
+        assert low + PA.R3_STOP_MARGIN_RAD - 1e-9 <= min(reach) and max(reach) <= high - PA.R3_STOP_MARGIN_RAD + 1e-9, (slot, speed)
+    assert abs(amplitude) > 0.5  # still a real excursion
