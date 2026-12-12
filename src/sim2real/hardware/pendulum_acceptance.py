@@ -1007,6 +1007,9 @@ class FittedTwinPin:
     sim2real_sha: str
     gates: frozenset = frozenset({"S3", "S4"})
     provisional: str | None = None
+    # S5's inputs (run_fitted_diagnostics): the rack record and installs.jsonl its six fitted stations are checked against
+    record: str | None = None
+    installs: str | None = None
 
     @classmethod
     def from_env(cls, name: str = "SIM2REAL_FITTED_TWIN") -> "FittedTwinPin | None":
@@ -1014,13 +1017,25 @@ class FittedTwinPin:
         if not text:
             return None
         doc = json.loads(text)
-        return cls(str(doc["sim2real_sha"]), frozenset(doc.get("gates") or ("S3", "S4")), doc.get("provisional"))
+        return cls(str(doc["sim2real_sha"]), frozenset(doc.get("gates") or ("S3", "S4")), doc.get("provisional"),
+                   doc.get("record"), doc.get("installs"))
 
 
 # What a fitted answer can and cannot claim, put in its evidence (the coordinator, 2026-12-12)
 FITTED_CAVEATS = {
     "S3": "the fitted twin agreeing with the recorded sign (calibration/2026-12-11-camera-directions.json), not a new physical measurement",
     "S4": "stops as frozen in station(): CAN 13's lower stop is CAD-only (the 344 deg arc), its upper (the bolt) measured",
+    "S5": "driver_moteus' rack S5 excursion over all six installed stations' fitted twins on one simulated bus (the four servo slots' "
+          "adopted November twins, the pendulums' twins of record); the board firmware is the board twin's, not a hardware measurement",
+}
+FITTED_SOURCE = {"S5": "sim2real.hardware.rack_servo_diagnostics.run_fitted_diagnostics (Codex)"}
+JAM = "jam"  # "<slot>.S5.jam": that station clamped by simulated stops at its start, for every slot's S5 run (the jam is physical)
+
+# The pendulums' fitted models for S5's bus (their Station has no twin_json): the twins of record their Station.sources cite, and the
+# time each was frozen (its board power config is the one it held then, as the servo slots' is at adoption)
+PENDULUM_FITS = {
+    "shoulder_pendulum": ("/home/bam/sim2real_agent/experiments/can11_1130/twins/can11/can11-k800a.json", "2026-12-02T20:14:42Z"),
+    "wrist_pendulum": ("/archive/datasets/bam_rig/rack_2026-12-02/can15/twins/can15/can15-r10a.json", "2026-12-02T20:50:10Z"),
 }
 
 
@@ -1041,6 +1056,70 @@ def fitted_gate_runner(pin: FittedTwinPin) -> Callable[..., Mapping[str, Any]]:
     from .rack_servo_diagnostics import run_fitted_gate  # noqa: PLC0415  (Codex's module, on the pinned tree only)
 
     return run_fitted_gate
+
+
+def open_fitted_stations(stack: Any, record: Path, installs: Path, *, jammed_slot: str | None = None) -> dict:
+    """Fresh fitted simulations ({slot: FittedStation}) of every installed slot on the rack (all six), each built from its station():
+    the four servo slots as Codex's run_fitted_gate builds them (station.twin_json at its adopted rest and stops, the board of record,
+    its power config at adoption), the two pendulums from their twins of record (PENDULUM_FITS) at their gravity bottom. `jammed_slot`:
+    that station's stops clamp it at its start (+-0.1 mrad), as Codex's jam matrix does. `stack` (an ExitStack) owns them."""
+    from datetime import datetime  # noqa: PLC0415
+
+    from bam_rack_twin import pendulum_twin  # noqa: PLC0415  (the rack interpreter's, on the pinned tree only)
+    from bam_rack_twin.stations import load_stations  # noqa: PLC0415
+    from config.hardware import BY_JOINT  # noqa: PLC0415  (the deployment's own config)
+    from config.homing import station_config  # noqa: PLC0415
+    from driver_moteus.installed_rack import InstalledRackElectronics  # noqa: PLC0415
+    from robot_msgs.control import HardwareInterface  # noqa: PLC0415
+
+    from .mujoco import MujocoConfig  # noqa: PLC0415
+    from .rack_servo_diagnostics import FittedStation  # noqa: PLC0415
+    from .rack_slot_twins import SLOT_TWINS  # noqa: PLC0415
+
+    boards = {board.can_id: board for board in load_stations(record)}
+    roster = InstalledRackElectronics(record, installs).boards
+    stations = {}
+    for slot, unit in roster.items():
+        st = station(SLOTS.get(slot, slot))
+        if st.can_id != unit.can_id or unit.uuid is None or st.unit != f"moteus:{unit.uuid.split('-')[0]}":
+            raise ValueError(f"{slot}: the installed board ({unit.can_id}, {unit.uuid}) is not station {st.deployment}'s ({st.unit})")
+        board, installed = boards[st.can_id], BY_JOINT[slot]
+        if slot in SLOT_TWINS:
+            frozen = SLOT_TWINS[slot]
+            fit_path, adopted, rest = Path(st.twin_json), frozen["adopted_utc"], frozen["rest_board_rad"]
+            if hashlib.sha256(fit_path.read_bytes()).hexdigest() != frozen["twin_json_sha256"]:
+                raise ValueError(f"{slot}: fitted model differs from its recorded digest")
+            stops = tuple(frozen["stops_board_rad"]) if any(v is not None for v in st.stops_rad) else None
+        else:
+            fit, adopted = PENDULUM_FITS[slot]
+            fit_path, rest, stops = Path(fit), st.bottom_rad, None
+        power = pendulum_twin.board_power_config(st.can_id, at_s=datetime.fromisoformat(adopted).timestamp())
+        _, parameters = pendulum_twin.twin_parameters(st.can_id, json.loads(fit_path.read_bytes()), board=board, bus_v=st.bus_supply_v,
+                                                      power_config=power, rest_rad=rest, trajectory_limits="none")
+        if slot == jammed_slot:
+            stops = (rest - 1e-4, rest + 1e-4)
+        config = MujocoConfig(initial_rad=rest, pid=board.output_pid(), cap_nm=installed.cap_nm, stops_rad=stops)
+        hw = stack.enter_context(HardwareInterface.from_robot_description(None, config, config=station_config(slot), parameters=parameters))
+        stations[slot] = FittedStation(hw.backend, st.can_id, st.unit, str(fit_path))
+    return stations
+
+
+def fitted_s5_runner(pin: FittedTwinPin) -> Callable[..., Mapping[str, Any]]:
+    """S5 for one slot (run(slot, *, overvoltage, jammed_slot)) by Codex's run_fitted_diagnostics on fresh fitted simulations of all six
+    installed stations (open_fitted_stations), checked against the pin's rack record and installs.jsonl."""
+    import contextlib  # noqa: PLC0415
+
+    from .rack_servo_diagnostics import run_fitted_diagnostics  # noqa: PLC0415  (Codex's module, on the pinned tree only)
+
+    if not (pin.record and pin.installs):
+        raise ValueError("S5 needs the rack record and installs.jsonl in the pin ($SIM2REAL_FITTED_TWIN record / installs)")
+    record, installs = Path(pin.record), Path(pin.installs)
+
+    def run(slot: str, *, overvoltage: bool = False, jammed_slot: str | None = None) -> Mapping[str, Any]:
+        with contextlib.ExitStack() as stack:  # WHY fresh per run: the caller owns the simulations (run_fitted_diagnostics' contract)
+            stations = open_fitted_stations(stack, record, installs, jammed_slot=jammed_slot)
+            return run_fitted_diagnostics(slot, record, installs, stations, overvoltage=overvoltage, jammed_slot=jammed_slot)
+    return run
 
 
 def _credit_uuid(roster_unit: str, full: str | None, uuid: Any) -> bool:
@@ -1090,8 +1169,10 @@ def judge_board_twin(slot: str, roster_unit: str, board: Mapping[str, Any], pin:
 def judge_fitted(slot: str, gate: str, st: "Station", roster_unit: str, answer_: Mapping[str, Any], pin: FittedTwinPin) -> dict:
     """A fitted diagnostics answer for one servo slot, credited only to the roster's board (full uuid or its 8 hex); its status is carried
     unchanged (not_run and partial included), another uuid or none fails. Provisional, with the pin and the caveats in the evidence."""
-    evidence = {**dict(answer_.get("evidence") or {}), "source": "sim2real.hardware.rack_servo_diagnostics.run_fitted_gate (Codex)",
+    evidence = {**dict(answer_.get("evidence") or {}),
+                "source": FITTED_SOURCE.get(gate, "sim2real.hardware.rack_servo_diagnostics.run_fitted_gate (Codex)"),
                 "sim2real": pin.sim2real_sha, "roster_unit": roster_unit, "caveats": FITTED_CAVEATS.get(gate, ""),
+                **({"record": pin.record, "installs": pin.installs} if gate == "S5" else {}),
                 **({"provisional": pin.provisional} if pin.provisional else {})}
     measurements = list(answer_.get("measurements") or [])
     if answer_.get("status") == "not_run":
@@ -3051,8 +3132,12 @@ class PendulumAcceptance:
             return not_run(f"the sim2real tree under test ({what}) does not contain the pinned {pin.sim2real_sha} cleanly: the fitted "
                            "diagnostics are not the pinned ones, so they answer nothing", slot=slot, **provisional)
         try:
-            run = fitted_gate_runner(pin)
-            answer_ = dict(run(gate, slot, station(slot), fault=gate if f"{slot}.{gate}" in self.fitted_faults else None))
+            if gate == "S5":
+                jammed = next((f.split(".")[0] for f in sorted(self.fitted_faults) if f.endswith(f".S5.{JAM}")), None)
+                answer_ = dict(fitted_s5_runner(pin)(slot, overvoltage=f"{slot}.S5" in self.fitted_faults, jammed_slot=jammed))
+            else:
+                run = fitted_gate_runner(pin)
+                answer_ = dict(run(gate, slot, station(slot), fault=gate if f"{slot}.{gate}" in self.fitted_faults else None))
         except Exception as error:  # noqa: BLE001  (a harness that cannot run says nothing about the station)
             return not_run(f"harness: {type(error).__name__}: {error}", slot=slot, **provisional)
         return judge_fitted(slot, gate, station(slot), installed_rack_units()[slot], answer_, pin)
