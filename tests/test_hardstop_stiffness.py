@@ -1,0 +1,213 @@
+"""Gear stiffness from pressing the output against a stop with a staircase of motor torques (lane m2w15, 2026-12-12).
+
+    env -u VIRTUAL_ENV PYTHONPATH=/home/bam/sim2real/src /home/bam/bam_ws/src/dev/bam_rack_twin/.venv/bin/python -m pytest -q -p no:cacheprovider /home/bam/sim2real/tests/test_hardstop_stiffness.py
+
+The twin tests plant a HIDDEN gear (k, gap) and a HIDDEN stop stiffness in CAN 13's twin of record (shoulder_hardstop: the rack's JMC60
+stop plate on the same StepperOnline AD60-G10 gearbox model as CAN 11), with its real stops (cad2robot hardstops.json revolute_6:
+-344.016 deg and 0 deg), and read the routine's verdict through a camera and encoder noise model. Tolerances are drafts (WHY: draft).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from sim2real.hardware.hardstop_stiffness import CONTACT_TRAVEL_MAX_RAD, STOP_SHARE_MAX, Staircase, fit_hardstop_k
+
+# WHY: draft. The recovered k within 5 % of the planted one, and the planted one inside the 95 % CI.
+K_REL_TOL = 0.05
+# WHY 0.05 deg: the rack D405's per-frame scatter on a still link (m2w12, CAMERA_SIGMA_DEG: medians 0.036-0.051 deg in
+# acceptance_laned/tracks/{can11_heldout_b5,can11_b123_rt_2155,can11_holdsA}.json).
+CAMERA_SIGMA_RAD = math.radians(0.05)
+# WHY 2e-5 rad: an assumed moteus encoder scatter at the output (a 14-bit rotor reading is 38 urad at the output of a 10:1). Draft.
+ENCODER_SIGMA_RAD = 2.0e-5
+CAN13_STOPS = (-6.004219, 0.0)
+# WHY 0.001 rad: the AD60's 3 arcmin backlash spec (stepperonline-ad60-g10-d14) is 0.87 mrad.
+PLANTED_GAP = 0.001
+
+
+def recovers(fit: dict, planted: float) -> bool:
+    """The acceptance rule a planted gear must pass, and a wrong one must fail."""
+    if not fit["stiffness_measured"]:
+        return False
+    low, high = fit["stiffness_ci95_nm_rad"]
+    return abs(fit["stiffness_nm_rad"] / planted - 1.0) <= K_REL_TOL and low <= planted <= high
+
+
+# ------------------------------------------------------------------------------------------------------------------ the fit alone
+def _holds(k: float, k_stop: float, *, camera=0.0, seed=0, flanks=(1, -1), steps=(1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0)):
+    rng = np.random.default_rng(seed)
+    tau, motor, out, se = [], [], [], []
+    for s in flanks:
+        for t in steps:
+            o = s * t / k_stop + (0.0 if s > 0 else -6.0) + rng.normal(0, camera)
+            tau.append(s * t)
+            out.append(o)
+            motor.append(o + s * (PLANTED_GAP / 2 + t / k))
+            se.append(camera)
+    return tau, motor, out, se
+
+
+@pytest.mark.parametrize("k", [1500.0, 6000.0])
+def test_fit_recovers_the_gear_behind_a_stiff_stop(k):
+    tau, motor, out, se = _holds(k, 20 * k)
+    fit = fit_hardstop_k(tau, motor, out, output_se=se)
+    assert recovers(fit, k) and fit["soft_stop"] is False
+    assert fit["gap_rad"] == pytest.approx(PLANTED_GAP, rel=1e-6)
+
+
+@pytest.mark.parametrize("k", [1500.0, 6000.0])
+def test_fit_flags_a_soft_stop_instead_of_absorbing_it(k):
+    tau, motor, out, se = _holds(k, k)
+    fit = fit_hardstop_k(tau, motor, out, output_se=se)
+    assert not fit["stiffness_measured"] and fit["soft_stop"] is True and fit["reason"].startswith("soft stop")
+    # the series spring the encoder alone sees is half the gear; the camera-corrected number is the gear, reported on the side
+    assert fit["series_stiffness_nm_rad"] == pytest.approx(k / 2, rel=1e-6)
+    assert fit["stiffness_camera_corrected_nm_rad"] == pytest.approx(k, rel=1e-6)
+
+
+def test_fit_does_not_claim_a_stop_the_camera_cannot_bound():
+    # a perfectly stiff stop seen through a camera 20x noisier per hold than the rack's 20 s mean: the share's CI is wide open
+    tau, motor, out, se = _holds(6000.0, 1e9, camera=math.radians(0.08), seed=3)
+    fit = fit_hardstop_k(tau, motor, out, output_se=se)
+    assert not fit["stiffness_measured"] and fit["reason"].startswith("stop compliance not bounded")
+
+
+def test_fit_refuses_an_output_that_moves():
+    # a pendulum with no stop: the output follows the torque through gravity's ~4.7 N.m/rad
+    tau, motor, out, se = _holds(6000.0, 4.7)
+    fit = fit_hardstop_k(tau, motor, out, output_se=se)
+    assert not fit["stiffness_measured"] and "not held at a stop" in fit["reason"]
+    assert fit["contact_travel_rad"] > CONTACT_TRAVEL_MAX_RAD
+
+
+@pytest.mark.parametrize("bad", ["empty", "few", "nan", "shape", "flat"])
+def test_fit_refuses_malformed_holds(bad):
+    tau, motor, out, se = _holds(6000.0, 1.2e5)
+    if bad == "empty":
+        tau = motor = out = se = []
+    elif bad == "few":
+        tau, motor, out, se = tau[:3] + tau[7:], motor[:3] + motor[7:], out[:3] + out[7:], se[:3] + se[7:]
+    elif bad == "nan":
+        motor[2] = math.nan
+    elif bad == "shape":
+        out = out[:-1]
+    elif bad == "flat":
+        tau = [math.copysign(2.0, t) for t in tau]
+    fit = fit_hardstop_k(tau, motor, out, output_se=None if bad == "shape" else se)
+    assert not fit["stiffness_measured"] and fit["stiffness_nm_rad"] is None and fit["reason"]
+
+
+def test_staircase_is_slow_before_fast():
+    with pytest.raises(ValueError):
+        Staircase(direction=1, steps_nm=(4.0, 1.0))
+    with pytest.raises(ValueError):
+        Staircase(direction=0)
+    assert Staircase(direction=-1).steps_nm[0] == min(Staircase(direction=-1).steps_nm)
+
+
+# ------------------------------------------------------------------------------------------------------------------ the twin
+class _Noisy:
+    """The rack's camera and encoder scatter between the routine and the twin (fresh draws per read)."""
+
+    def __init__(self, hw, seed: int):
+        self.hw, self.rng = hw, np.random.default_rng(seed)
+        self.joint_names, self.period_s = hw.joint_names, hw.period_s
+
+    def write(self, command):
+        self.hw.write(command)
+
+    def read(self):
+        state = self.hw.read()
+        meta = dict(state.truth.meta)
+        meta["link_position"] += self.rng.normal(0.0, CAMERA_SIGMA_RAD)
+        position = np.asarray(state.position, dtype=float) + self.rng.normal(0.0, ENCODER_SIGMA_RAD, size=len(state.position))
+        return SimpleNamespace(position=position, velocity=state.velocity, effort=state.effort, truth=SimpleNamespace(meta=meta))
+
+
+# WHY these sim holds: 2 s, the first 0.5 s settling, the camera read every 10 ms tick = 150 frames per hold, the same count (and so the
+# same white-noise mean) as the rack's 20 s holds at 7.5 frames/s, in a tenth of the simulated time.
+SIM_PLAN = dict(hold_s=2.0, settle_s=0.5, camera_frame_s=0.01)
+
+
+def _press_can13(tmp_path, *, k, k_stop, stops=CAN13_STOPS, lugre=False, seed=0, flanks=(1, -1), max_travel_rad=0.1):
+    pytest.importorskip("gear_backlash")
+    pytest.importorskip("bam_rack_twin.schedule")
+    from bam_rack_twin.schedule import record_twin
+
+    from sim2real.hardware import hardstop_stiffness as hs
+
+    _, record = record_twin(13)
+    friction = {} if lugre else {"friction_lugre": None, "frictionloss_nm": 0.3}
+    twin = dataclasses.replace(record, backlash_rad=PLANTED_GAP, gear_stiffness_nm_rad=k, rotor_inertia_fraction=0.5,
+                               output_friction_fraction=0.0, damping_nm_s_rad=0.05, **friction)
+    presses = []
+    for i, direction in enumerate(flanks):
+        start = (CAN13_STOPS[1] - 0.02) if direction > 0 else (CAN13_STOPS[0] + 0.02)
+        config, parameters = hs.hardstop_twin(13, twin, stops_rad=stops, stop_stiffness_nm_rad=k_stop, initial_rad=start,
+                                              scene_dir=tmp_path)
+        plan = Staircase(direction=direction, max_travel_rad=max_travel_rad, **SIM_PLAN)
+        presses.append(hs.run_press(config, parameters, "can13_hinge", plan, wrap=lambda hw, s=seed + i: _Noisy(hw, s)))
+    return hs.judge(presses)
+
+
+@pytest.mark.parametrize("k", [1500.0, 6000.0])
+def test_twin_recovers_a_planted_gear_and_a_wrong_k_goes_red(tmp_path, k):
+    fit = _press_can13(tmp_path, k=k, k_stop=20 * k)
+    assert recovers(fit, k), fit["reason"]
+    assert fit["soft_stop"] is False and fit["stop_share_ci95_high"] <= STOP_SHARE_MAX
+    # the mutation: the same verdict judged against a gear 30 % off either way must fail
+    assert not recovers(fit, 1.3 * k) and not recovers(fit, k / 1.3)
+    # both flanks loaded; each flank's own CI holds the planted gear too
+    assert set(fit["flanks"]) == {"+1", "-1"}
+    for flank in fit["flanks"].values():
+        low, high = flank["stiffness_ci95_nm_rad"]
+        assert low <= k <= high
+
+
+def test_twin_with_the_record_s_rotor_friction_still_recovers_the_gear(tmp_path):
+    # CAN 13's twin of record's LuGre (static 0.5 / Coulomb 0.7 N.m, bristles 2775 N.m/rad) on the ROTOR: the loading leg slides, so its
+    # friction is an offset; the unloading leg sticks, and its hysteresis is reported, not fitted.
+    fit = _press_can13(tmp_path, k=6000.0, k_stop=1.2e5, lugre=True)
+    assert recovers(fit, 6000.0), fit["reason"]
+    assert all(h["max_twist_gap_rad"] > 2e-5 for h in fit["hysteresis"])
+
+
+def test_twin_soft_stop_is_flagged_by_the_camera(tmp_path):
+    k = 6000.0
+    fit = _press_can13(tmp_path, k=k, k_stop=k)
+    assert not fit["stiffness_measured"] and fit["soft_stop"] is True, fit["reason"]
+    # what the encoder alone would have called the gear: the series spring, about half
+    assert fit["series_stiffness_nm_rad"] < 0.6 * k
+    low, high = fit["stiffness_camera_corrected_ci95_nm_rad"]
+    assert low <= k <= high
+
+
+def test_twin_without_a_stop_refuses(tmp_path):
+    fit = _press_can13(tmp_path, k=6000.0, k_stop=1.2e5, stops=None, flanks=(1,))
+    assert not fit["stiffness_measured"] and fit["reason"].startswith("no stop within")
+
+
+def test_twin_pendulum_without_a_stop_refuses_to_judge(tmp_path):
+    """CAN 11's twin of record (a 4.7 N.m pendulum, no stop): the approach stalls where gravity balances the smallest step, which looks like
+    contact; the staircase then swings the output, and the camera refuses it."""
+    pytest.importorskip("gear_backlash")
+    pytest.importorskip("bam_rack_twin.schedule")
+    from bam_rack_twin.schedule import record_twin
+
+    from sim2real.hardware import hardstop_stiffness as hs
+
+    _, record = record_twin(11)
+    twin = dataclasses.replace(record, backlash_rad=PLANTED_GAP, gear_stiffness_nm_rad=6000.0, rotor_inertia_fraction=0.5,
+                               output_friction_fraction=0.0, friction_lugre=None, frictionloss_nm=0.3)
+    config, parameters = hs.hardstop_twin(11, twin, stops_rad=None, stop_stiffness_nm_rad=None,
+                                          initial_rad=float(record.gravity_bottom_rad), scene_dir=tmp_path)
+    plan = Staircase(direction=1, max_travel_rad=0.6, steps_nm=(1.0, 2.0, 3.0, 4.0), unload=False, **SIM_PLAN)
+    press = hs.run_press(config, parameters, "can11_hinge", plan, wrap=lambda hw: _Noisy(hw, 7))
+    fit = hs.judge([press])
+    assert not fit["stiffness_measured"]
+    assert fit["reason"] and "not held at a stop" in fit["reason"], fit["reason"]
