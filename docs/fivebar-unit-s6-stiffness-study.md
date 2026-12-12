@@ -77,3 +77,36 @@ The virtual calibration carried little: T2 moves by at most a few hundredths on 
 (planted drive gain 1.057): **1.51x** on nominal Kt against **1.35x** with the virtual scale. That draw fails T2, so j1, and
 with it the pilot's `fivebar` slot, reads **fail**. It is recorded as the honest result. w3 sits close to the limit on both
 (up to 1.46-1.49x).
+
+## T1 / T2 without any fixture input: the encoder-only estimator (2026-12-12, sim2real `1fe36d6`)
+
+Nominal Kt removed only T6's torque scale. T1 / T2 still took **T5's windup gap and stiffness** (virtual camera + weighed
+mass) and aligned every held-out run on the camera. How much each input carried, from the peer's outside check (bam-roadmap-65,
+J1 seed 5, nominal Kt, same 40 traces):
+
+| J1 seed 5 | T2 x floor |
+|---|---|
+| baseline (windup gap + stiffness) | 1.510 |
+| without the windup gap only | 1.572 |
+| without the windup stiffness only (recipe default 1000) | 2.014 |
+| without both | 1.821 |
+| scorer-only, the exact hidden plant | 0.522 |
+
+An interim twin with **no** fixture input but no fitted dynamics either failed T2 on 5 of 7 boards (one draw each on w1, w2, w3,
+j1 and the claw, worst 1.90x on j1). That twin used the datasheet backlash (GIM4305-10 15', AD60 3') and the recipe's
+unmeasured-stiffness default, at nominal Kt, against the camera-aligned reference (receipt `2026-12-12T07-26-08.298065Z.json`).
+
+**The gate now uses** the peer's verified encoder-only estimator (`crosscheck.py` sha256 d52a1b3d...). It runs `identify()` on
+the three training tapes zeroed on the board's raw start, then picks the effective output-inertia share, gap and stiffness by
+**training encoder RMS only**. It is scored against the **board-only** held-out reference: each of the 40 repeats is zeroed
+on its board's raw start, with no camera. Receipt `2026-12-12T07-31-53.292541Z.json`, 8 draws per board:
+
+| board | T2 x floor (limit 1.5) | friction x4 control (T2 must fail) | the peer's board-only numbers |
+|---|---|---|---|
+| j1 | 0.566-0.932, 8/8 pass | 53.6-81.1x, 8/8 caught | identical on all 8 |
+| j2 | 0.531-0.793, 8/8 pass | 58.2-79.8x, 8/8 caught | identical on all 8 |
+| c1 | 0.588-0.826, 8/8 pass | 48.4-78.5x, 8/8 caught | identical on all 8 |
+
+The gap, stiffness and output share it selects are **predictive parameters, never a measured stiffness**. 9 of these 24 fits
+pick the grid's top, 12000 N.m/rad. So T5 stays not_run. The estimator is verified on j1 / j2 / c1 only. On w1 / w2 / w3 and
+the claw, T1 / T2 read not_run and so does S6, because nothing fixture-free is measured there yet.
