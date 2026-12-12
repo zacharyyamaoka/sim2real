@@ -183,6 +183,8 @@ class Station:
     backlash_rad: float | None = None  # rad (frame-free); None: unmeasured
     board_uuid_full: str | None = None  # the full board uuid where deployment-db records it (board_uuid stays the 8 hex). No frame
     description_sign: int = 1  # (raw BOARD encoder delta) / (JOINT-frame delta): the camera-directions board_sign (S3's expected sign)
+    # the drive: plant torque / board torque (pendulum_twin's torque_scale, Kt_true / Kt_board); the servo slots' twins carry one
+    torque_scale: float = 1.0
     sources: Mapping[str, str] = field(default_factory=dict)
 
     @property
@@ -350,6 +352,7 @@ def _rack_slot(slot: str) -> Station:
         twin_json=t["twin_json"], rest_rad=t["rest_rad"], stops_rad=tuple(t["stops_rad"]), stops_measured=tuple(t["stops_measured"]),
         stop_stiffness_nm_rad=tuple(t["stop_stiffness_nm_rad"]), gear_stiffness_nm_rad=t["gear_stiffness_nm_rad"],
         backlash_rad=t["backlash_rad"], board_uuid_full=t["board_uuid_full"], description_sign=t["board_sign"],
+        torque_scale=t["torque_scale"],
         sources={
             "twin_json": f"{t['twin_json']} (sha256 {t['twin_json_sha256'][:12]}), adopted {t['adopted_utc']}, base {t['base_version']}; "
                          f"resolved: {t['resolved_label']}" + (f"; {t['drive_note']}" if t["drive_note"] else ""),
@@ -360,6 +363,7 @@ def _rack_slot(slot: str) -> Station:
                                      "bottom. The 2026-11-15 bring-up notes a balance residual (camera-directions note) that no twin fitted",
             "kp/kd/config": f"the board of record: {b['source']} (the rack record the board twin reads, {INPUTS['record']})",
             "kt_nm_a": f"{t['version']}'s drive: {t['drive_source']}",
+            "torque_scale": f"{t['version']}'s torque_scale {t['torque_scale']} (plant torque per board torque: the twin's drive)",
             "winding_ohm": f"the board's resistance_ohm, {b['source']}",
             "rest_rad": f"JOINT frame: {t['rest_source']}",
             "stops_rad": f"JOINT frame, from bam_dev_pkgs 6b41bc35a calibration/2026-12-11-camera-directions.json: {t['stops_note']}",
@@ -1122,6 +1126,80 @@ def fitted_s5_runner(pin: FittedTwinPin) -> Callable[..., Mapping[str, Any]]:
     return run
 
 
+@dataclasses.dataclass(frozen=True)
+class ReplayTwinPin:
+    """S6 on the rack's servo slots by the fixture-free encoder replay (sim2real.hardware.rack_servo_replay: the CAN 16 bench rotor's
+    procedure, sha256-verified at use, on the current install's recorded plays), per run through
+    $SIM2REAL_REPLAY_TWIN = {"seeds": [...][, "gates": ["S6"], "provisional": "..."]}. Never a default in code: the procedure lives in
+    the archive, not on a public branch, so every answer is provisional."""
+    seeds: tuple[int, ...]
+    gates: frozenset = frozenset({"S6"})
+    provisional: str | None = None
+
+    @classmethod
+    def from_env(cls, name: str = "SIM2REAL_REPLAY_TWIN") -> "ReplayTwinPin | None":
+        text = os.environ.get(name)
+        if not text:
+            return None
+        doc = json.loads(text)
+        seeds = tuple(int(s) for s in doc.get("seeds") or ())
+        if not seeds:
+            raise ValueError(f"${name}: no seeds (a replay over zero seeds would pass vacuously)")
+        return cls(seeds, frozenset(doc.get("gates") or ("S6",)), doc.get("provisional"))
+
+
+REPLAY_SOURCE = "sim2real.hardware.rack_servo_replay.unit_s6 (the CAN 16 bench rotor's encoder-replay procedure on recorded plays)"
+
+
+def replay_s6_runner(pin: ReplayTwinPin) -> Callable[..., Mapping[str, Any]]:
+    """run(slot, st, *, friction_scale) -> rack_servo_replay.unit_s6's facts for every pinned seed: the slot's own station `st`, the
+    repeat groups recorded after its twin's adoption (rack_slot_twins' adopted_utc, the time station() was frozen from)."""
+    from . import rack_servo_replay  # noqa: PLC0415
+    from .rack_slot_twins import SLOT_TWINS  # noqa: PLC0415
+
+    def run(slot: str, st: "Station", *, friction_scale: float = 1.0) -> Mapping[str, Any]:
+        return rack_servo_replay.unit_s6(st, pin.seeds, friction_scale=friction_scale, adopted_utc=_utc(SLOT_TWINS[slot]["adopted_utc"]))
+    return run
+
+
+def judge_replay_s6(slot: str, st: "Station", roster_unit: str, raw: Mapping[str, Any], pin: ReplayTwinPin) -> dict:
+    """S6 for one servo slot from the replay's per-seed facts: T1 / T2 per seed through servo_gates.evaluate (every seed counts: one
+    seed's fail fails S6, never the best seed's pass), T5 / T6 not_run with their reasons (no fixture credit), credited only when the
+    station's unit is the roster's. Without a seed scored (no data, no repeat group after the adoption) it reads not_run with why."""
+    from .rack_servo_replay import T5_NOT_RUN, T6_NOT_RUN  # noqa: PLC0415
+
+    provisional = {"provisional": pin.provisional} if pin.provisional else {}
+    keep = ("procedure", "plays", "excluded", "repeat_groups", "repeat_groups_before_adoption", "adopted_utc", "rounds", "limits",
+            "drive", "twin_json", "took_s")
+    evidence: dict[str, Any] = {"source": REPLAY_SOURCE, "roster_unit": roster_unit, "unit": st.unit, "seeds": list(pin.seeds),
+                                "friction_scale": raw.get("friction_scale", 1.0), "T5": T5_NOT_RUN, "T6": T6_NOT_RUN,
+                                "fixture_credit": False, **{k: raw[k] for k in keep if k in raw}, **provisional}
+    seeds = list(raw.get("per_seed") or [])
+    if not seeds:
+        return {"status": "not_run", "evidence": {**evidence, "reason": raw.get("reason") or "the replay scored no seed"}, "measurements": []}
+    measurements = [measurement(f"{slot}: station unit == deployment-db roster", _credit_uuid(roster_unit, st.board_uuid_full, st.unit))]
+    rows = []
+    for row in seeds:
+        facts = row["facts"]
+        gates = judge_servo_gates(facts, ("T1", "T2", "T5", "T6"), st.stop_allocation_mrad, not_run={"T5": T5_NOT_RUN, "T6": T6_NOT_RUN})
+        named = {m["name"].split()[0]: m for m in gates["measurements"]}
+        for gid in ("T1", "T2"):
+            m = named[gid]
+            measurements.append({**m, "name": f"seed {row['seed']}: {m['name']}"})
+        floor = facts.get("floor") or {}
+        rows.append({"seed": row["seed"], **{gid: named[gid]["outcome"] for gid in ("T1", "T2", "T5", "T6")},
+                     "floor_mrad": floor.get("mrad"), "repeats": floor.get("repeats"), "groups": floor.get("groups"),
+                     "twin_mrad": facts.get("twin_mrad"), "ratio": row.get("ratio"), "class_ratio": facts.get("class_ratio"),
+                     "friction_x4_ratio": row.get("friction_x4_ratio"), "training": row.get("training"),
+                     "training_rms_mrad": row.get("training_rms_mrad"), "twin": row.get("twin"), "T2_detail": gates["evidence"]["T2"]["detail"]})
+        last = gates
+    for gid in ("T5", "T6"):  # the same for every seed: once
+        m = next(x for x in last["measurements"] if x["name"].startswith(gid))
+        measurements.append(m)
+    out = answer(measurements, {**evidence, "per_seed": rows})
+    return out
+
+
 def _credit_uuid(roster_unit: str, full: str | None, uuid: Any) -> bool:
     """Whether a reported uuid (a delegate's evidence["record_uuid"], or the real rack's observed unit) is the slot's board.
 
@@ -1305,23 +1383,32 @@ def judge_shared_bus(st, runs_by_slot, *, expected_units, observed_units, max_v=
                   "missing_slots": sorted({*(slot for slot, group in traces.items() if not group), *without_twin})})
 
 
-def judge_servo_gates(facts: Mapping[str, Any], wanted: Iterable[str], allocation_mrad: float | None) -> dict:
-    """S6 (T1 T2 T5 T6) / P6 (T2): sim2real.metrics.servo_gates.evaluate on the facts; every wanted gate must pass."""
+def judge_servo_gates(facts: Mapping[str, Any], wanted: Iterable[str], allocation_mrad: float | None, *,
+                      not_run: Mapping[str, str] | None = None) -> dict:
+    """S6 (T1 T2 T5 T6) / P6 (T2): sim2real.metrics.servo_gates.evaluate on the facts; every wanted gate must pass.
+
+    `not_run`: {gate id: why} for gates the caller knows nothing here can measure (the rack servo slots' T5 / T6): such a gate reads
+    not_run with that reason, but only when the evaluator did not score it; a gate the evaluator scored keeps its pass or fail."""
     from ..cards.servo_gates import SERVO  # noqa: PLC0415
     from ..metrics.servo_gates import evaluate  # noqa: PLC0415
 
     gates = {g.id: g for g in evaluate(facts, SERVO, allocation_mrad=allocation_mrad)}
     rigid = bool((facts.get("encoder_blind") or {}).get("rigid_twin"))
+    unmeasurable = dict(not_run or {})
 
     def outcome(gid: str) -> str:
         # WHY: a rigid twin's T5 is not_run (RIGID_TWIN_T5): S6 reads partial at best, never pass and not a fault.
         if gid == "T5" and rigid and gates[gid].status == "not_run":
             return "not_run"
+        if gid in unmeasurable and gates[gid].status == "not_run":
+            return "not_run"
         return "pass" if gates[gid].status == "pass" else "fail"
 
     return answer([measurement(f"{gid} {gates[gid].name}", gates[gid].value if isinstance(gates[gid].value, (int, float)) else None,
                                "", outcome=outcome(gid)) for gid in wanted],
-                  {gid: {"status": gates[gid].status, "detail": gates[gid].detail, "target": str(gates[gid].target)} for gid in wanted})
+                  {gid: {"status": gates[gid].status, "detail": gates[gid].detail, "target": str(gates[gid].target),
+                         **({"not_run": unmeasurable[gid]} if outcome(gid) == "not_run" and gid in unmeasurable else {})}
+                   for gid in wanted})
 
 
 def judge_thermal(st: Station, peak_winding_c: float | None, thermistor_c: float | None, model_thermistor_c: float | None,
@@ -3087,6 +3174,7 @@ class PendulumAcceptance:
         self.board_twin_error = ""
         self.fitted_pin: FittedTwinPin | None = None  # Codex's fitted S3 / S4 for the servo slots (twin only; driver() sets it)
         self.fitted_faults: frozenset = frozenset()  # why the pinned board twin cannot answer (its commit is not the pin's): those gates read not_run
+        self.replay_pin: ReplayTwinPin | None = None  # the servo slots' S6 by encoder replay (twin only; driver() sets it)
 
     def _refuse(self, why: str) -> bool:
         self.motion_refused = why
@@ -3094,9 +3182,16 @@ class PendulumAcceptance:
 
     # ---- robot_skills' DAT
     def run_gate(self, gate_id: str) -> dict:
+        own = self.own_slot()
+        if own and "." not in gate_id:
+            # WHY (rack-s6, 2026-12-12): the slot's own servo deployment (one-dof-test-rack/<slot>) asks its tree's bare "S6"; unrouted it
+            # fell through to the first station (CAN 11), the bug rack-s3-r2 fixed for slotted ids
+            gate_id = f"{own}.{gate_id}"
         st, gate = self._route(gate_id)
         slot = gate_id.split(".")[0] if "." in gate_id else ""
         if st is None and slot in self.unmodelled_slots():
+            if self.replay_pin is not None and gate in self.replay_pin.gates:
+                return self._replay_gate(slot)
             if self.fitted_pin is not None and gate in self.fitted_pin.gates:
                 return self._fitted_gate(slot, gate)
             if self.board_twin_error and gate in self.board_twin_gates:
@@ -3123,6 +3218,25 @@ class PendulumAcceptance:
         if method is None:
             return not_run(f"{gate}: no check in this driver")
         return method(st)
+
+    def _replay_gate(self, slot: str) -> dict:
+        pin = self.replay_pin
+        st = station(slot)
+        scale = 4.0 if f"{slot}.S6" in self.fitted_faults else 1.0  # S6's injected fault: the twin's friction x4, this slot only
+        try:
+            raw = dict(replay_s6_runner(pin)(slot, st, friction_scale=scale))
+        except Exception as error:  # noqa: BLE001  (a harness that cannot run says nothing about the station)
+            return not_run(f"harness: {type(error).__name__}: {error}", slot=slot, source=REPLAY_SOURCE,
+                           **({"provisional": pin.provisional} if pin.provisional else {}))
+        raw.setdefault("friction_scale", scale)
+        out = judge_replay_s6(slot, st, installed_rack_units()[slot], raw, pin)
+        out["evidence"]["sim2real"] = sim2real_contains("HEAD")[1]  # the tree that ran the replay (its HEAD, and whether dirty)
+        return out
+
+    def own_slot(self) -> str:
+        """The rack servo slot this driver's deployment IS (one-dof-test-rack/<slot>, a slot without a station here), else ""."""
+        base, _, rest = self.deployment.partition("/")
+        return rest if base == RACK and rest in self.unmodelled_slots() and rest in STATION_BUILDERS else ""
 
     def _fitted_gate(self, slot: str, gate: str) -> dict:
         pin = self.fitted_pin
@@ -3164,7 +3278,10 @@ class PendulumAcceptance:
         return self.stations.get(self.deployment.split("/")[0]) or next(iter(self.stations.values())), gate
 
     def unit(self) -> dict:
-        st = self.stations.get(self.deployment.split("/")[0])
+        own = self.own_slot()
+        # WHY the slot's station for its own deployment (rack-s6): its result is read back by the rack through the slot's unit
+        # (robot_skills links.latest_for_unit), so it must carry that unit's serial
+        st = station(own) if own else self.stations.get(self.deployment.split("/")[0])
         if st is None:
             return {}
         config = json.dumps(dict(sorted(st.config.items())), sort_keys=True)
@@ -3464,6 +3581,7 @@ def driver(deployment: str, backend: str = "twin", *, faults: Iterable[str] = ()
     if backend == "twin" and base == RACK:
         _attach_board_twin(robot, board_twin, tuple(faults))
         robot.fitted_pin = FittedTwinPin.from_env()
+        robot.replay_pin = ReplayTwinPin.from_env()
         robot.fitted_faults = frozenset(f for f in faults if f.split(".")[0] in robot.unmodelled_slots())
     return robot
 
@@ -3492,6 +3610,17 @@ def _attach_board_twin(robot: PendulumAcceptance, board_twin: Any, faults: tuple
 
 
 # =========================================================================== command line
+def default_model(deployment: str) -> str:
+    """The acceptance model a deployment id runs by default: the rack, a servo sub-assembly (<id>/servo, or one of the rack's servo
+    slots one-dof-test-rack/<slot>), else a pendulum."""
+    base, _, rest = deployment.partition("/")
+    if deployment == RACK:
+        return "pendulum_rack"
+    if deployment.endswith("/servo") or (base == RACK and rest in STATION_BUILDERS):
+        return "servo"
+    return "pendulum"
+
+
 def _main(argv: list[str] | None = None) -> int:
     import argparse  # noqa: PLC0415
 
@@ -3527,7 +3656,7 @@ def _main(argv: list[str] | None = None) -> int:
         session.STATE_ROOT = TWIN_STATE
     sessions = dict(item.split("=", 1) for item in args.session)
     robot = driver(args.deployment, args.backend, faults=args.fault, sim=args.sim, record=args.record, sessions=sessions)
-    model = args.model or ("pendulum_rack" if args.deployment == RACK else "servo" if args.deployment.endswith("/servo") else "pendulum")
+    model = args.model or default_model(args.deployment)
     only = tuple(x for x in args.only.split(",") if x)
     if args.ladder:
         results = run_ladder((args.deployment, model), robot=robot, save=not args.no_save)
@@ -3548,7 +3677,7 @@ if __name__ == "__main__":
     raise SystemExit(_main())
 
 
-__all__ = ["S3_PLAN_CAN15", "S3_PLAN_CAN15_PATH", "twin_s3_track", "P5_PLAN_CAN15", "P5_PLAN_CAN15_PATH", "twin_p5_session", "p5_fraction", "SWEEP_HOME", "judge_sweep_homes", "sweep_home", "triangle_targets", "REASSEMBLED_UTC", "judge_thermal_run", "judge_crash_recovery", "camera_fit", "capture_serials", "trace_rows", "camera_track_identity", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
+__all__ = ["ReplayTwinPin", "default_model", "judge_replay_s6", "replay_s6_runner", "S3_PLAN_CAN15", "S3_PLAN_CAN15_PATH", "twin_s3_track", "P5_PLAN_CAN15", "P5_PLAN_CAN15_PATH", "twin_p5_session", "p5_fraction", "SWEEP_HOME", "judge_sweep_homes", "sweep_home", "triangle_targets", "REASSEMBLED_UTC", "judge_thermal_run", "judge_crash_recovery", "camera_fit", "capture_serials", "trace_rows", "camera_track_identity", "judge_camera_sign", "judge_camera_zero", "ready_after_reboot", "session_bottoms", "FIDELITY_RECORDS", "FAULTS", "HOMES", "held_out_record", "judge_held_out", "MOTION", "STAIRCASE_HOME", "STAIRCASE_P1", "fit_held_gravity", "judge_held_gravity",
            "judge_staircase_homes", "staircase_holds", "staircase_targets", "write_session", "PendulumAcceptance", "RackSource", "SLOTS", "Station", "TwinSource", "TwinStation", "answer",
            "driver", "judge_bus", "judge_config", "judge_faults", "judge_gravity", "judge_hanging_zero", "judge_homing", "judge_identity",
            "judge_ready", "judge_servo_gates", "judge_sign", "judge_stamped_state", "judge_thermal", "judge_tracking", "measurement",

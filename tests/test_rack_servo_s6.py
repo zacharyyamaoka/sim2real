@@ -178,31 +178,36 @@ def test_the_procedure_is_used_only_when_every_sha256_matches(tmp_path):
 def _play(**kw):
     n = 50
     t = np.arange(n) * 0.01
+    plan = dict(q_target=np.linspace(0.1, 0.25, n), qd_target=np.full(n, 0.15 / 0.49), ff_nm=np.linspace(-0.05, 0.05, n))
+    # the sent command differs from the plan (a send-time run): the replay must play what was sent
+    sent = dict(t_cmd=t - 0.00025, q_cmd=plan["q_target"] + 0.004, qd_cmd=plan["qd_target"] * 1.1, ff_cmd=plan["ff_nm"] + 0.01)
     base = dict(round=7, session="s", file="f.npz", split="repeat", trajectory="can14_f0.2_repeat", rung="f0.2", start_utc=2e9, t=t,
-                q=np.linspace(0.1, 0.2, n), q_target=np.linspace(0.1, 0.25, n), qd_target=np.full(n, 0.15 / 0.49),
-                ff_nm=np.linspace(-0.05, 0.05, n), kp_scale=2.0, kd_scale=0.744, cap_nm=2.7, tape_tick=10)
+                q=np.linspace(0.1, 0.2, n), **plan, **sent, as_sent=True, kp_scale=2.0, kd_scale=0.744, cap_nm=2.7, tape_tick=10)
     base.update(kw)
     return R.Play(**base)
 
 
-def test_the_feed_forward_folds_into_the_pd_exactly():
+def test_the_sent_command_and_its_feed_forward_fold_into_the_pd_exactly():
+    # changed after it first ran (2026-12-12): the runs from round 4 on log their sent commands (t_cmd q_cmd qd_cmd ff_cmd), which
+    # differ from the plan columns by up to 7 mrad; the replay plays those (pendulum_twin.as_sent), so the check is on them
     play = _play()
     drive = R.Drive(75 / math.tau, 1 / math.tau, 1.17)
     cmd = R.commands(play, drive)
-    i = 200  # a control step between ticks 4 and 5 (0.05 s)
-    tick = int(np.searchsorted(play.t, i * R.CONTROL_DT, side="right") - 1)
+    origin = play.t_cmd[0]
+    i = 200  # a control step between sends 4 and 5
+    tick = int(np.searchsorted(play.t_cmd - origin, i * R.CONTROL_DT, side="right") - 1)
     x, v = 0.03, 0.2  # any encoder state (play frame)
-    board = drive.kp_nm_rad * play.kp_scale * (play.q_target[tick] + play.qd_target[tick] * (i * R.CONTROL_DT - play.t[tick]) - play.q[0] - x) \
-        + drive.kd_nm_s_rad * play.kd_scale * (play.qd_target[tick] - v) + play.ff_nm[tick]
+    target = play.q_cmd[tick] + play.qd_cmd[tick] * (i * R.CONTROL_DT - (play.t_cmd[tick] - origin)) - play.q[0]
+    board = drive.kp_nm_rad * play.kp_scale * (target - x) + drive.kd_nm_s_rad * play.kd_scale * (play.qd_cmd[tick] - v) + play.ff_cmd[tick]
     replayed = cmd.kp * (cmd.position[i] - x) + cmd.kd * (cmd.velocity[i] - v)
     assert replayed == pytest.approx(drive.torque_scale * board, rel=1e-12)
-    assert cmd.cap == pytest.approx(2.7 * 1.17) and cmd.rows[0] == 0 and cmd.rows[-1] == round(0.49 / R.CONTROL_DT)
+    assert cmd.cap == pytest.approx(2.7 * 1.17) and cmd.rows[0] == 1 and cmd.rows[-1] == round((0.49 + 0.00025) / R.CONTROL_DT)
 
 
 def test_repeat_groups_before_the_twins_adoption_are_never_scored():
     early = [_play(session="r5", start_utc=100.0) for _ in range(5)]
     late = [_play(session="r7", start_utc=300.0) for _ in range(5)]
-    lone = [_play(session="r8", start_utc=400.0)]
+    lone = [_play(session="r8", start_utc=400.0)] + [_play(session="r9", start_utc=500.0) for _ in range(4)]  # under T1's 5
     held = [_play(session="r7", start_utc=300.0, split="held_out", trajectory="can14_f0.2_held_out_7000")]
     groups, before = R.repeat_groups(early + late + lone + held, after_utc=200.0)
     assert before == 1 and len(groups) == 1 and all(p.session == "r7" and p.split == "repeat" for p in groups[0])
@@ -222,3 +227,28 @@ def test_the_prior_is_the_stations_november_twin_never_can16s():
         assert prior.rotor_inertia_kg_m2 + prior.output_inertia_kg_m2 == pytest.approx(st.inertia_kg_m2)
         assert prior.rotor_coulomb_nm + prior.output_coulomb_nm == pytest.approx(st.coulomb_nm)
         assert st.twin_json.split("/")[-1].removesuffix(".json") in prior.source
+
+
+def test_a_slots_filed_s6_is_read_by_the_rack_through_the_slots_unit(tmp_path, monkeypatch):
+    """The filing path end to end: `run one-dof-test-rack/<slot> --only S6` saves the unit's result (mode twin, the slot's serial),
+    and the rack's own run reads each servo slot's S6 from it (robot_skills' isolated read through the slot's installed unit)."""
+    from robot_skills.tasks.acceptance import run_acceptance_test
+
+    import robot_bt.session as session
+
+    _pinned(monkeypatch)
+    monkeypatch.setenv("ROBOT_ACCEPTANCE", str(tmp_path / "acceptance"))
+    monkeypatch.setattr(session, "STATE_ROOT", tmp_path / "bt")
+    for slot in SLOTS:
+        result = run_acceptance_test((f"one-dof-test-rack/{slot}", "servo"), robot=PA.driver(f"one-dof-test-rack/{slot}", "twin"),
+                                     only=("S6",))
+        s6, = [g for g in result.gates if g.id == "S6"]
+        assert s6.status == "partial" and result.unit["serial"] == f"moteus:{SLOTS[slot][1]}" and result.mode == "twin"
+        saved = json.loads((tmp_path / "acceptance" / "one-dof-test-rack" / slot / "latest.json").read_text())
+        assert saved["unit"]["serial"] == f"moteus:{SLOTS[slot][1]}"
+    # the rack's tree has no S6 of its own to tick (every slot's S6 is isolated: read from the unit's result in any rack run)
+    rack = run_acceptance_test(("one-dof-test-rack", "pendulum_rack"), robot=PA.driver("one-dof-test-rack", "twin"), only=("S1",), save=False)
+    for slot in SLOTS:
+        gate, = [g for g in rack.gates if g.id == f"{slot}.S6"]
+        assert gate.status == "partial", (slot, gate.evidence)
+        assert gate.evidence["from"] == f"one-dof-test-rack/{slot}" and gate.evidence["serial"] == f"moteus:{SLOTS[slot][1]}"
