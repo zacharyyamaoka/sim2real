@@ -22,7 +22,7 @@ camera per joint or a weighed load fixture (REAL_CELL_FIXTURES). The recipe stil
 docs/fivebar-unit-s6-stiffness-study.md, never as gate evidence. T6 (known-mass drive gain) uses the same virtual weighed mass,
 so it reads not_run too (NO_REAL_T6) and its numbers live in each row's ``t6_study``. T1 / T2 use NO fixture input: the peer's
 verified encoder-only estimator (ENCODER_ONLY_BOARDS j1 / j2 / c1, ESTIMATOR_SOURCE) scored on the board-only held-out
-reference; on the wrists and the claw no fixture-free estimator is verified yet, so T1 / T2 and S6 read not_run there. The
+reference (j1 / j2 / c1); the wrists and the claw use the peer's GIM relative-encoder estimator (GIM_ESTIMATOR_SOURCE). The
 recipe's own camera-aligned, virtual-fixture T1 / T2 are kept as ``virtual_calibration_study``.
 
 The must-fail control, per board, every seed, on that board's own drive (robot_skills slot_credit: a slot is credited only with
@@ -70,7 +70,7 @@ BOARDS = {"w1": ("bam-fb-arm", "can14"), "w2": ("bam-fb-arm", "can15"), "w3": ("
           "j1": ("fivebar-bench", "can11"), "j2": ("fivebar-bench", "can12"), "c1": ("fivebar-bench", "can13"),
           "claw": ("fivebar-bench", "can17")}
 UNITS = {"bam-fb-arm": ("w1", "w2", "w3"), "fivebar-bench": ("j1", "j2", "c1")}
-SEEDS = tuple(range(8))
+SEEDS = tuple(range(14))  # WHY 14 (the coordinator, 2026-12-12): every peer-verified seed, incl. seed 8 (W3's failure)
 CONTROLS = ("T2-friction-x4", "T5-no-load")
 # WHY only T2-friction-x4 is REQUIRED on every draw (2026-12-12, 24 first draws): T5's "stiffness measured" is a 95 % CI that
 # excludes zero compliance, so with NO load the fit still calls a (meaningless) stiffness measured on about one draw in twenty
@@ -359,13 +359,96 @@ def _no_load_plant(module: ModuleType):
 # Its gap / stiffness / share are PREDICTIVE parameters (14 of the peer's 30 fits sit at the grid's top 12000): never a measured
 # stiffness, so T5 stays not_run. Verified on j1 / j2 / c1 only: the wrists and the claw are not extrapolated to.
 ENCODER_ONLY_BOARDS = ("j1", "j2", "c1")
+GIM_BOARDS = ("w1", "w2", "w3", "claw")
+ESTIMATOR_OF = {**{b: "encoder-split" for b in ENCODER_ONLY_BOARDS}, **{b: "gim-relative-encoder" for b in GIM_BOARDS}}
+GIM_ESTIMATOR_SOURCE = ("/archive/datasets/bam_rig/servo_m1_sim/wrist-encoder-jBQ9YN/gim_encoder_fit.py sha256 "
+                        "8511330476220c5f4b2abb10ec9c76c3c0dc0a4d207caae4c5e8a54ae1e6ec61 (call as verify_helper.py)")
 ESTIMATOR_SOURCE = ("/archive/datasets/bam_rig/servo_m1_sim/j1-replay-b2clU4/crosscheck.py sha256 "
                     "d52a1b3d5a3ed1d8a8dd32234db30c28877a24c020858d2f1554598966c7102e; board-only reference encoder_zero_all.py "
                     "sha256 9349ec71aa6d6b7a45dfa046e8feb78bcfc70122b632d70c4e21223b0b05d696")
 GAP_GRID_ARCMIN = (0, 3, 6)
 STIFFNESS_GRID_NM_RAD = (1000, 3000, 6000, 12000)
 HELD_OUT_REPEATS = 40
-NO_ESTIMATOR = "no fixture-free T1 / T2 estimator verified on this board yet (encoder-only estimator: j1 / j2 / c1 only)"
+NO_ESTIMATOR = "no fixture-free T1 / T2 estimator verified on this board yet"
+
+
+# The GIM relative-encoder estimator, copied from the peer's gim_encoder_fit.py (sha256 85113304..., checked 2026-12-12): three
+# multisine training tapes + one 6 s command-reversal tape, board-relative start, nominal Kt, a grid over output share / gap /
+# stiffness by training encoder RMS, then a bounded least-squares refinement of inertia, Coulomb and viscous. Prediction only.
+@dataclass(frozen=True)
+class TrackingFit:
+    params: object
+    output_inertia_kg_m2: float
+    grid_rms_rad: float
+    refined_rms_rad: float
+
+
+def reversal_targets(control_period_s, seed):
+    """Six seconds of piecewise constant simulated targets on the stock control clock."""
+    rng = np.random.default_rng(93000 + seed)
+    targets = np.zeros(round(6.0 / control_period_s))
+    start = round(0.2 / control_period_s)
+    while start < len(targets):
+        length = int(rng.integers(12, 39))
+        targets[start:start + length] = rng.uniform(-0.45, 0.45)
+        start += length
+    return targets
+
+
+def fit_tracking(recipe, nominal_output_inertia, runs):
+    if len(runs) != 4:
+        raise ValueError("expected three smooth training tapes followed by one reversal tape")
+    from scipy.optimize import least_squares  # noqa: PLC0415
+
+    recipe.REPLAY_OUTPUT_INERTIA = nominal_output_inertia
+    base, _ = recipe.identify(runs[:3], gain=1.0)
+    total_inertia = base.inertia_kg_m2 + nominal_output_inertia
+    best_rms_squared = math.inf
+    best = None
+    for output in sorted({total_inertia / 3, total_inertia / 2, 2 * total_inertia / 3, nominal_output_inertia}):
+        if output >= total_inertia:
+            continue
+        recipe.REPLAY_OUTPUT_INERTIA = output
+        for gap_arcmin in (0, 7.5, 15, 30):
+            for stiffness in (16, 64, 256, 1024):
+                candidate = dataclasses.replace(base, inertia_kg_m2=total_inertia - output, backlash_rad=math.radians(gap_arcmin / 60),
+                                                stiffness_nm_rad=stiffness)
+                errors = [np.mean((recipe.twin_replay(candidate, run["q_target"]) - run["q"]) ** 2) for run in runs]
+                loss = float(np.mean(errors))
+                if np.isfinite(loss) and loss < best_rms_squared:
+                    best_rms_squared = loss
+                    best = (candidate, output)
+    if best is None:
+        raise ValueError("no finite encoder training fit")
+    initial, output = best
+    recipe.REPLAY_OUTPUT_INERTIA = output
+
+    def parameters(scales):
+        return dataclasses.replace(initial, inertia_kg_m2=initial.inertia_kg_m2 * scales[0], coulomb_nm=initial.coulomb_nm * scales[1],
+                                   viscous_nm_s_rad=initial.viscous_nm_s_rad * scales[2])
+
+    def residual(scales):
+        candidate = parameters(scales)
+        return np.concatenate([(recipe.twin_replay(candidate, run["q_target"]) - run["q"])[::8] for run in runs])
+
+    result = least_squares(residual, np.ones(3), bounds=(0.5, 2.0), diff_step=0.003, max_nfev=16)
+    return TrackingFit(parameters(result.x), output, math.sqrt(best_rms_squared), float(np.sqrt(np.mean(residual(result.x) ** 2))))
+
+
+def gim_estimate(module, b: Board, truth, seed: int) -> dict[str, Any]:
+    """verify_helper.py's call: board-zeroed training + reversal tapes -> fit_tracking; REPLAY_OUTPUT_INERTIA left at the fit's
+    output for both the replay and the negative control."""
+    runs = board_zero_training(module, truth, seed)
+    probe = module.Plant(truth, 93000 + seed, start_rad=0.0)
+    zero = probe.raw()
+    probe.hold(0.0, 0.3, zero=zero)
+    runs.append(probe.run(reversal_targets(module.CONTROL_DT, seed), zero=zero))
+    fit = fit_tracking(module, b.servo_type.replay_output_inertia, runs)
+    module.REPLAY_OUTPUT_INERTIA = fit.output_inertia_kg_m2
+    params = fit.params
+    return {"params": params, "gap_arcmin": math.degrees(params.backlash_rad) * 60.0, "stiffness_nm_rad": params.stiffness_nm_rad,
+            "output_inertia_kg_m2": fit.output_inertia_kg_m2, "training_rms_rad": fit.refined_rms_rad, "grid_rms_rad": fit.grid_rms_rad,
+            "predictive_only": True, "estimator": "gim-relative-encoder", "source": GIM_ESTIMATOR_SOURCE}
 
 
 def not_run_unit_gates(name: str) -> dict[str, dict[str, Any]]:
@@ -426,7 +509,11 @@ def encoder_only_t1_t2(module, b: Board, truth, seed: int) -> dict[str, Any]:
     from ..cards.servo_gates import SERVO  # noqa: PLC0415
     from ..metrics.servo_gates import evaluate  # noqa: PLC0415
 
-    estimate = encoder_only_estimate(module, b, board_zero_training(module, truth, seed))
+    if ESTIMATOR_OF.get(b.name) == "gim-relative-encoder":
+        estimate = gim_estimate(module, b, truth, seed)
+    else:
+        estimate = {**encoder_only_estimate(module, b, board_zero_training(module, truth, seed)), "estimator": "encoder-split",
+                    "source": ESTIMATOR_SOURCE}
     targets, observed = board_zero_held_out(module, truth, seed)
     params = estimate.pop("params")
     nominal = module.replay_score(module.twin_replay(params, targets), observed)
@@ -435,7 +522,7 @@ def encoder_only_t1_t2(module, b: Board, truth, seed: int) -> dict[str, Any]:
     t2_fault = next(g for g in evaluate({"floor": faulted["floor"], "twin_mrad": faulted["twin_mrad"]}, SERVO, allocation_mrad=None)
                     if g.id == "T2")
     return {"facts": {"floor": nominal["floor"], "twin_mrad": nominal["twin_mrad"]},
-            "predictive_parameters": {**estimate, "twin": dataclasses.asdict(params), "source": ESTIMATOR_SOURCE},
+            "predictive_parameters": {**estimate, "twin": dataclasses.asdict(params)},
             "control": {"drives": [b.name], "caught": t2_fault.status == "fail", "expect": "T2 fails", "T2": t2_fault.status,
                         "x_floor": t2_fault.value, "reference": "board-only",
                         "injected": f"the encoder-only twin's Coulomb friction x{FRICTION_FAULT:g}, replayed on the same "
@@ -454,7 +541,7 @@ def run_seed(name: str, seed: int, *, controls: Iterable[str] = CONTROLS, show=_
     truth = module.draw_truth(seed)
     started = time.time()
     out: dict[str, Any] = {"board": name, "seed": seed, "truth": dataclasses.asdict(truth), "controls": {}}
-    if name in ENCODER_ONLY_BOARDS:
+    if name in ESTIMATOR_OF:
         measured = encoder_only_t1_t2(module, b, truth, seed)
         gates = gate_unit_gates(measured["facts"])
         out.update(unit_gates=gates, facts=measured["facts"], predictive_parameters=measured["predictive_parameters"])
@@ -570,7 +657,9 @@ def s6_answer(boards: Mapping[str, Mapping[str, Any]], drives: Sequence[str], *,
         **({"receipt": receipt["path"], "receipt_stamp": receipt["stamp"], "dev_pkgs_commit": receipt["dev_pkgs_commit"],
             "sim2real_commit": receipt.get("sim2real_commit")} if receipt else {}),
         "provisional": True, "simulated": True, "measured_drives": measured, "unmeasured_drives": unmeasured, "controls": controls,
-        "t1_t2": f"encoder-only estimator on the board-only held-out reference ({ESTIMATOR_SOURCE})",
+        "t1_t2": {"reference": "board-only held-out (each repeat zeroed on its board's raw start, no camera)",
+                  "estimators": {d: ESTIMATOR_OF.get(d) for d in drives},
+                  "sources": {"encoder-split": ESTIMATOR_SOURCE, "gim-relative-encoder": GIM_ESTIMATOR_SOURCE}},
         "T5": NO_REAL_T5, "T6": NO_REAL_T6, "real_cell_fixtures": REAL_CELL_FIXTURES,
         "boards": {d: {k: v for k, v in boards[d].items() if k not in ("rows", "stiffness_study")} for d in drives if d in boards},
         "stiffness_study": "docs/fivebar-unit-s6-stiffness-study.md (virtual fixtures; not gate evidence)",
