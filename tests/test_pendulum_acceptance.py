@@ -1512,13 +1512,52 @@ def test_a_board_twin_at_another_commit_than_the_pin_is_not_run(monkeypatch):
     assert out["status"] == "not_run" and "503e6eb" in out["evidence"]["reason"] and "4fd9b784" in out["evidence"]["reason"]
 
 
-def test_a_board_twin_that_raises_reads_not_run_with_the_error_never_a_board_fail(monkeypatch):
-    """06:06Z pinned run: the board twin raised MoteusDependencyError (moteus not importable) and the tree recorded S1 fail on all
-    four boards. A board twin that cannot run says nothing about the board: not_run with the error, and never a pass."""
+class MoteusDependencyError(ImportError):
+    """Stands in for driver_moteus.hardware.MoteusDependencyError (an ImportError) without importing driver_moteus."""
+
+
+@pytest.mark.parametrize("error", [ImportError("No module named 'moteus'"),
+                                   MoteusDependencyError("The real backend needs the optional `moteus` package; install `driver-moteus`."),
+                                   RuntimeError("renode exited before the board answered")])
+def test_a_board_twin_that_raises_reads_not_run_harness_never_fail_or_pass(error, monkeypatch):
+    """06:06:04Z pinned run: the board twin raised MoteusDependencyError and the tree recorded S1 fail on all four boards. A board
+    twin that cannot run says nothing about the board: not_run "harness: <ExceptionType: message>", never fail, never pass.
+    Changed after it first ran: the coordinator's wording ("harness: ...") and the MoteusDependencyError / RuntimeError cases."""
     monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
 
     def answers(gate_id):
-        raise ImportError("The real backend needs the optional `moteus` package")
+        raise error
     robot, _ = _rack_with(answers)
-    out = robot.run_gate("wrist_free.S1")
-    assert out["status"] == "not_run" and "moteus" in out["evidence"]["reason"] and "ImportError" in out["evidence"]["reason"]
+    for slot in ROSTER:
+        out = robot.run_gate(f"{slot}.S1")
+        assert out["status"] == "not_run"
+        assert out["evidence"]["reason"] == f"harness: {type(error).__name__}: {error}"
+
+
+def test_the_rack_twin_runner_never_resolves_or_opens_a_device_path(monkeypatch):
+    """Tonight is no-motion and no device opens: a full rack twin run with a board twin attached must never open, stat or list
+    anything under /dev (os.open / io.open / os.stat / os.listdir / serial.Serial patched to fail the test)."""
+    import builtins
+    import io
+
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    touched = []
+
+    def guard(real):
+        def wrapped(path, *args, **kwargs):
+            if str(getattr(path, "__fspath__", lambda: path)()).startswith("/dev"):
+                touched.append(str(path))
+                raise AssertionError(f"touched a device path: {path}")
+            return real(path, *args, **kwargs)
+        return wrapped
+    for owner, name in ((os, "open"), (os, "stat"), (os, "listdir"), (builtins, "open"), (io, "open")):
+        monkeypatch.setattr(owner, name, guard(getattr(owner, name)))
+    try:
+        import serial  # noqa: PLC0415
+        monkeypatch.setattr(serial, "Serial", lambda *a, **k: touched.append(f"serial.Serial{a}") or (_ for _ in ()).throw(
+            AssertionError("serial.Serial opened")))
+    except ImportError:
+        pass
+    robot, _ = _rack_with(_board("pass"))
+    run_acceptance_test(("one-dof-test-rack", "pendulum_rack"), robot=robot, save=False)
+    assert touched == []
