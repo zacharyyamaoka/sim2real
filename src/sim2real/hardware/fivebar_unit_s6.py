@@ -20,10 +20,10 @@ judged only against what the REAL cell can measure, and neither the pilot cell n
 camera per joint or a weighed load fixture (REAL_CELL_FIXTURES). The recipe still measures the windup stiffness on the twin
 (twist encoder - camera against a weighed mass's load); that is kept as a STUDY in every row (``stiffness_study``) and in
 docs/fivebar-unit-s6-stiffness-study.md, never as gate evidence. T6 (known-mass drive gain) uses the same virtual weighed mass,
-so it reads not_run too (NO_REAL_T6) and its numbers live in each row's ``t6_study``. T1 / T2 (identification and held-out
-replays) run on the board's nominal Kt (NOMINAL_TORQUE_SCALE), the part's datasheet backlash and the recipe's unmeasured
-stiffness default, never a fixture-derived input (use_fixture_free_t5); the virtual-fixture run's T1 / T2 are kept as
-``virtual_calibration_study``.
+so it reads not_run too (NO_REAL_T6) and its numbers live in each row's ``t6_study``. T1 / T2 use NO fixture input: the peer's
+verified encoder-only estimator (ENCODER_ONLY_BOARDS j1 / j2 / c1, ESTIMATOR_SOURCE) scored on the board-only held-out
+reference; on the wrists and the claw no fixture-free estimator is verified yet, so T1 / T2 and S6 read not_run there. The
+recipe's own camera-aligned, virtual-fixture T1 / T2 are kept as ``virtual_calibration_study``.
 
 The must-fail control, per board, every seed, on that board's own drive (robot_skills slot_credit: a slot is credited only with
 a caught control on one of its drives):
@@ -138,6 +138,10 @@ def s6_status(gates: Mapping[str, Mapping[str, Any]]) -> str:
     statuses = {gid: gate["status"] for gid, gate in gates.items()}
     if all(s == "pass" for s in statuses.values()):
         return "pass"
+    if any(s == "fail" for s in statuses.values()):
+        return "fail"
+    if all(s == "not_run" for s in statuses.values()):
+        return "not_run"  # nothing measured
     excused = {g for g in ("T5", "T6") if statuses.get(g) == "not_run"}
     if excused and all(s == "pass" for g, s in statuses.items() if g not in excused):
         return "partial"
@@ -344,40 +348,98 @@ def _no_load_plant(module: ModuleType):
     return NoLoad
 
 
-# WHY nominal Kt (the coordinator, 2026-12-12): T1 / T2's identification and held-out replays ran with the torque scale T6's
-# virtual weighed mass wrote, a fixture the real cell lacks. What the real bring-up knows without a load fixture is the
-# board's own torque constant (moteus 8.27 / Kv from its motor calibration, already in every reported torque): scale 1.0.
-# The virtual-mass scale and the T1 / T2 it gave are kept as ``virtual_calibration_study``.
-NOMINAL_TORQUE_SCALE = 1.0
+# =========================================================================== T1 / T2 without any fixture: the encoder-only estimator
+# WHY (the roadmap coordinator, 2026-12-12): T1 / T2 may consume no fixture-derived input. The recipe's own T1 / T2 take T5's
+# windup gap and stiffness and T6's torque scale (virtual camera + weighed mass; a peer's J1 seed-5 check: 1.51x baseline, 1.57x
+# without the windup gap, 2.01x without its stiffness) and align every held-out run on the camera. This is the peer's verified
+# encoder-only estimator, integrated verbatim in method: /archive/datasets/bam_rig/servo_m1_sim/j1-replay-b2clU4/crosscheck.py
+# (sha256 d52a1b3d5a3e...) and encoder_zero_all.py (sha256 9349ec71aa6d...): identify() inertia + friction on the three training
+# tapes zeroed on the board's raw start reading, then the effective gap / stiffness / output-inertia share chosen ONLY by training
+# encoder RMS; T1 / T2 scored against the BOARD-ONLY held-out reference (each repeat zeroed on its board's raw start, no camera).
+# Its gap / stiffness / share are PREDICTIVE parameters (14 of the peer's 30 fits sit at the grid's top 12000): never a measured
+# stiffness, so T5 stays not_run. Verified on j1 / j2 / c1 only: the wrists and the claw are not extrapolated to.
+ENCODER_ONLY_BOARDS = ("j1", "j2", "c1")
+ESTIMATOR_SOURCE = ("/archive/datasets/bam_rig/servo_m1_sim/j1-replay-b2clU4/crosscheck.py sha256 "
+                    "d52a1b3d5a3ed1d8a8dd32234db30c28877a24c020858d2f1554598966c7102e; board-only reference encoder_zero_all.py "
+                    "sha256 9349ec71aa6d6b7a45dfa046e8feb78bcfc70122b632d70c4e21223b0b05d696")
+GAP_GRID_ARCMIN = (0, 3, 6)
+STIFFNESS_GRID_NM_RAD = (1000, 3000, 6000, 12000)
+HELD_OUT_REPEATS = 40
+NO_ESTIMATOR = "no fixture-free T1 / T2 estimator verified on this board yet (encoder-only estimator: j1 / j2 / c1 only)"
 
 
-def use_nominal_kt(module) -> None:
-    """Rebind the recipe copy's measure_t6 so the scale it hands T5 / identification / T1 / T2 is the board's nominal Kt; the
-    virtual-mass fit is still run (T6's study numbers) and kept as ``virtual_mass_torque_scale``."""
-    measured = module.measure_t6
-
-    def measure_t6(truth, seed, *, correct=True):
-        out = dict(measured(truth, seed, correct=correct))
-        out["virtual_mass_torque_scale"] = out["written_torque_scale"]
-        out["written_torque_scale"] = NOMINAL_TORQUE_SCALE
-        return out
-
-    module.measure_t6 = measure_t6
+def not_run_unit_gates(name: str) -> dict[str, dict[str, Any]]:
+    gates = {gid: {"status": "not_run", "value": None, "target": None, "detail": NO_ESTIMATOR} for gid in ("T1", "T2")}
+    gates["T5"] = {"status": "not_run", "value": None, "target": None, "detail": NO_REAL_T5}
+    gates["T6"] = {"status": "not_run", "value": None, "target": None, "detail": NO_REAL_T6}
+    return gates
 
 
-# WHY (the coordinator, 2026-12-12; a peer's J1 seed-5 check: T2 1.51x baseline, 1.57x without the windup gap, 2.01x without
-# its stiffness): T1 / T2's twin also took T5's windup gap and stiffness, measured through the virtual camera and weighed mass.
-# Fixture-free, the twin's gap is the part's DATASHEET backlash and its stiffness the recipe's own unmeasured default
-# (bench_rotor_m2.unit_twin: 1.0e3 N.m/rad when T5 measured none); no stiffness is published for either part, so none is sourced.
-def use_fixture_free_t5(module, b: Board) -> None:
-    measured = module.measure_t5
+def encoder_only_estimate(module, b: Board, runs, *, replace=dataclasses.replace) -> dict[str, Any]:
+    """The peer's estimate(): identify on the training tapes, then pick (output share, gap, stiffness) by training encoder RMS.
+    Leaves module.REPLAY_OUTPUT_INERTIA at the selected output, for the replay and the negative control."""
+    module.REPLAY_OUTPUT_INERTIA = b.servo_type.replay_output_inertia  # reset per draw, before identify()
+    base, _ = module.identify(runs, gain=1.0)
+    total = base.inertia_kg_m2 + module.REPLAY_OUTPUT_INERTIA
+    choices = []
+    for output in sorted({total / 3, total / 2, 2 * total / 3, module.REPLAY_OUTPUT_INERTIA}):
+        if output >= total:
+            continue
+        module.REPLAY_OUTPUT_INERTIA = output
+        for arcmin in GAP_GRID_ARCMIN:
+            for stiffness in STIFFNESS_GRID_NM_RAD:
+                candidate = replace(base, inertia_kg_m2=total - output, backlash_rad=math.radians(arcmin / 60.0), stiffness_nm_rad=stiffness)
+                errors = [np.mean((module.twin_replay(candidate, run["q_target"]) - run["q"]) ** 2) for run in runs]
+                choices.append((float(np.mean(errors)), arcmin, stiffness, output, candidate))
+    loss, arcmin, stiffness, output, params = min(choices, key=lambda row: row[0])
+    module.REPLAY_OUTPUT_INERTIA = output
+    return {"params": params, "gap_arcmin": arcmin, "stiffness_nm_rad": stiffness, "output_inertia_kg_m2": output,
+            "output_share": output / total, "training_rms_rad": math.sqrt(loss), "at_grid_top": stiffness == max(STIFFNESS_GRID_NM_RAD),
+            "predictive_only": True}
 
-    def measure_t5(truth, seed, torque_scale):
-        windup = dict(measured(truth, seed, torque_scale))
-        return {**windup, "backlash_rad": b.servo_type.datasheet_backlash_arcmin * ARCMIN, "stiffness_measured": False,
-                "stiffness_nm_rad": None, "stiffness_ci95_nm_rad": None, "virtual_windup": windup}
 
-    module.measure_t5 = measure_t5
+def board_zero_training(module, truth, seed: int) -> list:
+    runs = []
+    for k in range(3):
+        plant = module.Plant(truth, seed * 10 + k + 300, start_rad=0.0)
+        zero = plant.raw()  # the board's raw start reading: no camera zero
+        plant.hold(0.0, 0.3, zero=zero)
+        runs.append(plant.run(module.tape("train", 6.0, seed=seed * 10 + k), zero=zero))
+    return runs
+
+
+def board_zero_held_out(module, truth, seed: int, repeats: int = HELD_OUT_REPEATS):
+    """The held-out repeats as the real cell records them: each zeroed on its board's raw start (no camera alignment)."""
+    targets = module.tape("held_out", 6.0)
+    observed = []
+    for i in range(repeats):
+        trial = seed * 100 + i
+        plant = module.Plant(truth, trial, start_rad=0.0)
+        plant.coulomb_scale = 1.0 + 0.05 * float(np.random.default_rng(trial).normal())
+        zero = plant.raw()
+        plant.hold(0.0, 0.3, zero=zero)
+        observed.append(plant.run(targets, zero=zero)["q"])
+    return targets, np.asarray(observed)
+
+
+def encoder_only_t1_t2(module, b: Board, truth, seed: int) -> dict[str, Any]:
+    from ..cards.servo_gates import SERVO  # noqa: PLC0415
+    from ..metrics.servo_gates import evaluate  # noqa: PLC0415
+
+    estimate = encoder_only_estimate(module, b, board_zero_training(module, truth, seed))
+    targets, observed = board_zero_held_out(module, truth, seed)
+    params = estimate.pop("params")
+    nominal = module.replay_score(module.twin_replay(params, targets), observed)
+    faulted = module.replay_score(module.twin_replay(dataclasses.replace(params, coulomb_nm=params.coulomb_nm * FRICTION_FAULT), targets),
+                                  observed)
+    t2_fault = next(g for g in evaluate({"floor": faulted["floor"], "twin_mrad": faulted["twin_mrad"]}, SERVO, allocation_mrad=None)
+                    if g.id == "T2")
+    return {"facts": {"floor": nominal["floor"], "twin_mrad": nominal["twin_mrad"]},
+            "predictive_parameters": {**estimate, "twin": dataclasses.asdict(params), "source": ESTIMATOR_SOURCE},
+            "control": {"drives": [b.name], "caught": t2_fault.status == "fail", "expect": "T2 fails", "T2": t2_fault.status,
+                        "x_floor": t2_fault.value, "reference": "board-only",
+                        "injected": f"the encoder-only twin's Coulomb friction x{FRICTION_FAULT:g}, replayed on the same "
+                                    f"{HELD_OUT_REPEATS} board-zeroed held-out repeats"}}
 
 
 def _unit_gates(result: Mapping[str, Any]) -> dict[str, str]:
@@ -385,80 +447,54 @@ def _unit_gates(result: Mapping[str, Any]) -> dict[str, str]:
 
 
 def run_seed(name: str, seed: int, *, controls: Iterable[str] = CONTROLS, show=_git_show) -> dict[str, Any]:
-    """One hidden draw of ``name``: the nominal S6 and each control's S6 on the same draw (a control's verdict: caught or not)."""
+    """One hidden draw of ``name``: T1 / T2 by the encoder-only estimator on the board-only reference (j1 / j2 / c1; else not_run),
+    T5 / T6 not_run; the recipe's virtual-fixture run kept as studies."""
     b = board(name, show=show)
     module = recipe_for(b)
     truth = module.draw_truth(seed)
     started = time.time()
-    virtual = module.unit_twin(truth, seed)  # study only: T1 / T2 / T5 / T6 on the virtual weighed-mass calibration
-    windup_t5 = module.measure_t5  # the study's no-load check runs the real windup procedure
-    use_nominal_kt(module)
-    use_fixture_free_t5(module, b)
-    nominal = module.unit_twin(truth, seed)
-    gates = gate_unit_gates(nominal["facts"])
-    out = {"board": name, "seed": seed, "truth": dataclasses.asdict(truth), "status": s6_status(gates),
-           "unit_gates": gates, "facts": {k: v for k, v in nominal["facts"].items() if k != "encoder_blind"},
-           # WHY a study, never gate evidence (the coordinator's ruling): the windup goes through a virtual output camera and
-           # weighed mass the real cell lacks
-           "torque_scale": {"used": nominal["t6"]["written_torque_scale"], "source": "the board's nominal Kt (8.27 / Kv, its own "
-                            "motor calibration): what the real cell knows without a load fixture",
-                            "virtual_mass": virtual["t6"]["written_torque_scale"], "planted_drive_gain": truth.drive_gain},
-           "twin_inputs": {"backlash_arcmin": nominal["twin"]["backlash_rad"] / ARCMIN, "stiffness_nm_rad": nominal["twin"]["stiffness_nm_rad"],
-                           "torque_scale": nominal["t6"]["written_torque_scale"],
-                           "sources": {"backlash": b.servo_type.sources["datasheet_backlash"],
-                                       "stiffness": "bench_rotor_m2.unit_twin's default when T5 measured none (no published value)",
-                                       "torque_scale": "the board's nominal Kt (8.27 / Kv)"}},
-           "virtual_calibration_study": {"unit_gates": {g: {"status": v["status"], "value": v["value"]} for g, v in virtual["unit_gates"].items()},
-                                         "torque_scale": virtual["t6"]["written_torque_scale"]},
-           "stiffness_study": {"unit_gates_with_virtual_fixtures": virtual["unit_gates"],
-                               "truth_check": virtual["truth_check"]["stiffness_nm_rad"],
-                               "backlash_truth": virtual["truth_check"]["backlash_arcmin"],
-                               "t5": {k: virtual["t5"][k] for k in ("ratio_verified", "gap_ci_half_arcmin", "stiffness_measured",
-                                                                     "stiffness_nm_rad", "stiffness_ci95_nm_rad", "stiffness_holds",
-                                                                     "backlash_rad")}},
-           "truth_check": {k: v for k, v in nominal["truth_check"].items() if k not in ("stiffness_nm_rad", "backlash_arcmin")},
-           "t6_study": {"drive_gain_error_pct": virtual["t6"]["drive_gain_error_pct"], "raw_error_pct": virtual["t6"]["raw"]["rack_error_pct"],
-                        "written_torque_scale": virtual["t6"]["written_torque_scale"]},
-           "controls": {}}
-    described = module.unit_twin(truth, seed, faults=("S6",))
-    out["description_twin"] = {"unit_gates": _unit_gates(described), "note": "bench_rotor_m2's S6 fault (the description as the "
-                               "twin): informational, not a required control (see CONTROLS' WHY)"}
-    for control in controls:
-        if control == "T2-friction-x4":
-            from ..cards.servo_gates import SERVO  # noqa: PLC0415
-            from ..metrics.servo_gates import evaluate  # noqa: PLC0415
+    out: dict[str, Any] = {"board": name, "seed": seed, "truth": dataclasses.asdict(truth), "controls": {}}
+    if name in ENCODER_ONLY_BOARDS:
+        measured = encoder_only_t1_t2(module, b, truth, seed)
+        gates = gate_unit_gates(measured["facts"])
+        out.update(unit_gates=gates, facts=measured["facts"], predictive_parameters=measured["predictive_parameters"])
+        if "T2-friction-x4" in controls:
+            out["controls"]["T2-friction-x4"] = measured["control"]
+    else:
+        gates = not_run_unit_gates(name)
+        out.update(unit_gates=gates, facts={})
+    out["status"] = s6_status(gates)
+    # studies (virtual fixtures, camera-aligned: never gate evidence)
+    module.REPLAY_OUTPUT_INERTIA = b.servo_type.replay_output_inertia
+    virtual = module.unit_twin(truth, seed)
+    out["virtual_calibration_study"] = {"unit_gates": {g: {"status": v["status"], "value": v["value"]} for g, v in virtual["unit_gates"].items()},
+                                        "torque_scale": virtual["t6"]["written_torque_scale"]}
+    out["stiffness_study"] = {"unit_gates_with_virtual_fixtures": virtual["unit_gates"],
+                              "truth_check": virtual["truth_check"]["stiffness_nm_rad"],
+                              "backlash_truth": virtual["truth_check"]["backlash_arcmin"],
+                              "t5": {k: virtual["t5"][k] for k in ("ratio_verified", "gap_ci_half_arcmin", "stiffness_measured",
+                                                                    "stiffness_nm_rad", "stiffness_ci95_nm_rad", "stiffness_holds", "backlash_rad")}}
+    out["t6_study"] = {"drive_gain_error_pct": virtual["t6"]["drive_gain_error_pct"], "raw_error_pct": virtual["t6"]["raw"]["rack_error_pct"],
+                       "written_torque_scale": virtual["t6"]["written_torque_scale"]}
+    out["truth_check"] = {k: v for k, v in virtual["truth_check"].items() if k not in ("stiffness_nm_rad", "backlash_arcmin")}
+    if "T5-no-load" in controls:
+        from ..cards.servo_gates import SERVO  # noqa: PLC0415
+        from ..metrics.servo_gates import evaluate  # noqa: PLC0415
 
-            scale = nominal["t6"]["written_torque_scale"]
-            targets, observed = module.repeat_held_out_tape(truth, seed, scale, repeats=40)
-            twin = module.TwinParams(**{**nominal["twin"], "coulomb_nm": nominal["twin"]["coulomb_nm"] * FRICTION_FAULT})
-            score = module.replay_score(module.twin_replay(twin, targets, torque_scale=twin.drive_gain), observed)
-            t2 = next(g for g in evaluate({"floor": score["floor"], "twin_mrad": score["twin_mrad"]}, SERVO, allocation_mrad=None)
-                      if g.id == "T2")
-            out["controls"][control] = {"drives": [name], "caught": t2.status == "fail", "expect": "T2 fails", "T2": t2.status,
-                                        "x_floor": t2.value,
-                                        "injected": f"the identified twin of record's Coulomb friction x{FRICTION_FAULT:g} "
-                                                    "(pendulum_acceptance's S6 fault), replayed on the same 40 held-out repeats"}
-        elif control == "T5-no-load":
-            real_plant = module.Plant
-            module.Plant = _no_load_plant(module)
-            try:
-                t5 = windup_t5(truth, seed, virtual["t6"]["written_torque_scale"])
-            finally:
-                module.Plant = real_plant
-            facts = {**nominal["facts"], "encoder_blind": {"ratio_verified": t5["ratio_verified"],
-                                                            "gap_ci_half_arcmin": t5["gap_ci_half_arcmin"],
-                                                            "stiffness_measured": t5["stiffness_measured"]}}
-            from ..cards.servo_gates import SERVO  # noqa: PLC0415
-            from ..metrics.servo_gates import evaluate  # noqa: PLC0415
-
-            t5_gate = next(g for g in evaluate(facts, SERVO, allocation_mrad=None) if g.id == "T5")
-            out["stiffness_study"][control] = {"caught": t5_gate.status != "pass", "expect": "T5 does not pass",
-                                        "T5": t5_gate.status, "detail": t5_gate.detail, "stiffness_measured": t5["stiffness_measured"],
-                                        "stiffness_nm_rad": t5["stiffness_nm_rad"], "stiffness_ci95_nm_rad": t5["stiffness_ci95_nm_rad"],
-                                        "injected": "the weighed mass absent from the plant during the windup holds; the procedure "
-                                                    "still computes the load it assumes (no torque input)"}
-        else:
-            raise ValueError(f"unknown control {control!r}; known: {CONTROLS}")
+        real_plant = module.Plant
+        module.Plant = _no_load_plant(module)
+        try:
+            t5 = module.measure_t5(truth, seed, virtual["t6"]["written_torque_scale"])
+        finally:
+            module.Plant = real_plant
+        facts = {**virtual["facts"], "encoder_blind": {"ratio_verified": t5["ratio_verified"], "gap_ci_half_arcmin": t5["gap_ci_half_arcmin"],
+                                                       "stiffness_measured": t5["stiffness_measured"]}}
+        t5_gate = next(g for g in evaluate(facts, SERVO, allocation_mrad=None) if g.id == "T5")
+        out["stiffness_study"]["T5-no-load"] = {
+            "caught": t5_gate.status != "pass", "expect": "T5 does not pass", "T5": t5_gate.status, "detail": t5_gate.detail,
+            "stiffness_measured": t5["stiffness_measured"], "stiffness_nm_rad": t5["stiffness_nm_rad"],
+            "stiffness_ci95_nm_rad": t5["stiffness_ci95_nm_rad"],
+            "injected": "the weighed mass absent from the plant during the windup holds; the procedure still computes the load it assumes"}
     out["took_s"] = round(time.time() - started, 1)
     return out
 
@@ -474,8 +510,8 @@ def board_answer(name: str, rows: Sequence[Mapping[str, Any]], b: Board) -> dict
         raise ValueError(f"{name}: no draws (a verdict over zero plants would pass vacuously)")
     statuses = [r["status"] for r in rows]
     blind = sorted({c for r in rows for c, v in r["controls"].items() if not v["caught"] and c in REQUIRED_CONTROLS})
-    missing = [c for c in REQUIRED_CONTROLS if any(c not in r["controls"] for r in rows)]
-    status = next((s for s in ("fail", "partial") if s in statuses), "pass") if all(s in ("pass", "partial", "fail") for s in statuses) else "fail"
+    missing = [c for c in REQUIRED_CONTROLS if any(c not in r["controls"] for r in rows if r["status"] != "not_run")]
+    status = next((s for s in ("fail", "not_run", "partial") if s in statuses), "pass")
     if status != "fail" and (blind or missing):
         status = "fail"  # a control that stayed green: the gate could not have gone red
     study = [r.get("stiffness_study") or {} for r in rows]
@@ -512,32 +548,41 @@ def s6_answer(boards: Mapping[str, Mapping[str, Any]], drives: Sequence[str], *,
     """robot_skills' RunGate answer for S6 over ``drives``: pass only when every drive's board passes with its controls caught;
     ``measured_drives`` and ``controls`` per drive are what robot_skills' slot_credit reads."""
     missing = [d for d in drives if d not in boards]
-    statuses = [boards[d]["status"] for d in drives if d in boards]
-    status = "not_run" if missing else next((s for s in ("fail", "partial") if s in statuses), "pass")
+    measured = [d for d in drives if d in boards and boards[d]["status"] != "not_run"]
+    unmeasured = [d for d in drives if d not in measured]
+    statuses = [boards[d]["status"] for d in measured]
+    # WHY partial for a mix (2026-12-12): real evidence on some drives cannot settle a gate over all of them; the unmeasured
+    # drives are named, and robot_skills' slot_credit credits a slot only on its own measured drives
+    status = ("not_run" if not measured else "fail" if "fail" in statuses
+              else "partial" if unmeasured or "partial" in statuses else "pass")
     # WHY only the required controls under "controls" (2026-12-12): readers apply M1's rule "a control that stays green turns the
     # gate red" to every entry there; the stiffness study's no-load check is never one
     controls = {f"{d}:{c}": {"drives": [d], "caught": boards[d]["control_power"][c]["caught_draws"] == boards[d]["control_power"][c]["draws"],
                              "caught_draws": boards[d]["control_power"][c]["caught_draws"], "draws": boards[d]["control_power"][c]["draws"]}
-                for d in drives if d in boards for c in REQUIRED_CONTROLS}
-    measurements = [{"name": f"{d} S6 (T1 T2 over {len(boards[d]['seeds'])} hidden draws, T5 T6 not_run, friction control caught)",
+                for d in measured for c in REQUIRED_CONTROLS}
+    measurements = [{"name": f"{d} S6 (T1 T2 encoder-only on the board-only reference over {len(boards[d]['seeds'])} hidden draws, "
+                             "T5 T6 not_run, friction control)",
                      "value": boards[d]["status"], "outcome": "pass" if boards[d]["status"] in ("pass", "partial") else "fail"}
-                    for d in drives if d in boards]
+                    for d in measured]
     evidence = {
         "receipt_schema": SCHEMA,
         "recipe": f"{RECIPE_MODULE} (sha256 {((receipt or {}).get('recipe_sha256') or recipe_sha256())[:12]}), rebound per board",
         **({"receipt": receipt["path"], "receipt_stamp": receipt["stamp"], "dev_pkgs_commit": receipt["dev_pkgs_commit"],
             "sim2real_commit": receipt.get("sim2real_commit")} if receipt else {}),
-        "provisional": True, "simulated": True, "measured_drives": [d for d in drives if d in boards], "controls": controls,
+        "provisional": True, "simulated": True, "measured_drives": measured, "unmeasured_drives": unmeasured, "controls": controls,
+        "t1_t2": f"encoder-only estimator on the board-only held-out reference ({ESTIMATOR_SOURCE})",
         "T5": NO_REAL_T5, "T6": NO_REAL_T6, "real_cell_fixtures": REAL_CELL_FIXTURES,
         "boards": {d: {k: v for k, v in boards[d].items() if k not in ("rows", "stiffness_study")} for d in drives if d in boards},
         "stiffness_study": "docs/fivebar-unit-s6-stiffness-study.md (virtual fixtures; not gate evidence)",
         "disclosure": ("Simulation only, provisional: hidden two-inertia plants drawn per seed around each board's own record; the "
-                       "procedure's T1 T2 use a camera-aligned zero as bench_rotor_m2 does; T5 and T6 are not_run because the real "
-                       "cells have no output observation or load fixture (their numbers: the study doc). It cannot show the "
+                       "T1 T2 use no fixture input (encoder-only fit, board-zeroed reference); its gap / stiffness / output share are "
+                       "predictive parameters, never measured. T5 and T6 are not_run because the real cells have no output observation "
+                       "or load fixture (their numbers: the study doc). It cannot show the "
                        "real gearbox behaves like this plant."),
     }
-    if missing:
-        evidence["reason"] = f"no unit-twin S6 measured for {missing}"
+    if missing or unmeasured:
+        evidence["reason"] = (f"no unit-twin S6 measured for {missing}" if missing else
+                              f"T1 / T2 not_run on {unmeasured}: {NO_ESTIMATOR}")
     return {"status": status, "evidence": evidence, "measurements": measurements}
 
 

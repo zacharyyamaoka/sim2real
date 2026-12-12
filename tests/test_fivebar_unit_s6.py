@@ -111,7 +111,9 @@ def test_the_gate_answer_names_its_drives_and_a_control_on_each():
     assert answer["evidence"]["T5"] == s6.NO_REAL_T5 and answer["evidence"]["T6"] == s6.NO_REAL_T6
     boards["w2"] = {**boards["w2"], "status": "fail"}
     assert s6.s6_answer(boards, ("w1", "w2", "w3"))["status"] == "fail"
-    assert s6.s6_answer({"w1": boards["w1"]}, ("w1", "w2"))["status"] == "not_run"
+    some = s6.s6_answer({"w1": boards["w1"]}, ("w1", "w2"))  # a drive with no evidence cannot settle the gate
+    assert some["status"] == "partial" and some["evidence"]["unmeasured_drives"] == ["w2"]
+    assert s6.s6_answer({}, ("w1", "w2"))["status"] == "not_run"
 
 
 def test_the_real_cells_have_no_output_observation_or_load_fixture_so_t5_is_not_run():
@@ -140,7 +142,7 @@ def test_a_saved_receipt_answers_each_unit_without_measuring_again(tmp_path, mon
     answer = s6.answer_from(path, ("w1", "w2", "w3"))
     assert answer["status"] == "pass" and answer["evidence"]["receipt"] == str(path)
     assert answer["evidence"]["dev_pkgs_commit"] == "abc123" and answer["evidence"]["measured_drives"] == ["w1", "w2", "w3"]
-    assert s6.answer_from(path, ("j1", "j2"))["status"] == "not_run"
+    assert s6.answer_from(path, ("j2", "c1"))["status"] == "not_run"
     assert s6.save_receipt(boards, [0], tmp_path) != path  # versioned, never overwritten
 
 
