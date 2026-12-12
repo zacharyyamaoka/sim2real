@@ -70,23 +70,26 @@ def test_the_recipe_copy_runs_the_boards_loop_and_leaves_the_shared_recipe_alone
 
 
 def _row(board, seed, status="pass", t2_caught=True, t5_caught=True):
-    gates = {g: {"status": "pass" if status == "pass" else "fail"} for g in ("T1", "T2", "T5", "T6")}
+    gates = {g: {"status": "pass" if status in ("pass", "partial") else "fail"} for g in ("T1", "T2", "T6")}
+    gates["T5"] = {"status": "pass" if status == "pass" else "not_run" if status == "partial" else "fail"}
     return {"board": board, "seed": seed, "status": status, "unit_gates": gates,
-            "truth_check": {"stiffness_nm_rad": {"planted_inside_ci": True, "error_pct": 1.0}},
-            "controls": {"T2-friction-x4": {"drives": [board], "caught": t2_caught},
-                         "T5-no-load": {"drives": [board], "caught": t5_caught, "T5": "pass" if not t5_caught else "partial",
-                                        "stiffness_nm_rad": 50.0, "stiffness_ci95_nm_rad": [10.0, 90.0]}}}
+            "controls": {"T2-friction-x4": {"drives": [board], "caught": t2_caught}},
+            "stiffness_study": {"truth_check": {"planted_inside_ci": True, "error_pct": 1.0},
+                                "T5-no-load": {"caught": t5_caught, "T5": "pass" if not t5_caught else "partial",
+                                               "stiffness_nm_rad": 50.0, "stiffness_ci95_nm_rad": [10.0, 90.0]}}}
 
 
-def test_a_blind_required_control_fails_the_board_and_a_no_load_miss_is_reported_not_hidden():
+def test_a_blind_required_control_fails_the_board_and_the_stiffness_study_is_reported_apart():
     w1 = s6.board("w1", show=fake_show)
-    green = s6.board_answer("w1", [_row("w1", 0), _row("w1", 1, t5_caught=False)], w1)
-    assert green["status"] == "pass"
-    assert green["control_power"]["T5-no-load"] == {"caught_draws": 1, "draws": 2, "missed": [
+    partial = s6.board_answer("w1", [_row("w1", 0, "partial"), _row("w1", 1, "partial", t5_caught=False)], w1)
+    assert partial["status"] == "partial"
+    assert partial["stiffness_study"]["no_load_caught"] == {"caught_draws": 1, "draws": 2, "missed": [
         {"seed": 1, "T5": "pass", "stiffness_nm_rad": 50.0, "stiffness_ci95_nm_rad": [10.0, 90.0]}]}
-    blind = s6.board_answer("w1", [_row("w1", 0), _row("w1", 1, t2_caught=False)], w1)
+    assert partial["stiffness_study"]["planted_inside_ci"] == 2
+    assert s6.board_answer("w1", [_row("w1", 0), _row("w1", 1)], w1)["status"] == "pass"
+    blind = s6.board_answer("w1", [_row("w1", 0, "partial"), _row("w1", 1, "partial", t2_caught=False)], w1)
     assert blind["status"] == "fail" and blind["controls_not_caught"] == ["T2-friction-x4"]
-    assert s6.board_answer("w1", [_row("w1", 0), _row("w1", 1, status="fail")], w1)["status"] == "fail"
+    assert s6.board_answer("w1", [_row("w1", 0, "partial"), _row("w1", 1, status="fail")], w1)["status"] == "fail"
     with pytest.raises(ValueError):
         s6.board_answer("w1", [], w1)
 
@@ -96,24 +99,44 @@ def test_the_gate_answer_names_its_drives_and_a_control_on_each():
     boards = {d: {**s6.board_answer(d, [_row(d, 0), _row(d, 1)], w1), "board": d} for d in ("w1", "w2", "w3")}
     answer = s6.s6_answer(boards, ("w1", "w2", "w3"))
     assert answer["status"] == "pass"
+    partial = {d: {**b, "status": "partial"} for d, b in boards.items()}
+    assert s6.s6_answer(partial, ("w1", "w2", "w3"))["status"] == "partial"
     assert answer["evidence"]["measured_drives"] == ["w1", "w2", "w3"]
     for drive in ("w1", "w2", "w3"):
         control = answer["evidence"]["controls"][f"{drive}:T2-friction-x4"]
         assert control["drives"] == [drive] and control["caught"]
-        assert f"{drive}:T5-no-load" not in answer["evidence"]["controls"]  # a power statistic, never a must-fail control
-        assert answer["evidence"]["stiffness_power"]["T5-no-load"][drive]["draws"] == 2
+        assert f"{drive}:T5-no-load" not in answer["evidence"]["controls"]  # a study statistic, never a must-fail control
+    assert "stiffness_power" not in answer["evidence"]  # the stiffness work is a study, never gate evidence
+    assert answer["evidence"]["T5"] == s6.NO_REAL_T5
     boards["w2"] = {**boards["w2"], "status": "fail"}
     assert s6.s6_answer(boards, ("w1", "w2", "w3"))["status"] == "fail"
     assert s6.s6_answer({"w1": boards["w1"]}, ("w1", "w2"))["status"] == "not_run"
 
 
+def test_the_real_cells_have_no_output_observation_or_load_fixture_so_t5_is_not_run():
+    """The roadmap coordinator's ruling (2026-12-12, the pendulum's option b): T5 is judged only against what the REAL cell
+    can measure; neither the pilot cell nor North Shore's design has an output-observing camera per joint or a weighed load."""
+    for cell in ("bam_fb_pilot_nov_28_2026", "north_shore_transfer_station"):
+        fixtures = s6.REAL_CELL_FIXTURES[cell]
+        assert fixtures["output_observation"] is None and fixtures["load_fixture"] is None and fixtures["checked"]
+    gates = s6.gate_unit_gates({"floor": {"kind": "repeats", "repeats": 40, "mrad": 1.0}, "twin_mrad": 1.1,
+                                "encoder_blind": {"ratio_verified": True, "gap_ci_half_arcmin": 0.4, "stiffness_measured": True},
+                                "drive_gain_error_pct": 0.1})
+    assert gates["T5"]["status"] == "not_run" and gates["T5"]["detail"] == s6.NO_REAL_T5
+    assert all(gates[g]["status"] == "pass" for g in ("T1", "T2", "T6"))
+    assert s6.s6_status(gates) == "partial"  # never pass while T5 is not_run, and not a fault
+    assert s6.s6_status({**gates, "T2": {"status": "fail"}}) == "fail"
+
+
 @pytest.mark.skipif(importlib.util.find_spec("bam_rack_twin") is None, reason="needs bam_rack_twin (drive_gain, backlash)")
-def test_one_wrist_draw_end_to_end_recovers_its_planted_stiffness_and_catches_its_controls():
+def test_one_wrist_draw_end_to_end_is_partial_with_its_friction_control_caught_and_stiffness_kept_as_a_study():
     row = s6.run_seed("w1", 0, show=fake_show)
-    assert row["status"] == "pass", row["unit_gates"]
-    assert row["controls"]["T2-friction-x4"]["caught"] and row["controls"]["T5-no-load"]["caught"]
-    stiffness = row["truth_check"]["stiffness_nm_rad"]
-    assert stiffness["planted_inside_ci"] and abs(stiffness["error_pct"]) < 10.0
+    assert row["status"] == "partial", row["unit_gates"]
+    assert row["unit_gates"]["T5"]["status"] == "not_run" and row["unit_gates"]["T2"]["status"] == "pass"
+    assert list(row["controls"]) == ["T2-friction-x4"] and row["controls"]["T2-friction-x4"]["caught"]
+    study = row["stiffness_study"]
+    assert study["T5-no-load"]["caught"] and study["truth_check"]["planted_inside_ci"]
+    assert abs(study["truth_check"]["error_pct"]) < 10.0
 
 
 def test_a_saved_receipt_answers_each_unit_without_measuring_again(tmp_path, monkeypatch):
