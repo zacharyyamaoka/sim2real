@@ -614,3 +614,16 @@ def test_a_pinned_r2_without_codexs_module_reads_not_run_never_fail(monkeypatch)
         row = _rows(out)[slot]
         assert row["status"] == "not_run" and "harness: ModuleNotFoundError" in row["reason"], row
     assert out["status"] == "partial"
+
+
+def test_an_r2_slot_fault_is_the_fitted_twins_never_handed_to_the_board_twin(monkeypatch):
+    """Found by the first pinned fault run (2026-12-12): with $SIM2REAL_BOARD_TWIN also set, "<slot>.R2" went to driver_moteus'
+    board twin, which refused it (ValueError: no twin fault) and the driver never built. R2's slot fault is the fitted twin's."""
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    monkeypatch.setenv("SIM2REAL_BOARD_TWIN", json.dumps({"driver_moteus_sha": "3cb60ef", "record": "/r.json", "installs": "/i.jsonl", "gates": ["S1"]}))
+    monkeypatch.setattr(PA, "BOARD_TWIN_PIN", None, raising=False)
+    monkeypatch.setattr(PA, "installed_driver_moteus_sha", lambda: "3cb60ef")
+    handed = []
+    monkeypatch.setattr(PA, "board_twin_from_pin", lambda pin, faults=(): handed.append(tuple(faults)) or object())
+    robot = PA.driver("one-dof-test-rack", "twin", faults=["wrist_hardstop.R2", "shoulder_free.S1"])
+    assert handed == [("shoulder_free.S1",)] and "wrist_hardstop.R2" in robot.fitted_faults

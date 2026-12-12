@@ -3720,7 +3720,8 @@ def _attach_board_twin(robot: PendulumAcceptance, board_twin: Any, faults: tuple
     ("<slot>.S1": Codex's address fault) go to the board twin. A board twin whose commit is not the pin's answers nothing."""
     unmodelled = robot.unmodelled_slots()
     mine = frozenset(f for f in faults if f.split(".")[0] in unmodelled and f.endswith("." + UUID_MISMATCH))
-    theirs = tuple(f for f in faults if f.split(".")[0] in unmodelled and f not in mine)
+    # WHY not "<slot>.R2" (rack-r2-fitted, 2026-12-12): R2's slot fault moves a fitted twin's stop; the board twin refuses it
+    theirs = tuple(f for f in faults if f.split(".")[0] in unmodelled and f not in mine and not f.endswith(".R2"))
     robot.board_twin_faults = mine
     if board_twin is not None:
         robot.board_twin = board_twin
