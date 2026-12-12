@@ -55,6 +55,8 @@ SLOT_TWINS = {'shoulder_free': {'adopted_utc': '2026-11-17T08:58:30Z',
                    'gravity_bottom_rad': None,
                    'gravity_nm': None,
                    'gravity_source': 'none (no CAD mass, none identified)',
+                   'joint_origin_board_rad': None,
+                   'joint_origin_note': 'no CAD origin recorded: q = board_sign x board (direction only)',
                    'kt_nm_a': 0.7135,
                    'power_limit': [288.0, 0.7135153789741597, 0.209017],
                    'resolved_label': "twin of record (presliding D pre-sliding fitted, planning P at the board's 100 rev/s^2 at "
@@ -62,12 +64,18 @@ SLOT_TWINS = {'shoulder_free': {'adopted_utc': '2026-11-17T08:58:30Z',
                                      "W), without the board's planner (R: the campaign's held-out pick, "
                                      'can12_planner_heldout.json), re-identified can12-r8b',
                    'resolved_version': 'lugre-M2-c807a2da+drive24V+P288W+can12-r8b',
-                   'rest_rad': 0.075,
-                   'rest_source': 'pendulum_twin.today_rest: facts rest_rad (since 2026-11-15T16:04:52Z)',
+                   'rest_board_rad': 0.075,
+                   'rest_rad': -0.075,
+                   'rest_source': 'pendulum_twin.today_rest: board 0.075 rad (facts rest_rad, since 2026-11-15T16:04:52Z) -> '
+                                  'joint -0.075 rad (board_sign -1; no CAD origin recorded: q = board_sign x board (direction '
+                                  'only))',
                    'stop_stiffness_nm_rad': [None, None],
                    'stop_stiffness_source': 'no stop contact measured',
+                   'stops_board_rad': [None, None],
                    'stops_measured': [False, False],
-                   'stops_note': 'balanced hub, G 0.01-0.03 N.m; no stop',
+                   'stops_note': 'balanced hub, G 0.01-0.03 N.m; no stop | board frame [None, None] measured [False, False] -> '
+                                 'joint frame [None, None] measured [False, False] (board_sign -1; no CAD origin recorded: q = '
+                                 'board_sign x board (direction only))',
                    'stops_rad': [None, None],
                    'torque_scale': 1.55,
                    'twin_json': '/archive/datasets/bam_rig/onedof_2026-11-15/sim/twins/can12/can12-r8b.json',
@@ -109,20 +117,30 @@ SLOT_TWINS = {'shoulder_free': {'adopted_utc': '2026-11-17T08:58:30Z',
                        'gravity_bottom_rad': None,
                        'gravity_nm': None,
                        'gravity_source': 'none (no CAD mass, none identified)',
+                       'joint_origin_board_rad': -0.2185,
+                       'joint_origin_note': "origin board -0.2185 = q 0 from the calibration's relation 'board = -0.2185 - q at "
+                                            "the 2026-11-15 power-up (the bolt is the q = 0 stop)'",
                        'kt_nm_a': 0.7107,
                        'power_limit': [288.0, 0.7107375513501434, 0.199699],
                        'resolved_label': 'twin of record (presliding D pre-sliding fitted at 5 phi = 0: a schedule has no run to '
                                          'phase its rotor-keyed cogging map), drive at 24 V (288 W), re-identified can13-r6a',
                        'resolved_version': 'lugre-M2a-b22521b4+drive24V+P288W+can13-r6a',
-                       'rest_rad': 1.45,
-                       'rest_source': 'pendulum_twin.today_rest: facts rest_rad (since 2026-11-15T16:04:55Z)',
+                       'rest_board_rad': 1.45,
+                       'rest_rad': -1.6685,
+                       'rest_source': 'pendulum_twin.today_rest: board 1.45 rad (facts rest_rad, since 2026-11-15T16:04:55Z) -> '
+                                      "joint -1.6685 rad (board_sign -1; origin board -0.2185 = q 0 from the calibration's "
+                                      "relation 'board = -0.2185 - q at the 2026-11-15 power-up (the bolt is the q = 0 stop)')",
                        'stop_stiffness_nm_rad': [None, None],
                        'stop_stiffness_source': 'no stop contact measured',
-                       'stops_measured': [True, False],
+                       'stops_board_rad': [-0.2185, 5.7854],
+                       'stops_measured': [False, True],
                        'stops_note': "at power-up it rested at -0.2185 with the plate's lug on a bolt (camera, milestone1 "
-                                     'still); + is the free side, 344 deg arc in CAD; upper = lower + the CAD arc 344.0 deg '
-                                     '(hardstops.json revolute_6), NOT measured',
-                       'stops_rad': [-0.2185, 5.7854],
+                                     'still); + is the free side, 344 deg arc in CAD; the far end = the bolt + the CAD arc 344.0 '
+                                     'deg (hardstops.json revolute_6), NOT measured | board frame [-0.2185, 5.7854] measured '
+                                     '[True, False] -> joint frame [-6.0039, 0.0] measured [False, True] (board_sign -1; origin '
+                                     "board -0.2185 = q 0 from the calibration's relation 'board = -0.2185 - q at the 2026-11-15 "
+                                     "power-up (the bolt is the q = 0 stop)')",
+                       'stops_rad': [-6.0039, 0.0],
                        'torque_scale': 2.0,
                        'twin_json': '/archive/datasets/bam_rig/onedof_2026-11-15/sim/twins/can13/can13-r6a.json',
                        'twin_json_sha256': 'f5c10e77405ef58d12401440b9d48f9b0addbfa76085d58461b83a63484ad9bb',
@@ -162,17 +180,24 @@ SLOT_TWINS = {'shoulder_free': {'adopted_utc': '2026-11-17T08:58:30Z',
                 'gravity_bottom_rad': None,
                 'gravity_nm': None,
                 'gravity_source': 'none (no CAD mass, none identified)',
+                'joint_origin_board_rad': None,
+                'joint_origin_note': 'no CAD origin recorded: q = board_sign x board (direction only)',
                 'kt_nm_a': 0.5087,
                 'power_limit': [250.0, 0.5087321067168631, 0.651022],
                 'resolved_label': 'twin of record (limiting 1 mrad/30 (calibration C at gap 1 mrad, mesh 30 N.m/rad)), drive at '
                                   '24 V (250 W), re-identified can14-r4b',
                 'resolved_version': 'cal-lugre-d-full-10d0d210+limits+drive24V+P250W+can14-r4b',
-                'rest_rad': -0.24,
-                'rest_source': 'pendulum_twin.today_rest: facts rest_rad (since 2026-11-15T16:05:00Z)',
+                'rest_board_rad': -0.24,
+                'rest_rad': 0.24,
+                'rest_source': 'pendulum_twin.today_rest: board -0.24 rad (facts rest_rad, since 2026-11-15T16:05:00Z) -> joint '
+                               '0.24 rad (board_sign -1; no CAD origin recorded: q = board_sign x board (direction only))',
                 'stop_stiffness_nm_rad': [None, None],
                 'stop_stiffness_source': 'no stop contact measured',
+                'stops_board_rad': [None, None],
                 'stops_measured': [False, False],
-                'stops_note': 'balanced disc, G 0.002 N.m over a full turn; no stop',
+                'stops_note': 'balanced disc, G 0.002 N.m over a full turn; no stop | board frame [None, None] measured [False, '
+                              'False] -> joint frame [None, None] measured [False, False] (board_sign -1; no CAD origin '
+                              'recorded: q = board_sign x board (direction only))',
                 'stops_rad': [None, None],
                 'torque_scale': 1.17167,
                 'twin_json': '/archive/datasets/bam_rig/onedof_2026-11-15/sim/twins/can14/can14-r4b.json',
@@ -214,20 +239,28 @@ SLOT_TWINS = {'shoulder_free': {'adopted_utc': '2026-11-17T08:58:30Z',
                     'gravity_bottom_rad': None,
                     'gravity_nm': None,
                     'gravity_source': 'none (no CAD mass, none identified)',
+                    'joint_origin_board_rad': None,
+                    'joint_origin_note': 'no CAD origin recorded: q = board_sign x board (direction only)',
                     'kt_nm_a': 0.5089,
                     'power_limit': [250.0, 0.508932472599494, 0.631857],
                     'resolved_label': 'twin of record (followup C1), drive at 24 V (250 W), re-identified can1-r5p',
                     'resolved_version': 'cal-lugre-d-full-2b7d293e+limits+drive24V+P250W+can1-r5p',
+                    'rest_board_rad': -0.19,
                     'rest_rad': -0.19,
-                    'rest_source': 'pendulum_twin.today_rest: facts rest_rad (since 2026-11-15T16:04:42Z)',
+                    'rest_source': 'pendulum_twin.today_rest: board -0.19 rad (facts rest_rad, since 2026-11-15T16:04:42Z) -> '
+                                   'joint -0.19 rad (board_sign +1; no CAD origin recorded: q = board_sign x board (direction '
+                                   'only))',
                     'stop_stiffness_nm_rad': [None, 460.8],
                     'stop_stiffness_source': '/archive/datasets/bam_rig/rack_2026-10-23/analysis/stop_can1.json (sha256 '
                                              '326a87eb8186): 460.8 N.m/rad CI95 [435.1, 486.4], dampratio 0.075 (allowed '
                                              "0.02-0.3; bounded above: dampratio <= 0.3, lower end at the grid's 0.02 (not "
                                              'excluded)); the upper stop only',
+                    'stops_board_rad': [-3.1166, 2.7374],
                     'stops_measured': [True, True],
                     'stops_note': 'chained 0.4 N.m hardstop searches: +2.7374 from below (3x identical), -3.1166 from above '
-                                  '(spread 0.58 mrad)',
+                                  '(spread 0.58 mrad) | board frame [-3.1166, 2.7374] measured [True, True] -> joint frame '
+                                  '[-3.1166, 2.7374] measured [True, True] (board_sign +1; no CAD origin recorded: q = '
+                                  'board_sign x board (direction only))',
                     'stops_rad': [-3.1166, 2.7374],
                     'torque_scale': 1.07021,
                     'twin_json': '/archive/datasets/bam_rig/onedof_2026-11-15/sim/twins/can1/can1-r5p.json',

@@ -98,9 +98,28 @@ def test_stops_say_what_was_measured():
     assert can1.stops_rad == (-3.1166, 2.7374) and can1.stops_measured == (True, True)
     assert can1.stop_stiffness_nm_rad == (None, 460.8)  # stop_can1.json (10-23) pressed the upper stop only
     can13 = PA.station("shoulder_hardstop")
-    assert can13.stops_rad[0] == -0.2185 and can13.stops_measured == (True, False)
-    assert math.isclose(can13.stops_rad[1], -0.2185 + math.radians(344.0), abs_tol=1e-4)  # the record's CAD arc (upper_cad_arc_deg), not measured
+    # JOINT frame (changed after it first ran: the frame rule, sign applied once): the bolt is q = 0 (board -0.2185), measured; the CAD
+    # arc runs to q = -344 deg on the free side, not measured
+    assert can13.stops_rad[1] == 0.0 and can13.stops_measured == (False, True)
+    assert math.isclose(can13.stops_rad[0], -math.radians(344.0), abs_tol=1e-4)
     assert can13.stop_stiffness_nm_rad == (None, None)
+
+
+@pytest.mark.parametrize("slot", list(SLOTS))
+def test_rest_and_stops_are_the_board_frames_converted_once_with_board_sign(slot):
+    """q_joint = board_sign x (board - origin): origin is the calibration's board reading at q = 0 (CAN 13's bolt, -0.2185), else 0."""
+    t, st = RT.SLOT_TWINS[slot], PA.station(slot)
+    sign, origin = t["board_sign"], t["joint_origin_board_rad"] or 0.0
+    assert st.description_sign == sign
+    assert math.isclose(st.rest_rad, sign * (t["rest_board_rad"] - origin), abs_tol=1e-9)
+    board = [q for q in t["stops_board_rad"] if q is not None]
+    joint = sorted(sign * (q - origin) + 0.0 for q in board)
+    assert [q for q in st.stops_rad if q is not None] == pytest.approx(joint, abs=1e-6)
+    if slot == "shoulder_hardstop":
+        assert origin == -0.2185 and math.isclose(st.rest_rad, -1.6685, abs_tol=1e-9)  # board 1.45: on the free side (q < 0)
+    else:
+        assert t["joint_origin_board_rad"] is None and "direction only" in st.sources["rest_rad"]
+    assert "JOINT frame" in st.sources["rest_rad"] and "JOINT frame" in st.sources["stops_rad"]
 
 
 @pytest.mark.parametrize("slot, sign", [("shoulder_free", -1), ("shoulder_hardstop", -1), ("wrist_free", -1), ("wrist_hardstop", 1)])

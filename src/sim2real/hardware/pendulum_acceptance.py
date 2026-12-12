@@ -171,15 +171,18 @@ class Station:
     camera_serial: str | None = None
     # The rack's servo slots (part 3, 2026-12-12; names are the coordinator's contract that Codex builds S3/S4 against). Defaults keep
     # CAN 11 / CAN 15 as they were.
-    twin_json: str | None = None  # the adopted twin these values were frozen from (path; its version is the file name)
-    rest_rad: float | None = None  # where the joint rests (the sim's start), joint frame = the board's output frame for these stations
-    stops_rad: tuple[float | None, float | None] = (None, None)  # (lower, upper), joint frame; None: no stop on that side
-    stops_measured: tuple[bool, bool] = (False, False)  # aligned with stops_rad: False = CAD or none
-    stop_stiffness_nm_rad: tuple[float | None, float | None] = (None, None)  # measured contact stiffness per side, None: unmeasured
-    gear_stiffness_nm_rad: float | None = None  # the output mesh's stiffness; None: unmeasured
-    backlash_rad: float | None = None  # None: unmeasured
-    board_uuid_full: str | None = None  # the full board uuid where deployment-db records it (board_uuid stays the 8 hex)
-    description_sign: int = 1  # S3's expected sign: the board's direction against the description (camera-directions board_sign)
+    # Frames: the JOINT frame is the description's (+q as the description turns); the raw board frame is what the encoder reports.
+    # q_joint = description_sign x (board - origin), the sign applied once; judge_sign takes the encoder delta in the board frame and the
+    # camera delta in the joint frame and applies the sign itself.
+    twin_json: str | None = None  # the adopted twin these values were frozen from (path; its version is the file name). No frame
+    rest_rad: float | None = None  # JOINT frame, rad: where the joint rests (the sim's start)
+    stops_rad: tuple[float | None, float | None] = (None, None)  # JOINT frame, rad: (lower, upper); None: no stop on that side
+    stops_measured: tuple[bool, bool] = (False, False)  # aligned with stops_rad (JOINT frame's lower, upper): False = CAD or none
+    stop_stiffness_nm_rad: tuple[float | None, float | None] = (None, None)  # aligned with stops_rad (JOINT frame); None: unmeasured
+    gear_stiffness_nm_rad: float | None = None  # output mesh stiffness, N.m/rad (frame-free); None: unmeasured
+    backlash_rad: float | None = None  # rad (frame-free); None: unmeasured
+    board_uuid_full: str | None = None  # the full board uuid where deployment-db records it (board_uuid stays the 8 hex). No frame
+    description_sign: int = 1  # (raw BOARD encoder delta) / (JOINT-frame delta): the camera-directions board_sign (S3's expected sign)
     sources: Mapping[str, str] = field(default_factory=dict)
 
     @property
@@ -358,9 +361,8 @@ def _rack_slot(slot: str) -> Station:
             "kp/kd/config": f"the board of record: {b['source']} (the rack record the board twin reads, {INPUTS['record']})",
             "kt_nm_a": f"{t['version']}'s drive: {t['drive_source']}",
             "winding_ohm": f"the board's resistance_ohm, {b['source']}",
-            "rest_rad": t["rest_source"],
-            "stops_rad": f"bam_dev_pkgs 6b41bc35a calibration/2026-12-11-camera-directions.json: {t['stops_note'] or 'no stop'} "
-                         f"(measured: {t['stops_measured']})",
+            "rest_rad": f"JOINT frame: {t['rest_source']}",
+            "stops_rad": f"JOINT frame, from bam_dev_pkgs 6b41bc35a calibration/2026-12-11-camera-directions.json: {t['stops_note']}",
             "stop_stiffness_nm_rad": t["stop_stiffness_source"],
             "gear_stiffness_nm_rad/backlash_rad": gear,
             "description_sign": f"board_sign {t['board_sign']:+d}: bam_dev_pkgs 6b41bc35a calibration/2026-12-11-camera-directions.json "
