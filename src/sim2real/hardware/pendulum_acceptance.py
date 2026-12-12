@@ -884,22 +884,50 @@ def _unit_matches(expected: str, actual: Any) -> bool:
 @dataclasses.dataclass(frozen=True)
 class BoardTwinPin:
     """driver_moteus' board twin of the rack's installed boards (driver_moteus.installed_rack.InstalledRackElectronics), pinned:
-    the driver_moteus commit it must be, and its inputs (the rack record and installs.jsonl)."""
+    the driver_moteus commit it must be, its inputs (the rack record and installs.jsonl), the gates it is trusted with, and,
+    when the pin is not yet on a public branch, why its rows are provisional (said in each row's evidence)."""
     driver_moteus_sha: str
     record: str
     installs: str
+    # WHY S1 only (the coordinator, 2026-12-11): Codex cleared S1 on pin 4fd9b784; S2 stays "awaiting board twin" until he says
+    gates: frozenset = frozenset({"S1"})
+    provisional: str | None = None
+
+    @classmethod
+    def from_env(cls, name: str = "SIM2REAL_BOARD_TWIN") -> "BoardTwinPin | None":
+        """A pin passed in for one run: $SIM2REAL_BOARD_TWIN = {"driver_moteus_sha", "record", "installs"[, "gates", "provisional"]}."""
+        text = os.environ.get(name)
+        if not text:
+            return None
+        doc = json.loads(text)
+        return cls(str(doc["driver_moteus_sha"]), str(doc["record"]), str(doc["installs"]),
+                   frozenset(doc.get("gates") or ("S1",)), doc.get("provisional"))
 
 
-# WHY None (the coordinator, 2026-12-11): the rack twin runner asks driver_moteus' board twin for the four servo slots' S1 / S2
-# only once Codex publishes its final SHA; until then those gates read BOARD_TWIN_PENDING. Set this to a BoardTwinPin to turn it on.
+# WHY None, and never a pin here (the coordinator, 2026-12-11): a pin is passed in per run (BoardTwinPin.from_env) until Codex's
+# driver is on a public branch; without one the four servo slots' board gates read BOARD_TWIN_PENDING.
 BOARD_TWIN_PIN: BoardTwinPin | None = None
-BOARD_TWIN_GATES = frozenset({"S1", "S2"})  # what driver_moteus' board twin answers (S5 not yet: it stays BOARD_TWIN_PENDING)
+UUID_MISMATCH = "uuid_mismatch"  # this driver's own S1 fault on a slot's board twin ("<slot>.S1.uuid_mismatch"): another board's uuid
 
 
-def board_twin_from_pin(pin: BoardTwinPin) -> Any:
+def installed_driver_moteus_sha() -> str | None:
+    """The commit of the driver_moteus this interpreter imports (its checkout's HEAD), or None when not a clean git checkout."""
+    import driver_moteus  # noqa: PLC0415
+
+    folder = Path(driver_moteus.__file__).resolve().parent
+    try:
+        head = subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        dirty = subprocess.run(["git", "-C", str(folder), "status", "--porcelain", "--", "."], capture_output=True, text=True,
+                               check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return None if dirty else head
+
+
+def board_twin_from_pin(pin: BoardTwinPin, faults: Iterable[str] = ()) -> Any:
     from driver_moteus.installed_rack import InstalledRackElectronics  # noqa: PLC0415
 
-    return InstalledRackElectronics(Path(pin.record), Path(pin.installs), faults=())
+    return InstalledRackElectronics(Path(pin.record), Path(pin.installs), faults=tuple(faults))
 
 
 def judge_board_twin(slot: str, roster_unit: str, board: Mapping[str, Any], pin: BoardTwinPin | None = None) -> dict:
@@ -908,7 +936,8 @@ def judge_board_twin(slot: str, roster_unit: str, board: Mapping[str, Any], pin:
     Its status is carried unchanged (S2's unmeasured fields keep it partial) when its evidence["record_uuid"] is the roster's unit
     (deployment-db's installs for `slot`); a different uuid, or none, fails. Its not_run passes through as not_run."""
     source = {"source": "driver_moteus board twin (InstalledRackElectronics)", "roster_unit": roster_unit,
-              **({"driver_moteus": pin.driver_moteus_sha} if pin else {})}
+              **({"driver_moteus": pin.driver_moteus_sha} if pin else {}),
+              **({"provisional": pin.provisional} if pin and pin.provisional else {})}
     evidence = {**dict(board.get("evidence") or {}), **source}
     measurements = list(board.get("measurements") or [])
     if board.get("status") == "not_run":
@@ -2814,6 +2843,10 @@ class PendulumAcceptance:
         # asked for (PreflightCheck's Home on the rack), it says why here, and robot_skills' RunGate records not_run, not fail
         self.motion_refused = ""
         self.board_twin: Any = None  # driver_moteus' board twin for the rack slots without a station (twin only; driver() sets it)
+        self.board_twin_pin: BoardTwinPin | None = None
+        self.board_twin_gates: frozenset = frozenset({"S1"})
+        self.board_twin_faults: frozenset = frozenset()
+        self.board_twin_error = ""  # why the pinned board twin cannot answer (its commit is not the pin's): those gates read not_run
 
     def _refuse(self, why: str) -> bool:
         self.motion_refused = why
@@ -2824,8 +2857,15 @@ class PendulumAcceptance:
         st, gate = self._route(gate_id)
         slot = gate_id.split(".")[0] if "." in gate_id else ""
         if st is None and slot in self.unmodelled_slots():
-            if self.board_twin is not None and gate in BOARD_TWIN_GATES:
-                return judge_board_twin(slot, installed_rack_units()[slot], self.board_twin.run_gate(f"{slot}.{gate}"), BOARD_TWIN_PIN)
+            if self.board_twin_error and gate in self.board_twin_gates:
+                return not_run(self.board_twin_error, slot=slot)
+            if self.board_twin is not None and gate in self.board_twin_gates:
+                board = dict(self.board_twin.run_gate(f"{slot}.{gate}"))
+                if f"{slot}.{gate}.{UUID_MISMATCH}" in self.board_twin_faults and board.get("status") != "not_run":
+                    # the injected fault: another board answers in this slot (its uuid, like R1's)
+                    board["evidence"] = {**dict(board.get("evidence") or {}), "record_uuid": "deadbeef-0000-4000-8000-000000000000",
+                                         "injected": f"{slot}.{gate}: another board's uuid in the slot"}
+                return judge_board_twin(slot, installed_rack_units()[slot], board, self.board_twin_pin)
             return not_run(self.unmodelled_slots(gate)[slot])
         if st is None:
             return not_run(f"{gate_id}: no station of this driver answers it ({', '.join(self.stations)})")
@@ -3154,8 +3194,31 @@ def driver(deployment: str, backend: str = "twin", *, faults: Iterable[str] = ()
         raise ValueError("a board twin answers the twin run only; on the rack the boards answer themselves")
     robot = PendulumAcceptance(deployment, source, stations)
     if backend == "twin" and base == RACK:
-        robot.board_twin = board_twin if board_twin is not None else (board_twin_from_pin(BOARD_TWIN_PIN) if BOARD_TWIN_PIN else None)
+        _attach_board_twin(robot, board_twin, tuple(faults))
     return robot
+
+
+def _attach_board_twin(robot: PendulumAcceptance, board_twin: Any, faults: tuple[str, ...]) -> None:
+    """The rack twin's board twin for its slots without a station: given (tests), or from the pin (BOARD_TWIN_PIN, else
+    $SIM2REAL_BOARD_TWIN for one run). Faults on those slots split: "<slot>.S1.uuid_mismatch" is this driver's, the rest
+    ("<slot>.S1": Codex's address fault) go to the board twin. A board twin whose commit is not the pin's answers nothing."""
+    unmodelled = robot.unmodelled_slots()
+    mine = frozenset(f for f in faults if f.split(".")[0] in unmodelled and f.endswith("." + UUID_MISMATCH))
+    theirs = tuple(f for f in faults if f.split(".")[0] in unmodelled and f not in mine)
+    robot.board_twin_faults = mine
+    if board_twin is not None:
+        robot.board_twin = board_twin
+        return
+    pin = BOARD_TWIN_PIN or BoardTwinPin.from_env()
+    if pin is None:
+        return
+    robot.board_twin_pin, robot.board_twin_gates = pin, pin.gates
+    have = installed_driver_moteus_sha()
+    if have != pin.driver_moteus_sha:
+        robot.board_twin_error = (f"the imported driver_moteus is at {have or 'an unknown or dirty commit'}, the pin is "
+                                  f"{pin.driver_moteus_sha}: the board twin is not the pinned one, so it answers nothing")
+        return
+    robot.board_twin = board_twin_from_pin(pin, theirs)
 
 
 # =========================================================================== command line

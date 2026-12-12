@@ -1437,7 +1437,7 @@ def test_a_board_twin_uuid_that_is_not_the_rosters_fails(monkeypatch):
 def test_a_board_twin_answer_without_a_uuid_never_passes(status, monkeypatch):
     monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
     robot, _ = _rack_with(_board(status, uuid=False))
-    assert robot.run_gate("wrist_free.S2")["status"] == "fail"
+    assert robot.run_gate("wrist_free.S1")["status"] == "fail"  # S1: the only delegated gate since the S1-only ruling
 
 
 def test_the_board_twins_not_run_passes_through_and_other_gates_never_ask_it(monkeypatch):
