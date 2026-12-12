@@ -20,7 +20,9 @@ judged only against what the REAL cell can measure, and neither the pilot cell n
 camera per joint or a weighed load fixture (REAL_CELL_FIXTURES). The recipe still measures the windup stiffness on the twin
 (twist encoder - camera against a weighed mass's load); that is kept as a STUDY in every row (``stiffness_study``) and in
 docs/fivebar-unit-s6-stiffness-study.md, never as gate evidence. T6 (known-mass drive gain) uses the same virtual weighed mass,
-so it reads not_run too (NO_REAL_T6) and its numbers live in each row's ``t6_study``.
+so it reads not_run too (NO_REAL_T6) and its numbers live in each row's ``t6_study``. T1 / T2 (identification and held-out
+replays) run on the board's nominal Kt (NOMINAL_TORQUE_SCALE), never the virtual-mass torque scale; the latter's T1 / T2 are
+kept as ``virtual_calibration_study``.
 
 The must-fail control, per board, every seed, on that board's own drive (robot_skills slot_credit: a slot is credited only with
 a caught control on one of its drives):
@@ -336,6 +338,27 @@ def _no_load_plant(module: ModuleType):
     return NoLoad
 
 
+# WHY nominal Kt (the coordinator, 2026-12-12): T1 / T2's identification and held-out replays ran with the torque scale T6's
+# virtual weighed mass wrote, a fixture the real cell lacks. What the real bring-up knows without a load fixture is the
+# board's own torque constant (moteus 8.27 / Kv from its motor calibration, already in every reported torque): scale 1.0.
+# The virtual-mass scale and the T1 / T2 it gave are kept as ``virtual_calibration_study``.
+NOMINAL_TORQUE_SCALE = 1.0
+
+
+def use_nominal_kt(module) -> None:
+    """Rebind the recipe copy's measure_t6 so the scale it hands T5 / identification / T1 / T2 is the board's nominal Kt; the
+    virtual-mass fit is still run (T6's study numbers) and kept as ``virtual_mass_torque_scale``."""
+    measured = module.measure_t6
+
+    def measure_t6(truth, seed, *, correct=True):
+        out = dict(measured(truth, seed, correct=correct))
+        out["virtual_mass_torque_scale"] = out["written_torque_scale"]
+        out["written_torque_scale"] = NOMINAL_TORQUE_SCALE
+        return out
+
+    module.measure_t6 = measure_t6
+
+
 def _unit_gates(result: Mapping[str, Any]) -> dict[str, str]:
     return {gid: gate["status"] for gid, gate in result["unit_gates"].items()}
 
@@ -346,21 +369,28 @@ def run_seed(name: str, seed: int, *, controls: Iterable[str] = CONTROLS, show=_
     module = recipe_for(b)
     truth = module.draw_truth(seed)
     started = time.time()
+    virtual = module.unit_twin(truth, seed)  # study only: T1 / T2 / T5 / T6 on the virtual weighed-mass calibration
+    use_nominal_kt(module)
     nominal = module.unit_twin(truth, seed)
     gates = gate_unit_gates(nominal["facts"])
     out = {"board": name, "seed": seed, "truth": dataclasses.asdict(truth), "status": s6_status(gates),
            "unit_gates": gates, "facts": {k: v for k, v in nominal["facts"].items() if k != "encoder_blind"},
            # WHY a study, never gate evidence (the coordinator's ruling): the windup goes through a virtual output camera and
            # weighed mass the real cell lacks
-           "stiffness_study": {"unit_gates_with_virtual_fixtures": nominal["unit_gates"],
-                               "truth_check": nominal["truth_check"]["stiffness_nm_rad"],
-                               "backlash_truth": nominal["truth_check"]["backlash_arcmin"],
-                               "t5": {k: nominal["t5"][k] for k in ("ratio_verified", "gap_ci_half_arcmin", "stiffness_measured",
+           "torque_scale": {"used": nominal["t6"]["written_torque_scale"], "source": "the board's nominal Kt (8.27 / Kv, its own "
+                            "motor calibration): what the real cell knows without a load fixture",
+                            "virtual_mass": virtual["t6"]["written_torque_scale"], "planted_drive_gain": truth.drive_gain},
+           "virtual_calibration_study": {"unit_gates": {g: {"status": v["status"], "value": v["value"]} for g, v in virtual["unit_gates"].items()},
+                                         "torque_scale": virtual["t6"]["written_torque_scale"]},
+           "stiffness_study": {"unit_gates_with_virtual_fixtures": virtual["unit_gates"],
+                               "truth_check": virtual["truth_check"]["stiffness_nm_rad"],
+                               "backlash_truth": virtual["truth_check"]["backlash_arcmin"],
+                               "t5": {k: virtual["t5"][k] for k in ("ratio_verified", "gap_ci_half_arcmin", "stiffness_measured",
                                                                      "stiffness_nm_rad", "stiffness_ci95_nm_rad", "stiffness_holds",
                                                                      "backlash_rad")}},
            "truth_check": {k: v for k, v in nominal["truth_check"].items() if k not in ("stiffness_nm_rad", "backlash_arcmin")},
-           "t6_study": {"drive_gain_error_pct": nominal["t6"]["drive_gain_error_pct"], "raw_error_pct": nominal["t6"]["raw"]["rack_error_pct"],
-                  "written_torque_scale": nominal["t6"]["written_torque_scale"]},
+           "t6_study": {"drive_gain_error_pct": virtual["t6"]["drive_gain_error_pct"], "raw_error_pct": virtual["t6"]["raw"]["rack_error_pct"],
+                        "written_torque_scale": virtual["t6"]["written_torque_scale"]},
            "controls": {}}
     described = module.unit_twin(truth, seed, faults=("S6",))
     out["description_twin"] = {"unit_gates": _unit_gates(described), "note": "bench_rotor_m2's S6 fault (the description as the "
@@ -384,7 +414,7 @@ def run_seed(name: str, seed: int, *, controls: Iterable[str] = CONTROLS, show=_
             real_plant = module.Plant
             module.Plant = _no_load_plant(module)
             try:
-                t5 = module.measure_t5(truth, seed, nominal["t6"]["written_torque_scale"])
+                t5 = module.measure_t5(truth, seed, virtual["t6"]["written_torque_scale"])
             finally:
                 module.Plant = real_plant
             facts = {**nominal["facts"], "encoder_blind": {"ratio_verified": t5["ratio_verified"],
