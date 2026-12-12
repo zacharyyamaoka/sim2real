@@ -1040,7 +1040,7 @@ FITTED_SOURCE = {"S5": "sim2real.hardware.rack_servo_diagnostics.run_fitted_diag
                  "R2": "sim2real.hardware.rack_servo_diagnostics.run_fitted_gate S4 (Codex), then fitted_r2_runner's cold bring-up to READY"}
 FITTED_CAVEATS["R3"] = ("each servo slot's plant is its adopted November twin (Codex's fitted build: station.twin_json, the board of "
                         "record and its power config at adoption), moved from its rest without homing on its family pendulum's tape "
-                        "(amplitude clipped to its own board window and 10 deg short of its frozen stops); its bus rise is the pendulums' "
+                        "(amplitude clipped to 10 deg inside its unchanged 2026-11-15 board window and 10 deg short of its frozen stops); its bus rise is the pendulums' "
                         "bus model (+0.05 V/W braking, -0.016 V/W driving, fitted to the 11-30 CAN 11 sweep) on its own shaft power, "
                         "summed on one 24 V supply; the regen caps of record (servo.max_power_W) are carried, not re-applied")
 FITTED_SOURCE["R3"] = "pendulum_acceptance.fitted_r3_motion on the fitted plant Codex's run_fitted_gate builds (sim2real 7b4d380's module)"
@@ -1261,7 +1261,11 @@ def r3_tape(slot: str, st: "Station") -> dict:
     frozen, installed = SLOT_TWINS[slot], BY_JOINT[slot]
     family = station(SLOTS[f"{installed.family}_pendulum"])
     rest = float(frozen["rest_board_rad"])
-    low, high = (float(v) for v in installed.board_window_rad)
+    window = tuple(float(v) for v in installed.board_window_rad)
+    # WHY a margin inside the window (the coordinator, 2026-12-12): the 2026-11-15 window is the travel these boards were commanded over
+    # on this install and never widens; the first run's free slots crossed it at 1.0x (wrist_free -3.358 against -3.33 rad), so every
+    # tape stops R3_STOP_MARGIN_RAD inside it, as the hardstop slots stop short of their stops
+    low, high = window[0] + R3_STOP_MARGIN_RAD, window[1] - R3_STOP_MARGIN_RAD
     stops = list(frozen["stops_board_rad"])
     if stops[0] is not None:
         low = max(low, stops[0] + R3_STOP_MARGIN_RAD)
@@ -1274,7 +1278,7 @@ def r3_tape(slot: str, st: "Station") -> dict:
         raise ValueError(f"{slot}: no room to move inside its travel ({low:.3f}, {high:.3f}) board rad from rest {rest:.3f}")
     return {"amplitude_board_rad": direction * amplitude, "leg_s": family.tape_leg_s, "rest_board_rad": rest,
             "travel_board_rad": [low, high], "stops_board_rad": stops, "family_pendulum": family.deployment,
-            "board_window_rad": list(installed.board_window_rad)}
+            "board_window_rad": list(window)}
 
 
 def fitted_r3_motion(slot: str, st: "Station", record: Path, installs: Path, *, jammed: bool = False) -> dict:
@@ -1351,12 +1355,17 @@ def fitted_r3_motion(slot: str, st: "Station", record: Path, installs: Path, *, 
                                                                          == np.sign(plan["amplitude_board_rad"])) or jammed)]
     if clearance is not None:
         rows.append(measurement("never reached its frozen stops", clearance > 0.0))
+    # measured on the plant, per rung, against the unchanged 2026-11-15 window: an overshoot is reported, never hidden
+    window = plan["board_window_rad"]
+    outside = [max(0.0, window[0] - float(np.min(r["q_board"])), float(np.max(r["q_board"])) - window[1]) for r in runs]
+    rows += [measurement(f"{r['time_factor']:g}x: inside its 2026-11-15 commanded window (overshoot)", math.degrees(o), "deg", high=0.0)
+             for r, o in zip(runs, outside)]
     cap_w = float(power.get("servo.max_power_W", math.nan))
     return answer(rows, {
         "record_uuid": unit.uuid, "loaded_model": label, "model_source": st.twin_json, "fit_sha256": frozen["twin_json_sha256"],
         "homing": FREE_JOINT_R3, "plan": plan, "jammed": jammed, "plant_stops_board_rad": list(plant_stops) if plant_stops else None,
         "start_board_rad": board0, "start_joint_reading_rad": q0, "board_sign": frame, "board_span_rad": span,
-        "stop_clearance_deg": clearance, "cap_nm": installed.cap_nm, "board_pid_rev": [board.output_pid().kp, board.output_pid().kd],
+        "stop_clearance_deg": clearance, "window_overshoot_deg": [math.degrees(o) for o in outside], "cap_nm": installed.cap_nm, "board_pid_rev": [board.output_pid().kp, board.output_pid().kd],
         "peak_tracking_error_deg": [math.degrees(e) for e in tracking],
         "regen_cap_of_record": {"servo.max_power_W": cap_w if math.isfinite(cap_w) else "nan",
                                 "source": power.get("source"),
