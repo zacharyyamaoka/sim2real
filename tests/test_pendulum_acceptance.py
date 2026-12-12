@@ -1359,6 +1359,6 @@ def test_no_rack_twin_receipt_says_no_twin_of_this_station(monkeypatch):
     result = run_acceptance_test(("one-dof-test-rack", "pendulum_rack"), robot=robot, save=False)
     text = json.dumps([[g.id, g.status, g.evidence, list(g.measurements)] for g in result.gates])
     assert "no twin of this station" not in text
-    assert NO_MECHANICAL_TWIN in text and BOARD_TWIN_PENDING in text
+    assert BOARD_TWIN_PENDING in text  # the tree stops at identity, so the mechanical gates there read "an earlier stage ..."
     direct = json.dumps([robot.run_gate(g) for g in ("R2", "R3", *(f"{s}.{x}" for s in _SERVO_SLOTS for x in PA.FAULTS if x[0] == "S"))])
-    assert "no twin of this station" not in direct
+    assert "no twin of this station" not in direct and NO_MECHANICAL_TWIN in direct and BOARD_TWIN_PENDING in direct

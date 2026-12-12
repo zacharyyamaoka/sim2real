@@ -1360,6 +1360,11 @@ FAULTS = {
     "R2": "one station left unhomed",
     "R3": "max_bus_voltage_v below the shared bus's regen spike",
 }
+# The rack slots with no station here (rack-s3-r2, 2026-12-11): the board gates wait for driver_moteus' RackTwinAcceptance, the
+# mechanical gates for a fitted twin. Wording fixed by the coordinator's contract with Codex and bam_roadmap 15f9be8.
+BOARD_GATES = frozenset({"S1", "S2", "S5"})
+BOARD_TWIN_PENDING = "awaiting board twin (driver_moteus RackTwinAcceptance)"
+NO_MECHANICAL_TWIN = "no fitted mechanical twin of this station"
 ROTOR_TURN_RAD = 2.0 * math.pi / 10.0  # one rotor turn at the output (10:1): what an absolute rotor encoder cannot tell apart
 
 
@@ -1831,10 +1836,14 @@ class TwinSource:
         return judge_tracking(st, plant.tape("tape 1.0x", st.tape_rad, st.tape_leg_s))
 
     @staticmethod
-    def _without_twin(twinned: Mapping[str, str]) -> dict[str, str]:
-        """The rack's installed slots this twin has no station for, each with why (PendulumAcceptance.unmodelled_slots' words)."""
-        return {slot: (f"{slot} ({unit}): no twin of this station in sim2real.hardware.pendulum_acceptance (its stations: "
-                       f"{', '.join(sorted(twinned))}); no fitted twin of record exists for it yet, so nothing here measures it")
+    def _without_twin(twinned: Mapping[str, Any], gate: str = "") -> dict[str, str]:
+        """The rack's installed slots this twin has no station for, each with why, worded for `gate`: a board gate (S1 S2 S5)
+        awaits driver_moteus' board twin; every other gate (and R2 / R3) has no fitted mechanical twin.
+        WHY never "no twin of this station" (the coordinator's contract with Codex, 2026-12-11): bam_roadmap 15f9be8 voids every older
+        twin result of a station whose newer receipt says that, and a board twin is on its way."""
+        why = (BOARD_TWIN_PENDING + " for this board in sim2real.hardware.pendulum_acceptance" if gate in BOARD_GATES else
+               NO_MECHANICAL_TWIN + " (sim2real.hardware.pendulum_acceptance has none of record), so nothing here measures it")
+        return {slot: f"{slot} ({unit}): {why}; this driver's twinned stations: {', '.join(sorted(twinned))}"
                 for slot, unit in installed_rack_units().items() if slot not in twinned}
 
     def speed_ladder(self, st: Station, *, shared: bool = False) -> dict:
@@ -2771,7 +2780,7 @@ class PendulumAcceptance:
         st, gate = self._route(gate_id)
         slot = gate_id.split(".")[0] if "." in gate_id else ""
         if st is None and slot in self.unmodelled_slots():
-            return not_run(self.unmodelled_slots()[slot])
+            return not_run(self.unmodelled_slots(gate)[slot])
         if st is None:
             return not_run(f"{gate_id}: no station of this driver answers it ({', '.join(self.stations)})")
         method = getattr(self, f"_gate_{gate}", None)
@@ -2779,11 +2788,11 @@ class PendulumAcceptance:
             return not_run(f"{gate}: no check in this driver")
         return method(st)
 
-    def unmodelled_slots(self) -> dict[str, str]:
-        """The rack's installed slots this driver has no station (no twin) for, each with why. Empty off the rack."""
+    def unmodelled_slots(self, gate: str = "") -> dict[str, str]:
+        """The rack's installed slots this driver has no station (no twin) for, each with why for `gate`. Empty off the rack."""
         if self.deployment.split("/")[0] != RACK:
             return {}
-        return TwinSource._without_twin(self.by_slot)
+        return TwinSource._without_twin(self.by_slot, gate)
 
     def _route(self, gate_id: str) -> tuple[Station | None, str]:
         parts = gate_id.split(".")
