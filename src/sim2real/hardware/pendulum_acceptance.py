@@ -997,6 +997,56 @@ def board_twin_from_pin(pin: BoardTwinPin, faults: Iterable[str] = ()) -> Any:
     return InstalledRackElectronics(Path(pin.record), Path(pin.installs), faults=tuple(faults))
 
 
+@dataclasses.dataclass(frozen=True)
+class FittedTwinPin:
+    """Codex's fitted mechanical diagnostics (sim2real.hardware.rack_servo_diagnostics.run_fitted_gate) for the rack's servo slots,
+    pinned per run through $SIM2REAL_FITTED_TWIN = {"sim2real_sha", "gates"[, "provisional"]}: the sim2real commit the running tree
+    must contain, and the gates it is trusted with. Never a default in code (the module is not on a public branch yet)."""
+    sim2real_sha: str
+    gates: frozenset = frozenset({"S3", "S4"})
+    provisional: str | None = None
+
+    @classmethod
+    def from_env(cls, name: str = "SIM2REAL_FITTED_TWIN") -> "FittedTwinPin | None":
+        text = os.environ.get(name)
+        if not text:
+            return None
+        doc = json.loads(text)
+        return cls(str(doc["sim2real_sha"]), frozenset(doc.get("gates") or ("S3", "S4")), doc.get("provisional"))
+
+
+# What a fitted answer can and cannot claim, put in its evidence (the coordinator, 2026-12-12)
+FITTED_CAVEATS = {
+    "S3": "the fitted twin agreeing with the recorded sign (calibration/2026-12-11-camera-directions.json), not a new physical measurement",
+    "S4": "stops as frozen in station(): CAN 13's lower stop is CAD-only (the 344 deg arc), its upper (the bolt) measured",
+}
+
+
+def sim2real_contains(sha: str) -> tuple[bool, str]:
+    """(whether the sim2real tree this interpreter imports contains commit `sha` and is clean, what it is)."""
+    folder = Path(__file__).resolve().parent
+    try:
+        head = subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        ancestor = subprocess.run(["git", "-C", str(folder), "merge-base", "--is-ancestor", sha, "HEAD"], capture_output=True).returncode == 0
+        dirty = subprocess.run(["git", "-C", str(folder), "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True,
+                               check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return False, "not a git checkout"
+    return ancestor and not dirty, f"HEAD {head}" + (" (dirty)" if dirty else "")
+
+
+def fitted_gate_runner(pin: FittedTwinPin) -> Callable[..., Mapping[str, Any]]:
+    from .rack_servo_diagnostics import run_fitted_gate  # noqa: PLC0415  (Codex's module, on the pinned tree only)
+
+    return run_fitted_gate
+
+
+def _credit_uuid(roster_unit: str, full: str | None, uuid: Any) -> bool:
+    """A delegate's evidence["record_uuid"] (8 hex or full) is the slot's board: the full uuid of record, or the roster's 8 hex."""
+    text = str(uuid or "").lower()
+    return bool(text) and ((full is not None and text == full.lower()) or _unit_matches(roster_unit, text))
+
+
 def judge_board_twin(slot: str, roster_unit: str, board: Mapping[str, Any], pin: BoardTwinPin | None = None) -> dict:
     """A board twin's answer for one of the rack's slots, credited only to the board the roster installs there.
 
@@ -1014,6 +1064,22 @@ def judge_board_twin(slot: str, roster_unit: str, board: Mapping[str, Any], pin:
     measurements.append(measurement(f"{slot}: board uuid == deployment-db roster", matches if uuid else None))
     status = board.get("status") if matches and board.get("status") in ("pass", "partial", "fail") else "fail"
     return {"status": status, "evidence": evidence, "measurements": measurements}
+
+
+def judge_fitted(slot: str, gate: str, st: "Station", roster_unit: str, answer_: Mapping[str, Any], pin: FittedTwinPin) -> dict:
+    """A fitted diagnostics answer for one servo slot, credited only to the roster's board (full uuid or its 8 hex); its status is carried
+    unchanged (not_run and partial included), another uuid or none fails. Provisional, with the pin and the caveats in the evidence."""
+    evidence = {**dict(answer_.get("evidence") or {}), "source": "sim2real.hardware.rack_servo_diagnostics.run_fitted_gate (Codex)",
+                "sim2real": pin.sim2real_sha, "roster_unit": roster_unit, "caveats": FITTED_CAVEATS.get(gate, ""),
+                **({"provisional": pin.provisional} if pin.provisional else {})}
+    measurements = list(answer_.get("measurements") or [])
+    if answer_.get("status") == "not_run":
+        return {"status": "not_run", "evidence": evidence, "measurements": measurements}
+    uuid = evidence.get("record_uuid")
+    measurements.append(measurement(f"{slot}: board uuid == deployment-db roster", _credit_uuid(roster_unit, st.board_uuid_full, uuid)
+                                    if uuid else None))
+    ok = measurements[-1]["outcome"] == "pass" and answer_.get("status") in ("pass", "partial", "fail")
+    return {"status": answer_.get("status") if ok else "fail", "evidence": evidence, "measurements": measurements}
 
 
 def _rack_coverage(expected_units, observed_units, slots, without_twin=None):
@@ -2915,7 +2981,9 @@ class PendulumAcceptance:
         self.board_twin_pin: BoardTwinPin | None = None
         self.board_twin_gates: frozenset = frozenset({"S1"})
         self.board_twin_faults: frozenset = frozenset()
-        self.board_twin_error = ""  # why the pinned board twin cannot answer (its commit is not the pin's): those gates read not_run
+        self.board_twin_error = ""
+        self.fitted_pin: FittedTwinPin | None = None  # Codex's fitted S3 / S4 for the servo slots (twin only; driver() sets it)
+        self.fitted_faults: frozenset = frozenset()  # why the pinned board twin cannot answer (its commit is not the pin's): those gates read not_run
 
     def _refuse(self, why: str) -> bool:
         self.motion_refused = why
@@ -2926,6 +2994,8 @@ class PendulumAcceptance:
         st, gate = self._route(gate_id)
         slot = gate_id.split(".")[0] if "." in gate_id else ""
         if st is None and slot in self.unmodelled_slots():
+            if self.fitted_pin is not None and gate in self.fitted_pin.gates:
+                return self._fitted_gate(slot, gate)
             if self.board_twin_error and gate in self.board_twin_gates:
                 return not_run(self.board_twin_error, slot=slot)
             if self.board_twin is not None and gate in self.board_twin_gates:
@@ -2949,6 +3019,20 @@ class PendulumAcceptance:
         if method is None:
             return not_run(f"{gate}: no check in this driver")
         return method(st)
+
+    def _fitted_gate(self, slot: str, gate: str) -> dict:
+        pin = self.fitted_pin
+        provisional = {"provisional": pin.provisional} if pin.provisional else {}
+        contains, what = sim2real_contains(pin.sim2real_sha)
+        if not contains:
+            return not_run(f"the sim2real tree under test ({what}) does not contain the pinned {pin.sim2real_sha} cleanly: the fitted "
+                           "diagnostics are not the pinned ones, so they answer nothing", slot=slot, **provisional)
+        try:
+            run = fitted_gate_runner(pin)
+            answer_ = dict(run(gate, slot, station(slot), fault=gate if f"{slot}.{gate}" in self.fitted_faults else None))
+        except Exception as error:  # noqa: BLE001  (a harness that cannot run says nothing about the station)
+            return not_run(f"harness: {type(error).__name__}: {error}", slot=slot, **provisional)
+        return judge_fitted(slot, gate, station(slot), installed_rack_units()[slot], answer_, pin)
 
     def unmodelled_slots(self, gate: str = "") -> dict[str, str]:
         """The rack's installed slots this driver has no station (no twin) for, each with why for `gate`. Empty off the rack."""
@@ -3271,6 +3355,8 @@ def driver(deployment: str, backend: str = "twin", *, faults: Iterable[str] = ()
     robot = PendulumAcceptance(deployment, source, stations)
     if backend == "twin" and base == RACK:
         _attach_board_twin(robot, board_twin, tuple(faults))
+        robot.fitted_pin = FittedTwinPin.from_env()
+        robot.fitted_faults = frozenset(f for f in faults if f.split(".")[0] in robot.unmodelled_slots())
     return robot
 
 
