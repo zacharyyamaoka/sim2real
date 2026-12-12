@@ -1227,3 +1227,81 @@ def test_the_can15_s3_track_step_runs_a_frozen_copy_of_tools_camera_track():
         pytest.skip(f"the frozen track script {frozen} is not on this machine")
     source = Path(__file__).resolve().parents[1] / "tools" / "camera_track.py"
     assert frozen.read_bytes() == source.read_bytes(), f"{frozen} differs from {source}"
+
+
+# ---- the rack's four servo stations (rack-s3-r2, 2026-12-11) ----------------------------------------------------------------
+# WHY: the 2026-12-12T05:04Z rack twin receipt scored shoulder_free / shoulder_hardstop / wrist_free / wrist_hardstop S1-S4 on CAN 11's
+# twin (PendulumAcceptance._route fell back to the first station for a slot it has no station for): wrist_free.S1 "passed" with CAN
+# 11's uuid e68d08fb, and the three S3 "fails" were CAN 11 re-stepped to where it already stood (~0 rad of motion). Those four slots
+# joined the rack roster in deployment-db 367d150 (2026-12-11); sim2real has no twin of them.
+_SERVO_SLOTS = ("shoulder_free", "shoulder_hardstop", "wrist_free", "wrist_hardstop")
+
+
+@pytest.mark.parametrize("backend", ["twin", "rack"])
+@pytest.mark.parametrize("slot", _SERVO_SLOTS)
+def test_a_rack_slot_without_a_station_reads_not_run_never_another_stations_answer(slot, backend, monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    robot = PA.driver("one-dof-test-rack", backend)
+    for gate in ("S1", "S2", "S3", "S4"):
+        out = robot.run_gate(f"{slot}.{gate}")
+        assert out["status"] == "not_run", (slot, gate, out)
+        assert slot in out["evidence"]["reason"] and "no twin" in out["evidence"]["reason"]
+        assert "e68d08fb" not in json.dumps(out) and "3d5b7053" not in json.dumps(out)
+
+
+def test_the_rack_twin_r2_reads_stations_without_a_twin_not_run_and_never_passes(monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    nominal = PA.driver("one-dof-test-rack", "twin").run_gate("R2")
+    slots = nominal["evidence"]["slots"]
+    assert set(slots) == {"shoulder_pendulum", "wrist_pendulum", *_SERVO_SLOTS}  # no station dropped from the gate
+    for slot in ("shoulder_pendulum", "wrist_pendulum"):
+        assert slots[slot]["status"] == "pass" and slots[slot]["has_evidence"]
+    for slot in _SERVO_SLOTS:
+        assert slots[slot]["status"] == "not_run" and "no twin" in slots[slot]["reason"]
+        outcomes = [m["outcome"] for m in nominal["measurements"] if m["name"].startswith(f"{slot}:")]
+        assert outcomes and set(outcomes) == {"not_run"}
+    assert nominal["status"] == "partial"  # four stations unmeasured: never a pass
+    assert PA.driver("one-dof-test-rack", "twin", faults=["R2"]).run_gate("R2")["status"] == "fail"  # one station left unhomed
+
+
+def test_the_rack_r2_still_fails_closed_on_missing_real_evidence():
+    """On the real rack a missing station is unmeasured evidence of a real install: fail closed (b033ba1), not not_run."""
+    units = {"a": "moteus:e68d08fb", "b": "moteus:3d5b7053"}
+    ready = {"a": PA.answer([PA.measurement("homed", True)])}
+    assert PA.judge_rack_ready(ready, expected_units=units, observed_units=units)["status"] == "fail"
+    out = PA.judge_rack_ready(ready, expected_units=units, observed_units=units, without_twin={"b": "no twin of b"})
+    assert out["status"] == "partial" and out["evidence"]["slots"]["b"]["status"] == "not_run"
+
+
+# ---- S3's judge: the observed sign in the evidence; too little motion is not_run, never a pass ----------------------------------
+def test_s3_reports_what_it_observed_and_judges_the_sign():
+    good = PA.judge_sign(0.30, 0.30, 1)
+    assert good["status"] == "pass"
+    assert good["evidence"]["encoder_step_rad"] == 0.3 and good["evidence"]["camera_step_rad"] == 0.3
+    assert good["evidence"]["observed_sign"] == 1 and good["evidence"]["description_sign"] == 1
+
+
+def test_s3_a_real_sign_flip_with_enough_motion_stays_red():
+    flipped = PA.judge_sign(-0.30, 0.30, 1)
+    assert flipped["status"] == "fail" and flipped["evidence"]["observed_sign"] == -1
+
+
+@pytest.mark.parametrize("encoder, camera", [(-0.000193, -0.000224), (-1.4e-05, -4.5e-05), (-4.5e-05, -9e-06), (0.0, 0.0)])
+def test_s3_too_little_motion_to_resolve_reads_not_run(encoder, camera):
+    out = PA.judge_sign(encoder, camera, 1)
+    assert out["status"] == "not_run" and "insufficient motion" in out["evidence"]["reason"]
+    assert out["evidence"]["camera_step_rad"] == round(camera, 6)
+
+
+def test_s3_an_encoder_that_does_not_follow_a_moving_link_fails():
+    assert PA.judge_sign(0.0, 0.30, 1)["status"] == "fail"  # a dead encoder: math.copysign(1, 0.0) == +1 once passed this
+    assert PA.judge_sign(1e-5, 0.30, 1)["status"] == "fail"
+
+
+@pytest.mark.parametrize("deployment", ["pendulum_can11", "pendulum_can15"])
+def test_each_pendulum_twin_s3_observes_its_physical_sign_and_a_flip_turns_it_red(deployment):
+    nominal = PA.driver(deployment, "twin").run_gate("S3")
+    assert nominal["status"] == "pass" and nominal["evidence"]["observed_sign"] == 1
+    assert abs(nominal["evidence"]["camera_step_rad"]) > 0.1
+    flipped = PA.driver(deployment, "twin", faults=["S3"]).run_gate("S3")
+    assert flipped["status"] == "fail" and flipped["evidence"]["observed_sign"] == -1
