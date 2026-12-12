@@ -252,3 +252,24 @@ def test_a_slots_filed_s6_is_read_by_the_rack_through_the_slots_unit(tmp_path, m
         gate, = [g for g in rack.gates if g.id == f"{slot}.S6"]
         assert gate.status == "partial", (slot, gate.evidence)
         assert gate.evidence["from"] == f"one-dof-test-rack/{slot}" and gate.evidence["serial"] == f"moteus:{SLOTS[slot][1]}"
+
+
+@pytest.mark.parametrize("slot, board", [("shoulder_free", [None, None]), ("shoulder_hardstop", [-0.2185, 5.7854]),
+                                         ("wrist_free", [None, None]), ("wrist_hardstop", [-3.1166, 2.7374])])
+def test_the_runner_checks_stop_clearance_in_the_board_frame_with_the_origin(slot, board, monkeypatch):
+    """The recorded encoder is the BOARD frame; CAN 13's joint frame has an origin (-0.2185 rad), so its joint stops (-6.0039, 0.0) times
+    the sign are not where the bolt is. A first real run excluded 259 of CAN 13's plays as 'at the stop' at board 0.0 for that."""
+    seen = {}
+
+    def unit_s6(st, seeds, **kw):
+        seen.update(kw, st=st)
+        return {"per_seed": []}
+    monkeypatch.setattr(R, "unit_s6", unit_s6)
+    PA.replay_s6_runner(PA.ReplayTwinPin((0,)))(slot, PA.station(slot))
+    assert seen["stops_board_rad"] == board == SLOT_TWINS[slot]["stops_board_rad"]
+
+
+def test_load_plays_refuses_to_guess_a_board_frame_stop():
+    st = PA.station("shoulder_hardstop")
+    with pytest.raises(ValueError):
+        R.load_plays_uncached(st, root=R.DATA_ROOT, rounds=(), stops_board_rad=None)
