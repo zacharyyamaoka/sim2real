@@ -312,3 +312,32 @@ def test_control_tag_slip_cannot_move_a_planted_gear_out_of_its_ci(tmp_path, sli
         assert low <= k <= high
     else:
         assert fit["reason"]
+
+
+class _SlipAlongLoad(_Noisy):
+    """A tag that slips ALONG the load (the same way as the press on both flanks: `slip_rad` at 4 N.m, proportional to signed torque).
+    WHY a second model (2026-12-12, after the fixed-direction slip above read back cancelled by the two flanks' shared fit): a slip
+    that follows the load does not cancel between flanks and looks exactly like stop compliance."""
+
+    def __init__(self, hw, seed, *, slip_rad):
+        super().__init__(hw, seed)
+        self.slip_rad = slip_rad
+
+    def read(self):
+        state = super().read()
+        state.truth.meta["link_position"] += self.slip_rad * float(np.asarray(state.effort, dtype=float)[0]) / 4.0
+        return state
+
+
+@pytest.mark.parametrize("gear", ["solver_stiff", "6000"])
+def test_control_tag_slip_along_the_load_is_caught_or_covered(tmp_path, gear):
+    k = 6000.0
+    fit = _press_can13_wrapped(tmp_path, k=None if gear == "solver_stiff" else k, k_stop=2.0e6 if gear == "solver_stiff" else 20 * k,
+                               gear_stiff=gear == "solver_stiff", wrap=lambda hw, s: _SlipAlongLoad(hw, s, slip_rad=TAG_SLIP_RAD))
+    if gear == "solver_stiff":
+        assert not fit["stiffness_measured"] or fit["stiffness_ci95_nm_rad"][0] > 1e5
+    elif fit["stiffness_measured"]:
+        low, high = fit["stiffness_ci95_nm_rad"]
+        assert low <= k <= high
+    else:
+        assert fit["reason"]
