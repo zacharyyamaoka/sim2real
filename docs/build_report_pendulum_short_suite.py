@@ -22,7 +22,7 @@ HOME = Path.home()
 REAL = HOME / ".local/share/robot_acceptance/pendulum_can11/short/latest.json"
 TWIN = HOME / ".local/share/robot_acceptance_twin/pendulum_can11/short/latest.json"
 PY = "/home/bam/sim2real/.venv/bin/python"
-ENV = ("env -u VIRTUAL_ENV PYTHONPATH=/home/bam/sim2real/src:/home/bam/bam_ws/src/core/robot_skills/src:/home/bam/bam_ws/src/core/robot_bt/src:"
+ENV = ("env -u VIRTUAL_ENV PYTHONPATH=/home/bam/sim2real/src:/home/bam/bam_ws/src/core/robot_skills/src:/home/bam/bam_ws/src/core/robot_behaviour_tree/src:"
        "/home/bam/bam_ws/src/core/robot_diagnostics/src:/home/bam/robot_metrics/src")
 COMMANDS = {"twin": f"{ENV} {PY} -m sim2real.hardware.pendulum_short twin",
             "real": f"{ENV} {PY} -m sim2real.hardware.pendulum_short real"}

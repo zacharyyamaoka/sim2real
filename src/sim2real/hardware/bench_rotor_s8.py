@@ -1,7 +1,7 @@
 """CAN 16 bench rotor, Servo M4 gate S8 "Power cycle: reboot detected, re-homed to READY", in SIMULATION only (no hardware).
 
     cd ~/bam_ws/src/core/sim2real
-    PYTHONPATH=/home/bam/robot_skills/src:/home/bam/bam_ws/src/core/robot_bt/src:/home/bam/driver_moteus/src:/home/bam/robot_models/src \
+    PYTHONPATH=/home/bam/robot_skills/src:/home/bam/bam_ws/src/core/robot_behaviour_tree/src:/home/bam/driver_moteus/src:/home/bam/robot_models/src \
       env -u VIRTUAL_ENV /home/bam/bam_ws/src/dev/bam_rack_twin/.venv/bin/python -m sim2real.hardware.bench_rotor_s8 run
 
 One simulated bench, one power cut, two consequences that cannot drift apart:
@@ -297,7 +297,7 @@ class S8Driver:
 
     def preflight(self, blackboard: Mapping[str, Any]) -> str:
         """robot_skills' stock PreflightCheck, ticked once by robot_bt on this driver (sim2real pendulum_acceptance's way)."""
-        from robot_bt.run import BehaviorTree  # noqa: PLC0415
+        from robot_behaviour_tree.run import BehaviorTree  # noqa: PLC0415
         from robot_msgs.behavior import BTState  # noqa: PLC0415
         from robot_skills.tasks.acceptance.run import _robot_bt_repo  # noqa: PLC0415
 
@@ -431,7 +431,7 @@ def _sha256(path: Path) -> str:
 
 def provenance(boot_pin: Mapping[str, str]) -> dict:
     import driver_moteus  # noqa: PLC0415
-    import robot_bt  # noqa: PLC0415
+    import robot_behaviour_tree as robot_bt  # noqa: PLC0415
     import robot_diagnostics  # noqa: PLC0415
     import robot_skills  # noqa: PLC0415
 

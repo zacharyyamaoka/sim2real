@@ -8,7 +8,7 @@ every input missing must not pass"):
   scores a recorded session and the stock diagnostics read when it has them.
 
 Needs robot_skills, robot_bt and robot_diagnostics beside sim2real:
-    env -u VIRTUAL_ENV PYTHONPATH=/home/bam/bam_ws/src/core/robot_skills/src:/home/bam/bam_ws/src/core/robot_bt/src:/home/bam/bam_ws/src/core/robot_diagnostics/src:/home/bam/robot_metrics/src .venv/bin/python -m pytest tests/test_pendulum_acceptance.py
+    env -u VIRTUAL_ENV PYTHONPATH=/home/bam/bam_ws/src/core/robot_skills/src:/home/bam/bam_ws/src/core/robot_behaviour_tree/src:/home/bam/bam_ws/src/core/robot_diagnostics/src:/home/bam/robot_metrics/src .venv/bin/python -m pytest tests/test_pendulum_acceptance.py
 """
 
 from __future__ import annotations

@@ -8,7 +8,7 @@ first test is every input missing must not pass"):
 - the real plans are slow first (the ladder starts at 0.1x) and S9's spans 30 min; the rack refuses to move while HOLD_RACK is set.
 
 Same PYTHONPATH as tests/test_pendulum_acceptance.py:
-    env -u VIRTUAL_ENV PYTHONPATH=/home/bam/bam_ws/src/core/robot_skills/src:/home/bam/bam_ws/src/core/robot_bt/src:/home/bam/bam_ws/src/core/robot_diagnostics/src:/home/bam/robot_metrics/src .venv/bin/python -m pytest tests/test_pendulum_short.py
+    env -u VIRTUAL_ENV PYTHONPATH=/home/bam/bam_ws/src/core/robot_skills/src:/home/bam/bam_ws/src/core/robot_behaviour_tree/src:/home/bam/bam_ws/src/core/robot_diagnostics/src:/home/bam/robot_metrics/src .venv/bin/python -m pytest tests/test_pendulum_short.py
 """
 
 from __future__ import annotations

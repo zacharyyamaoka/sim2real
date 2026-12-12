@@ -398,7 +398,7 @@ def _main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.verb == "twin":
         os.environ.setdefault("ROBOT_ACCEPTANCE", str(PA.TWIN_RESULTS))
-        from robot_bt import session  # noqa: PLC0415
+        from robot_behaviour_tree import session  # noqa: PLC0415
 
         session.STATE_ROOT = PA.TWIN_STATE
         out = run_twin(faults=args.fault, sim=args.sim, save=not args.no_save)

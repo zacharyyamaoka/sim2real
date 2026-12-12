@@ -1889,7 +1889,7 @@ class TwinSource:
         return answer(out, {"sampled": f"one tape every {every_min:g} min over {minutes:g} min of twin time", **faults["evidence"]})
 
     def stamped_state(self, st: Station, driver: Any) -> dict:
-        from robot_bt import session  # noqa: PLC0415
+        from robot_behaviour_tree import session  # noqa: PLC0415
 
         name = driver.state_name(st)
         if "P11" not in self.plant(st).faults:
@@ -2451,7 +2451,7 @@ class RackSource:
         return out
 
     def stamped_state(self, st: Station, driver: Any) -> dict:
-        from robot_bt import session  # noqa: PLC0415
+        from robot_behaviour_tree import session  # noqa: PLC0415
 
         name = driver.state_name(st)
         driver.save_state(st)
@@ -2804,7 +2804,7 @@ class PendulumAcceptance:
 
     def preflight(self, blackboard: Mapping[str, Any]) -> str:
         """Tick robot_skills' PreflightCheck (the stock tree) once on this driver from `blackboard`; SUCCESS or FAILURE."""
-        from robot_bt.run import BehaviorTree  # noqa: PLC0415
+        from robot_behaviour_tree.run import BehaviorTree  # noqa: PLC0415
         from robot_msgs.behavior import BTState  # noqa: PLC0415
         from robot_skills.tasks.acceptance.run import _robot_bt_repo  # noqa: PLC0415
 
@@ -2820,7 +2820,7 @@ class PendulumAcceptance:
         return st.deployment if self.acceptance_mode == "real" else f"{st.deployment}@twin"
 
     def save_state(self, st: Station) -> None:
-        from robot_bt import session  # noqa: PLC0415
+        from robot_behaviour_tree import session  # noqa: PLC0415
 
         name = self.state_name(st)
         session.save_state(session.load_state(name), name, note="acceptance P11: the stamped state (heartbeat)")
@@ -3027,7 +3027,7 @@ def _main(argv: list[str] | None = None) -> int:
 
     if args.backend == "twin":
         os.environ.setdefault("ROBOT_ACCEPTANCE", str(TWIN_RESULTS))
-        from robot_bt import session  # noqa: PLC0415
+        from robot_behaviour_tree import session  # noqa: PLC0415
 
         session.STATE_ROOT = TWIN_STATE
     sessions = dict(item.split("=", 1) for item in args.session)
