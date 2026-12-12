@@ -8,8 +8,11 @@ import math
 import numpy as np
 
 
-def fit_windup(loads, twists, *, output_angles=None) -> dict:
-    """At settled holds, twist = zero + half-gap sign(load) + load / stiffness, with optional encoder-scale error."""
+def fit_windup(loads, twists, *, output_angles=None, twist_se=None) -> dict:
+    """At settled holds, twist = zero + half-gap sign(load) + load / stiffness, with optional encoder-scale error.
+
+    twist_se: each hold's standard error from the output camera. The CIs use the larger of the residual scatter and
+    this known per-hold noise, so a few lucky holds cannot report a tighter gap than the camera resolved."""
     loads = np.asarray(loads, dtype=float)
     twists = np.asarray(twists, dtype=float)
     missing = {"stiffness_measured": False, "stiffness_nm_rad": None, "stiffness_ci95_nm_rad": None,
@@ -33,39 +36,92 @@ def fit_windup(loads, twists, *, output_angles=None) -> dict:
     residual = twists - design @ coefficients
     inverse = np.linalg.pinv(design)
     covariance = (inverse @ inverse.T) * (residual @ residual) / (len(loads) - rank)
+    if twist_se is not None:
+        se = np.asarray(twist_se, dtype=float)
+        if se.shape != loads.shape or not (np.isfinite(se).all() and (se >= 0).all()):
+            return missing
+        covariance = np.maximum(covariance, (inverse * se**2) @ inverse.T)
     half = 1.96 * math.sqrt(max(float(covariance[-1, -1]), 0.0))
-    if not (math.isfinite(half) and compliance - half > 0):
-        return missing
-    return {"stiffness_measured": True, "stiffness_nm_rad": float(1.0 / compliance),
-            "stiffness_ci95_nm_rad": [float(1.0 / (compliance + half)), float(1.0 / (compliance - half))],
-            "motor_per_output": float(1.0 + coefficients[2]) if output_angles is not None else None,
-            "windup_gap_rad": float(2.0 * half_gap),
-            "windup_gap_ci_half_rad": 2.0 * 1.96 * math.sqrt(max(float(covariance[1, 1]), 0.0))}
+    if not (math.isfinite(half) and compliance + half > 0):
+        return missing  # the twist falls with load: not a mesh
+    # WHY the gap and ratio without a resolved stiffness (m2w12, 2026-12-11): under the real camera's noise the gap is resolved
+    # within a minute of holds, but a pendulum separates compliance from an encoder scale error only through sin(x) - x, which
+    # the same noise hides for minutes per hold. Each term reports what its own CI supports; stiffness stays unmeasured.
+    out = {**missing, "motor_per_output": float(1.0 + coefficients[2]) if output_angles is not None else None,
+           "windup_gap_rad": float(2.0 * half_gap),
+           "windup_gap_ci_half_rad": 2.0 * 1.96 * math.sqrt(max(float(covariance[1, 1]), 0.0))}
+    if compliance - half > 0:
+        out.update({"stiffness_measured": True, "stiffness_nm_rad": float(1.0 / compliance),
+                    "stiffness_ci95_nm_rad": [float(1.0 / (compliance + half)), float(1.0 / (compliance - half))]})
+    return out
+
+
+# WHY draft (2026-12-11): a camera hold is judged on at least this many distinct frames, enough for a line fit to
+# estimate the frame scatter (n - 2 degrees of freedom) instead of trusting a lucky two-frame spread.
+MIN_CAMERA_FRAMES = 8
+# WHY draft (2026-12-11): at most this many passes of the eight-hold staircase, pooled, while camera noise leaves the gap
+# CI wider than T5's resolution (about 3 min of holds per pass at the real camera's noise).
+STAIRCASE_PASSES = 4
+# WHY 1.96: the same two-sided 95 % the fit's CIs use.
+_Z95 = 1.96
+
+
+def _judge_window(rows, period_s, resolution_rad):
+    """Mean torque/motor/output over a trailing window, or None while the window cannot resolve T5's gap.
+
+    The motor encoder is precise: its raw spread must stay inside the resolution (a ringing link moves both sides).
+    The output camera is not: the real rack camera scatters 1.3'-3.5' frame to frame in a hold (see
+    tests/test_gear_windup.py, CAMERA_SIGMA_DEG), more than T5's 2'. So the output is judged on its frames' mean,
+    its standard error and the drift slope over the window, each of which must resolve the gap."""
+    window = np.asarray(rows, dtype=float)
+    tick, torque, motor, output = window.T
+    if np.ptp(motor) > resolution_rad:
+        return None
+    # A camera repeats its last frame between exposures: only a changed value is a new, independent frame.
+    new = np.concatenate([[True], np.diff(output) != 0])
+    times, frames = tick[new] * period_s, output[new]
+    if len(frames) == 1:
+        return (float(np.mean(torque)), float(np.mean(motor)), float(frames[0])), 0.0
+    if len(frames) < MIN_CAMERA_FRAMES:
+        return None
+    centred = times - times.mean()
+    slope = float(centred @ (frames - frames.mean()) / (centred @ centred))
+    residual = frames - frames.mean() - slope * centred
+    sigma = math.sqrt(float(residual @ residual) / (len(frames) - 2))
+    span = float(len(window) * period_s)
+    mean_se = sigma / math.sqrt(len(frames))
+    drift_se = sigma / math.sqrt(float(centred @ centred)) * span
+    if abs(slope * span) > resolution_rad or _Z95 * drift_se > resolution_rad or _Z95 * mean_se > resolution_rad:
+        return None
+    return (float(np.mean(torque)), float(np.mean(motor)), float(frames.mean())), mean_se
 
 
 def _settled_hold(hw, command, resolution_rad):
-    # Up to the stock pendulum settle timeout (HomePendulumBottom, 60 s). A moving link also transmits
-    # inertial torque; require the last third of a hold to stay inside T5's angular resolution.
+    # Up to the stock pendulum settle timeout (HomePendulumBottom, 60 s). A moving link also transmits inertial
+    # torque. Once a second, judge the trailing third of a second, then windows twice, four times ... as long, and
+    # take the shortest that resolves T5's gap: a clean twin settles as fast as before, a noisy camera holds longer.
     ticks = max(3, round(1.0 / hw.period_s))
-    for _ in range(60):
-        samples = []
-        for tick in range(ticks):
-            hw.write(command)
-            state = hw.read()
-            if tick < ticks * 2 // 3:
-                continue
-            if (state.truth is None or "link_position" not in state.truth.meta or state.effort is None
-                    or len(state.effort) != 1 or state.position is None or len(state.position) != 1):
-                return None, "missing torque, motor or output angle"
-            sample = np.asarray([state.effort[0], state.position[0], state.truth.meta["link_position"]], dtype=float)
-            if not np.isfinite(sample).all():
-                return None, "non-finite torque, motor or output angle"
-            samples.append(sample)
-        if np.max(np.ptp(np.asarray(samples)[:, 1:], axis=0)) <= resolution_rad:
-            break
-    else:
-        return None, "angles did not settle within the T5 gap resolution"
-    return tuple(map(float, np.mean(samples, axis=0))), None
+    shortest = ticks - ticks * 2 // 3
+    rows = []
+    for tick in range(60 * ticks):
+        hw.write(command)
+        state = hw.read()
+        if (state.truth is None or "link_position" not in state.truth.meta or state.effort is None
+                or len(state.effort) != 1 or state.position is None or len(state.position) != 1):
+            return None, None, "missing torque, motor or output angle"
+        sample = np.asarray([tick, state.effort[0], state.position[0], state.truth.meta["link_position"]], dtype=float)
+        if not np.isfinite(sample).all():
+            return None, None, "non-finite torque, motor or output angle"
+        rows.append(sample)
+        if (tick + 1) % ticks:
+            continue
+        length = shortest
+        while length <= len(rows):
+            judged = _judge_window(rows[-length:], hw.period_s, resolution_rad)
+            if judged is not None:
+                return judged[0], judged[1], None
+            length *= 2
+    return None, None, "angles did not settle within the T5 gap resolution"
 
 
 def pendulum_windup(hw, *, bottom_rad: float, gravity_nm: float, cap_nm: float, damping_nm_s_rad: float | None = None) -> dict:
@@ -80,36 +136,44 @@ def pendulum_windup(hw, *, bottom_rad: float, gravity_nm: float, cap_nm: float, 
     if state.truth is None or "link_position" not in state.truth.meta:
         return {**fit_windup([], []), "holds": holds, "reason": "the twin has no separate output-angle observation"}
     damping = None if damping_nm_s_rad is None else [damping_nm_s_rad]
+    resolution = math.radians(GAP_CI_HALF_ARCMIN.high / 60.0)
     previous = bottom_rad
-    # Four paired loads within the deployment's existing 0.5 rad homing staircase.
-    for angle in (0.15, -0.15, 0.25, -0.25, 0.4, -0.4, 0.5, -0.5):
-        # The heavier shoulder oscillates under a position step. Approach each hold at the bench windup
-        # routine's 0.5 rad/s using a raised cosine with zero speed at both ends.
-        delta = bottom_rad + angle - previous
-        duration = math.pi * abs(delta) / (2 * 0.5)
-        moves = max(1, math.ceil(duration / hw.period_s))
-        for tick in range(1, moves + 1):
-            phase = math.pi * tick / moves
-            target = previous + delta * (1 - math.cos(phase)) / 2
-            velocity = delta * math.pi * math.sin(phase) / (2 * moves * hw.period_s)
-            hw.write(ServoCommand(name=hw.joint_names, position=[target], velocity=[velocity], damping=damping, max_effort=[cap_nm],
-                                  feedforward_effort=[gravity_nm * math.sin(target - bottom_rad)]))
-        previous = bottom_rad + angle
-        command = ServoCommand(name=hw.joint_names, position=[bottom_rad + angle], damping=damping, max_effort=[cap_nm],
-                               feedforward_effort=[gravity_nm * math.sin(angle)])
-        observed, reason = _settled_hold(hw, command, math.radians(GAP_CI_HALF_ARCMIN.high / 60.0))
-        if observed is None:
-            return {**fit_windup([], []), "holds": holds, "reason": reason}
-        torque, motor, output = observed
-        load = gravity_nm * math.sin(output - bottom_rad)
-        holds.append({"effort_nm": torque, "load_nm": load, "motor_rad": motor, "output_rad": output})
-    efforts = [h["effort_nm"] for h in holds]
-    loads = [h["load_nm"] for h in holds]
-    # A known pendulum load acts on the output. Drive torque also includes bearing friction, so use the
-    # camera and the known moment for the applied load, and require the drive to carry torque in both directions.
-    if not (min(efforts) < 0 < max(efforts) and np.dot(efforts, loads) > 0):
-        return {**fit_windup([], []), "holds": holds, "reason": "drive did not carry the opposing pendulum loads"}
-    fit = fit_windup(loads, [h["motor_rad"] - h["output_rad"] for h in holds], output_angles=[h["output_rad"] for h in holds])
+    fit = fit_windup([], [])
+    for _ in range(STAIRCASE_PASSES):
+        # Four paired loads within the deployment's existing 0.5 rad homing staircase.
+        for angle in (0.15, -0.15, 0.25, -0.25, 0.4, -0.4, 0.5, -0.5):
+            # The heavier shoulder oscillates under a position step. Approach each hold at the bench windup
+            # routine's 0.5 rad/s using a raised cosine with zero speed at both ends.
+            delta = bottom_rad + angle - previous
+            duration = math.pi * abs(delta) / (2 * 0.5)
+            moves = max(1, math.ceil(duration / hw.period_s))
+            for tick in range(1, moves + 1):
+                phase = math.pi * tick / moves
+                target = previous + delta * (1 - math.cos(phase)) / 2
+                velocity = delta * math.pi * math.sin(phase) / (2 * moves * hw.period_s)
+                hw.write(ServoCommand(name=hw.joint_names, position=[target], velocity=[velocity], damping=damping, max_effort=[cap_nm],
+                                      feedforward_effort=[gravity_nm * math.sin(target - bottom_rad)]))
+            previous = bottom_rad + angle
+            command = ServoCommand(name=hw.joint_names, position=[bottom_rad + angle], damping=damping, max_effort=[cap_nm],
+                                   feedforward_effort=[gravity_nm * math.sin(angle)])
+            observed, output_se, reason = _settled_hold(hw, command, resolution)
+            if observed is None:
+                return {**fit_windup([], []), "holds": holds, "reason": reason}
+            torque, motor, output = observed
+            load = gravity_nm * math.sin(output - bottom_rad)
+            holds.append({"effort_nm": torque, "load_nm": load, "motor_rad": motor, "output_rad": output, "output_se_rad": output_se})
+        efforts = [h["effort_nm"] for h in holds]
+        loads = [h["load_nm"] for h in holds]
+        # A known pendulum load acts on the output. Drive torque also includes bearing friction, so use the
+        # camera and the known moment for the applied load, and require the drive to carry torque in both directions.
+        if not (min(efforts) < 0 < max(efforts) and np.dot(efforts, loads) > 0):
+            return {**fit_windup([], []), "holds": holds, "reason": "drive did not carry the opposing pendulum loads"}
+        fit = fit_windup(loads, [h["motor_rad"] - h["output_rad"] for h in holds], output_angles=[h["output_rad"] for h in holds],
+                         twist_se=[h["output_se_rad"] for h in holds])
+        # Take more frames only while the camera's noise is what leaves the gap unresolved; a clean twin runs one pass.
+        noisy = max(h["output_se_rad"] for h in holds) > 0
+        if not noisy or (fit["windup_gap_ci_half_rad"] is not None and fit["windup_gap_ci_half_rad"] <= resolution):
+            break
     return {**fit, "holds": holds}
 
 
