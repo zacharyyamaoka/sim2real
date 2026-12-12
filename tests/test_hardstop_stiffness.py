@@ -44,9 +44,9 @@ def _holds(k: float, k_stop: float, *, camera=0.0, seed=0, flanks=(1, -1), steps
     tau, motor, out, se = [], [], [], []
     for s in flanks:
         for t in steps:
-            o = s * t / k_stop + (0.0 if s > 0 else -6.0) + rng.normal(0, camera)
+            o = s * t / k_stop + (0.0 if s > 0 else -6.0)
             tau.append(s * t)
-            out.append(o)
+            out.append(o + rng.normal(0, camera))  # the camera's scatter is the camera's, not the encoder's
             motor.append(o + s * (PLANTED_GAP / 2 + t / k))
             se.append(camera)
     return tau, motor, out, se
