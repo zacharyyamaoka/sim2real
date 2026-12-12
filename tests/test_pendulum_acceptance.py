@@ -1601,3 +1601,26 @@ print("TOUCHED", json.dumps(sorted(set(touched))))
     line = next((l for l in out.stdout.splitlines() if l.startswith("TOUCHED ")), None)
     assert line is not None, out.stderr[-2000:]
     assert json.loads(line.removeprefix("TOUCHED ")) == []
+
+
+# driver_moteus 337e5851's timeout grading (the coordinator, 2026-12-11): S1 whose uuid answered then timed out is partial (the
+# unread identity rows not_run); S2 whose config read timed out is not_run (all 16 rows). The writer carries both unchanged.
+@pytest.mark.parametrize("slot", list(ROSTER))
+def test_the_board_twins_timeout_partial_and_not_run_are_carried_unchanged(slot, monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+
+    def answers(gate_id):
+        s, _, gate = gate_id.partition(".")
+        if gate == "S1":
+            return {"status": "partial", "evidence": {"record_uuid": ROSTER[s], "reason": "timeout after the uuid answered"},
+                    "measurements": [PA.measurement("board_uuid_vs_record", True),
+                                     PA.measurement("firmware_of_record", None, outcome="not_run")]}
+        return {"status": "not_run", "evidence": {"record_uuid": ROSTER[s], "reason": "config read timed out"},
+                "measurements": [PA.measurement(f"key{i}", None, outcome="not_run") for i in range(16)]}
+    stub = StubBoardTwin(answers)
+    robot = PA.driver("one-dof-test-rack", "twin", board_twin=stub)
+    robot.board_twin_gates = frozenset({"S1", "S2"})
+    s1, s2 = robot.run_gate(f"{slot}.S1"), robot.run_gate(f"{slot}.S2")
+    assert s1["status"] == "partial" and s1["evidence"]["reason"] == "timeout after the uuid answered"
+    assert s2["status"] == "not_run" and s2["evidence"]["reason"] == "config read timed out"
+    assert len(s2["measurements"]) == 16 and {m["outcome"] for m in s2["measurements"]} == {"not_run"}
