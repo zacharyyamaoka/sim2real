@@ -2865,7 +2865,7 @@ class PendulumAcceptance:
                 except Exception as error:  # noqa: BLE001
                     # WHY not_run (06:06Z pinned run: MoteusDependencyError read as S1 fail on all four boards): a board twin
                     # that cannot run says nothing about the board
-                    return not_run(f"the board twin raised {type(error).__name__}: {error}", slot=slot,
+                    return not_run(f"harness: {type(error).__name__}: {error}", slot=slot,
                                    **({"provisional": self.board_twin_pin.provisional}
                                       if self.board_twin_pin and self.board_twin_pin.provisional else {}))
                 if f"{slot}.{gate}.{UUID_MISMATCH}" in self.board_twin_faults and board.get("status") != "not_run":
