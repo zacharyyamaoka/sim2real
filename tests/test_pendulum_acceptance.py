@@ -1307,3 +1307,40 @@ def test_each_pendulum_twin_s3_observes_its_physical_sign_and_a_flip_turns_it_re
     assert abs(nominal["evidence"]["camera_step_rad"]) > 0.1
     flipped = PA.driver(deployment, "twin", faults=["S3"]).run_gate("S3")
     assert flipped["status"] == "fail" and flipped["evidence"]["observed_sign"] == -1
+
+
+# ---- R3 on the twin: the same four slots without a twin (rack-s3-r2 step 2, 2026-12-11) ------------------------------------------
+def test_the_rack_twin_r3_reads_stations_without_a_twin_not_run_and_its_fault_stays_red(monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    nominal = PA.driver("one-dof-test-rack", "twin").run_gate("R3")
+    slots = nominal["evidence"]["slots"]
+    assert set(slots) == {"shoulder_pendulum", "wrist_pendulum", *_SERVO_SLOTS}  # no station dropped from the gate
+    for slot in _SERVO_SLOTS:
+        assert "no twin" in slots[slot]["reason"]
+        outcomes = [m["outcome"] for m in nominal["measurements"] if m["name"].startswith(f"{slot}:")]
+        assert outcomes and set(outcomes) == {"not_run"}
+    for slot in ("shoulder_pendulum", "wrist_pendulum"):
+        assert {m["outcome"] for m in nominal["measurements"] if m["name"].startswith(f"{slot}:")} == {"pass"}
+    shared = [m for m in nominal["measurements"] if "x: " in m["name"]]
+    assert shared and all(m["outcome"] == "not_run" and m["value"] is True for m in shared)  # the twinned pair did move together
+    assert nominal["status"] == "partial"  # never a pass while four installed stations are unmeasured
+    assert PA.driver("one-dof-test-rack", "twin", faults=["R3"]).run_gate("R3")["status"] == "fail"
+
+
+def test_r3_twinned_stations_that_do_not_move_together_still_fail_with_slots_without_a_twin():
+    st = PA.station("pendulum_can15")
+    units = {"a": "moteus:e68d08fb", "b": "moteus:3d5b7053", "c": "moteus:3beb3655"}
+    run = dict(t=[0., 1., 2.], q=[0., 0.1, 0.2], voltage=[24., 25., 25.], reason="complete")
+    still = dict(run, q=[0., 0., 0.])
+    traces = {"a": [{**run, "time_factor": s} for s in PA.SPEEDS], "b": [{**still, "time_factor": s} for s in PA.SPEEDS]}
+    out = PA.judge_shared_bus(st, traces, expected_units=units, observed_units=units, without_twin={"c": "no twin of c"})
+    assert out["status"] == "fail"
+    assert all(m["outcome"] == "fail" for m in out["measurements"] if "moving together" in m["name"])
+
+
+def test_the_real_rack_r3_still_fails_closed_on_a_missing_station():
+    st = PA.station("pendulum_can15")
+    units = {"a": "moteus:e68d08fb", "b": "moteus:3d5b7053"}
+    run = dict(t=[0., 1., 2.], q=[0., 0.1, 0.2], voltage=[24., 25., 25.], reason="complete")
+    traces = {"a": [{**run, "time_factor": s} for s in PA.SPEEDS], "b": []}
+    assert PA.judge_shared_bus(st, traces, expected_units=units, observed_units=units)["status"] == "fail"
