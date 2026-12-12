@@ -1510,3 +1510,15 @@ def test_a_board_twin_at_another_commit_than_the_pin_is_not_run(monkeypatch):
     monkeypatch.setattr(PA, "installed_driver_moteus_sha", lambda: "503e6eb000000000000000000000000000000000")
     out = PA.driver("one-dof-test-rack", "twin").run_gate("wrist_free.S1")
     assert out["status"] == "not_run" and "503e6eb" in out["evidence"]["reason"] and "4fd9b784" in out["evidence"]["reason"]
+
+
+def test_a_board_twin_that_raises_reads_not_run_with_the_error_never_a_board_fail(monkeypatch):
+    """06:06Z pinned run: the board twin raised MoteusDependencyError (moteus not importable) and the tree recorded S1 fail on all
+    four boards. A board twin that cannot run says nothing about the board: not_run with the error, and never a pass."""
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+
+    def answers(gate_id):
+        raise ImportError("The real backend needs the optional `moteus` package")
+    robot, _ = _rack_with(answers)
+    out = robot.run_gate("wrist_free.S1")
+    assert out["status"] == "not_run" and "moteus" in out["evidence"]["reason"] and "ImportError" in out["evidence"]["reason"]
