@@ -951,10 +951,18 @@ def _overlapping_motion(intervals, voltage_windows=()):
     return all(times[0] <= knots[:-1][shared].min() and times[-1] >= knots[1:][shared].max() for times, _ in voltage_windows)
 
 
-def judge_shared_bus(st, runs_by_slot, *, expected_units, observed_units, max_v=None, shared_runs=None):
-    """R3 needs completed, concurrently moving traces of every installed unit for each recorded rung."""
-    checks, slots = _rack_coverage(expected_units, observed_units, {s for s, runs in runs_by_slot.items() if runs})
-    traces = {slot: list(runs_by_slot.get(slot) or []) for slot in expected_units}
+def judge_shared_bus(st, runs_by_slot, *, expected_units, observed_units, max_v=None, shared_runs=None, without_twin=None):
+    """R3 needs completed, concurrently moving traces of every installed unit for each recorded rung.
+
+    `without_twin` {slot: reason} (the twin only): installed stations the twin has no station for. Their checks read not_run with
+    the reason; each rung's shared-motion checks judge the twinned stations and read not_run when those pass (the whole installed
+    cohort is unmeasured, so never a pass) and fail when they fail. The real rack passes none: a missing station fails closed."""
+    without_twin = dict(without_twin or {})
+    checks, slots = _rack_coverage(expected_units, observed_units, {s for s, runs in runs_by_slot.items() if runs}, without_twin)
+    traces = {slot: list(runs_by_slot.get(slot) or []) for slot in expected_units if slot not in without_twin}
+    for slot in expected_units:
+        if slot in without_twin:
+            checks.append(measurement(f"{slot}: every rung complete", None, outcome="not_run"))
     for slot, runs in traces.items():
         complete = tuple(r.get("time_factor") for r in runs) == SPEEDS and all(r.get("reason") == "complete" for r in runs)
         checks.append(measurement(f"{slot}: every rung complete", complete))
@@ -963,16 +971,21 @@ def judge_shared_bus(st, runs_by_slot, *, expected_units, observed_units, max_v=
         shared_runs = list(shared_runs)
     for idx, speed in enumerate(SPEEDS):
         rung = [group[idx] for group in traces.values() if idx < len(group)]
-        matched = bool(expected_units) and len(rung) == len(expected_units) and all(r.get("time_factor") == speed for r in rung)
+        matched = bool(traces) and len(rung) == len(traces) and all(r.get("time_factor") == speed for r in rung)
         motion = [_moving_intervals(r) for r in rung]
-        checks.append(measurement(f"{speed:g}x: all installed stations moving together", matched and _overlapping_motion(motion)))
+
+        def shared_check(name, ok):
+            # WHY not_run and not pass (rack-s3-r2, 2026-12-11): the twinned stations moving together says nothing of the stations
+            # without a twin; a failure among the twinned ones is still a fail
+            return measurement(name, bool(ok), outcome="not_run" if without_twin and ok else None)
+        checks.append(shared_check(f"{speed:g}x: all installed stations moving together", matched and _overlapping_motion(motion)))
         if shared_runs is None:
             voltage_windows = [_voltage_interval(r) for r in rung]
         else:
             bus = shared_runs[idx] if idx < len(shared_runs) else {}
             voltage_windows = [_voltage_interval(bus) if bus.get("time_factor") == speed else None]
-        checks.append(measurement(f"{speed:g}x: bus voltage measured during shared motion",
-                                  matched and _overlapping_motion(motion, voltage_windows)))
+        checks.append(shared_check(f"{speed:g}x: bus voltage measured during shared motion",
+                                   matched and _overlapping_motion(motion, voltage_windows)))
     runs = [r for group in traces.values() for r in group]
     if shared_runs is not None:
         # Retain each station's own peak as well as the shared-supply trace.
@@ -981,7 +994,7 @@ def judge_shared_bus(st, runs_by_slot, *, expected_units, observed_units, max_v=
         runs.extend(shared_runs)
     voltage = judge_bus(st, runs, max_v, rungs_complete=bool(runs) and all(r.get("reason") == "complete" for r in runs), what="shared bus")
     return answer(checks + voltage["measurements"], {**voltage["evidence"], "slots": slots,
-                  "missing_slots": sorted(slot for slot, group in traces.items() if not group)})
+                  "missing_slots": sorted({*(slot for slot, group in traces.items() if not group), *without_twin})})
 
 
 def judge_servo_gates(facts: Mapping[str, Any], wanted: Iterable[str], allocation_mrad: float | None) -> dict:
@@ -1817,12 +1830,20 @@ class TwinSource:
             return result
         return judge_tracking(st, plant.tape("tape 1.0x", st.tape_rad, st.tape_leg_s))
 
+    @staticmethod
+    def _without_twin(twinned: Mapping[str, str]) -> dict[str, str]:
+        """The rack's installed slots this twin has no station for, each with why (PendulumAcceptance.unmodelled_slots' words)."""
+        return {slot: (f"{slot} ({unit}): no twin of this station in sim2real.hardware.pendulum_acceptance (its stations: "
+                       f"{', '.join(sorted(twinned))}); no fitted twin of record exists for it yet, so nothing here measures it")
+                for slot, unit in installed_rack_units().items() if slot not in twinned}
+
     def speed_ladder(self, st: Station, *, shared: bool = False) -> dict:
         plants = list(self.plants.values()) if shared else [self.plant(st)]
         units = {p.st.slot: p.st.unit for p in plants}
         traces = {p.st.slot: [] for p in plants}
         if not all(self.ensure_homed(p.st) for p in plants):
-            return judge_shared_bus(st, traces, expected_units=installed_rack_units(), observed_units=units) if shared else judge_bus(st, None)
+            return (judge_shared_bus(st, traces, expected_units=installed_rack_units(), observed_units=units,
+                                     without_twin=self._without_twin(units)) if shared else judge_bus(st, None))
         runs = []
         for speed in SPEEDS:
             if shared:  # every station moving at once: the shared bus sees the sum of their regen
@@ -1840,7 +1861,8 @@ class TwinSource:
         spike = max(peak_bus_voltage_v(runs) or st.bus_supply_v, st.bus_supply_v)
         limit = st.bus_supply_v + 0.5 * (spike - st.bus_supply_v) if gate in self._faults_for(st) else None
         if shared:
-            return judge_shared_bus(st, traces, expected_units=installed_rack_units(), observed_units=units, max_v=limit, shared_runs=runs)
+            return judge_shared_bus(st, traces, expected_units=installed_rack_units(), observed_units=units, max_v=limit, shared_runs=runs,
+                                    without_twin=self._without_twin(units))
         return judge_bus(st, runs, limit, rungs_complete=all(r.get("reason") == "complete" for r in runs),
                          what="shared bus" if shared else "speed ladder")
 
@@ -2761,9 +2783,7 @@ class PendulumAcceptance:
         """The rack's installed slots this driver has no station (no twin) for, each with why. Empty off the rack."""
         if self.deployment.split("/")[0] != RACK:
             return {}
-        return {slot: (f"{slot} ({unit}): no twin of this station in sim2real.hardware.pendulum_acceptance (its stations: "
-                       f"{', '.join(sorted(self.by_slot))}); no fitted twin of record exists for it yet, so nothing here measures it")
-                for slot, unit in installed_rack_units().items() if slot not in self.by_slot}
+        return TwinSource._without_twin(self.by_slot)
 
     def _route(self, gate_id: str) -> tuple[Station | None, str]:
         parts = gate_id.split(".")

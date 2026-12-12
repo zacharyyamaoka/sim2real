@@ -94,9 +94,9 @@ def test_each_injected_fault_turns_its_gate_red_mutation_score_100(monkeypatch):
                 return [m["outcome"] for m in result["measurements"] if name in m["name"] and
                         (gate == "R3" or m["name"].startswith("shoulder_pendulum:"))]
             assert fault_checks(nominal) == ["pass"] and fault_checks(faulted) == ["fail"]
-        # R2 partial, not fail (rack-s3-r2, 2026-12-11): the four servo slots have no twin, so on the twin they read not_run with
-        # a reason; b033ba1 had them fail. The real rack still fails a missing station closed.
-        want = {"P11": "partial", "S6": "partial", "R2": "partial", "R3": "fail"}.get(gate, "pass")
+        # R2 and R3 partial, not fail (rack-s3-r2, 2026-12-11): the four servo slots have no twin, so on the twin they read
+        # not_run with a reason; b033ba1 had them fail. The real rack still fails a missing station closed.
+        want = {"P11": "partial", "S6": "partial", "R2": "partial", "R3": "partial"}.get(gate, "pass")
         ok = nominal["status"] == want and faulted["status"] == "fail"
         caught += ok
         if not ok:
