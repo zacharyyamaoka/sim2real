@@ -139,6 +139,7 @@ def test_one_wrist_draw_end_to_end_is_partial_with_its_friction_control_caught_a
     assert row["unit_gates"]["T5"]["status"] == "not_run" and row["unit_gates"]["T2"]["status"] == "pass"
     assert row["unit_gates"]["T6"]["status"] == "not_run" and abs(row["t6_study"]["drive_gain_error_pct"]) < 5.0
     assert row["torque_scale"]["used"] == 1.0 and row["torque_scale"]["virtual_mass"] != 1.0
+    assert row["twin_inputs"]["backlash_arcmin"] == 15.0 and row["twin_inputs"]["stiffness_nm_rad"] == 1.0e3
     assert row["virtual_calibration_study"]["unit_gates"]["T2"]["status"] == "pass"
     assert list(row["controls"]) == ["T2-friction-x4"] and row["controls"]["T2-friction-x4"]["caught"]
     study = row["stiffness_study"]
@@ -174,3 +175,22 @@ def test_t1_t2_run_on_the_boards_nominal_kt_never_on_the_virtual_mass_calibratio
     t6 = module.measure_t6("truth", 3)
     assert t6["written_torque_scale"] == s6.NOMINAL_TORQUE_SCALE == 1.0
     assert t6["virtual_mass_torque_scale"] == 1.07 and t6["drive_gain_error_pct"] == 0.1 and calls == [("truth", 3, True)]
+
+
+def test_t1_t2_use_no_t5_fixture_output_only_the_datasheet_gap_and_the_recipes_unmeasured_stiffness():
+    """The coordinator (2026-12-12): T1 / T2 may consume no fixture-derived input. T5's windup (gap, stiffness) went through the
+    virtual camera and weighed mass, so the twin's gap is the part's DATASHEET backlash (cited) and its stiffness the recipe's
+    own 'not measured' default; the windup's values stay a study."""
+    from types import SimpleNamespace
+
+    def measure_t5(truth, seed, torque_scale):
+        return {"backlash_rad": 0.004, "stiffness_measured": True, "stiffness_nm_rad": 77.0, "ratio_verified": True}
+
+    w1, j2 = s6.board("w1", show=fake_show), s6.board("j2", show=fake_show)
+    assert w1.servo_type.datasheet_backlash_arcmin == 15.0 and j2.servo_type.datasheet_backlash_arcmin == 3.0
+    assert "steadywin_page" in w1.servo_type.sources["datasheet_backlash"]
+    module = SimpleNamespace(measure_t5=measure_t5)
+    s6.use_fixture_free_t5(module, w1)
+    t5 = module.measure_t5("truth", 0, 1.0)
+    assert t5["backlash_rad"] == pytest.approx(15.0 * s6.ARCMIN) and t5["stiffness_measured"] is False
+    assert t5["stiffness_nm_rad"] is None and t5["virtual_windup"]["stiffness_nm_rad"] == 77.0
