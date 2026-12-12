@@ -178,7 +178,7 @@ symbols = [
 ]
 
 [[produces]]
-type = "robot_msgs.sensor.CameraSettings"
+type = "robot_msgs.sensor.CameraConfig"
 symbols = [
   "sim2real.hardware.camera_settings.locked_settings",
 ]

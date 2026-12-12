@@ -6,7 +6,7 @@
 
 The camera description's public settings channel declares native controls as Values.
 The stock twin returns projected fiducials with synthetic exposure decision margins.
-It exposes only the exposure knob in microseconds, while CameraSettings uses seconds.
+It exposes only the exposure knob in microseconds, while CameraConfig uses seconds.
 Fitting sees only the recorded data. Gain and white balance are held independently in
 a typed recording, since the stock twin has no photometric response for those knobs.
 """
@@ -27,7 +27,7 @@ from robot_msgs.control.recording import CaptureRecord, ConfigurationRecord, Rec
 from robot_msgs.fiducial import FiducialArray, FiducialDetection, FiducialMount
 from robot_msgs.geometry import Pose
 from robot_msgs.robot import RobotConfig
-from robot_msgs.sensor import CameraInfo, CameraSettings
+from robot_msgs.sensor import CameraInfo, CameraConfig
 from robot_msgs.std import Header
 
 
@@ -109,7 +109,7 @@ def test_lock_keeps_gain_and_white_balance_from_the_winning_capture():
         configurations.append(ConfigurationRecord(CAMERA, CONTROL, settings))
 
     result = locked_settings(Recording(captures=captures, configurations=tuple(configurations)))
-    assert isinstance(result, CameraSettings)
+    assert isinstance(result, CameraConfig)
     assert (result.exposure_time, result.gain, result.white_balance) == pytest.approx((0.0016, 6.2, 5350.0))
 
 
@@ -153,7 +153,7 @@ def test_stock_twin_records_each_readback_and_fits_hidden_exposure(hidden_best_u
     assert max(measured_confidence, key=measured_confidence.get) == hidden_best_us
 
     result = locked_settings(recording)
-    assert isinstance(result, CameraSettings)
+    assert isinstance(result, CameraConfig)
     fit_us = result.exposure_time * 1_000_000
     print(f"hidden exposure {hidden_best_us:g} µs, fitted {fit_us:g} µs, error {fit_us - hidden_best_us:+.3g} µs")
     assert fit_us == pytest.approx(hidden_best_us, abs=1e-6)

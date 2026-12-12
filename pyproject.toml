@@ -26,7 +26,8 @@ classifiers = [
 # import it at module level (robot-msgs also requires it).
 # Not on PyPI and so not declared: pidtuna, sysid (this repo's app folder), bam_* rig packages and data_recorder are loaded lazily
 # from their checkouts (sim2real.paths, SIM2REAL_* env vars) by the rig-only verbs that need them.
-dependencies = ["numpy>=1.26", "robot-msgs>=0.3.0"]
+# WHY >=0.37.0: hardware.camera_settings builds robot_msgs CameraConfig (Settings -> Config, 0.37.0).
+dependencies = ["numpy>=1.26", "robot-msgs>=0.37.0"]
 
 # WHY a script (lane L3, 2026-12-09): one command from any cwd launches a hardware folder on any backend (`hwi launch <folder>
 # --backend mujoco`); `python -m sim2real.hwi` is the same command before the script is installed.

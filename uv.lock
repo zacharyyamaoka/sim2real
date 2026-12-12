@@ -391,6 +391,15 @@ wheels = [
 ]
 
 [[package]]
+name = "cloudpickle"
+version = "3.1.3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/59/df/0bf7ef6c2534c140bb4c3d787e1557542e50a96b393659efaa4f39f9a45a/cloudpickle-3.1.3.tar.gz", hash = "sha256:cbe9fde14429a5db009ea05ce94e5182cf998c97b96918d50c10f73f9c2f4f33", size = 22576, upload-time = "2026-11-18T10:27:18.82Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a4/42/3b121b42b114919ffc6195a81c1c7065a465f62f46477fbdb87a07699e51/cloudpickle-3.1.3-py3-none-any.whl", hash = "sha256:1654f4f18e416447210a63c5c25a135d65a292156aa5fa519dfa4baf7726dddb", size = 22399, upload-time = "2026-11-18T10:27:17.534Z" },
+]
+
+[[package]]
 name = "cmeel"
 version = "0.62.0"
 source = { registry = "https://pypi.org/simple" }
@@ -707,6 +716,15 @@ epath = [
 ]
 
 [[package]]
+name = "farama-notifications"
+version = "0.0.6"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ec/91/14397890dde30adc4bee6462158933806207bc5dd10d7b4d09d5c33845cf/farama_notifications-0.0.6.tar.gz", hash = "sha256:b19acac4bb41d76e59e03394b5dd165f4761c86fa327f56307a35cbee3b60158", size = 2517, upload-time = "2026-04-24T08:43:57.603Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7c/f0/21f81892e4ed10f4ec3ef2e7cf8635fb76e7c0907c55d0da66be50094760/farama_notifications-0.0.6-py3-none-any.whl", hash = "sha256:f84839188efa1ce5bb361c2a84881b2dc2c0d0d7fb661ff00421820170930935", size = 2897, upload-time = "2026-04-24T08:43:56.785Z" },
+]
+
+[[package]]
 name = "fickling"
 version = "0.1.13"
 source = { registry = "https://pypi.org/simple" }
@@ -801,6 +819,22 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/f8/b3/3ac91e9be6b761a4b30d66ff165e54439dcd48b83f4e20d644867215f6ca/graphviz-0.21.tar.gz", hash = "sha256:20743e7183be82aaaa8ad6c93f8893c923bd6658a04c32ee115edb3c8a835f78", size = 200434, upload-time = "2025-06-15T09:35:05.824Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/91/4c/e0ce1ef95d4000ebc1c11801f9b944fa5910ecc15b5e351865763d8657f8/graphviz-0.21-py3-none-any.whl", hash = "sha256:54f33de9f4f911d7e84e4191749cac8cc5653f815b06738c54db9a15ab8b1e42", size = 47300, upload-time = "2025-06-15T09:35:04.433Z" },
+]
+
+[[package]]
+name = "gymnasium"
+version = "1.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cloudpickle" },
+    { name = "farama-notifications" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/fb/3a/6713c8a92c259fd7619dc93ff19e6e435463f20d3d7b180b14ce99074c10/gymnasium-1.4.0.tar.gz", hash = "sha256:9754f630a32abfdbb76386abe1bc1e706c982db2d62dfa119c9952eb2de7697d", size = 350436, upload-time = "2026-10-05T11:02:16.217Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/38/4e/6a51be94ae8e9dc8eaddd6ea74a6dde754448c4c746b51a232681f81e41c/gymnasium-1.4.0-py3-none-any.whl", hash = "sha256:1cb947c59e7c72d8eabb2c2274c00cd20948e69f8452a9ef4092223be24fdf0e", size = 476306, upload-time = "2026-10-05T11:02:14.783Z" },
 ]
 
 [[package]]
@@ -2167,7 +2201,7 @@ wheels = [
 
 [[package]]
 name = "robot-models-lib"
-version = "0.2.0"
+version = "0.13.0"
 source = { editable = "/home/bam/robot_models" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -2185,17 +2219,28 @@ contact = [
 requires-dist = [
     { name = "coal", marker = "extra == 'contact'", specifier = ">=3.0.2,<3.1" },
     { name = "coal", marker = "extra == 'test'", specifier = "==3.0.2" },
+    { name = "mujoco", marker = "extra == 'mujoco'", specifier = ">=3.11" },
+    { name = "mujoco", marker = "extra == 'test'", specifier = ">=3.11" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8" },
+    { name = "pyyaml", marker = "extra == 'test'", specifier = ">=6" },
     { name = "robot-msgs", editable = "/home/bam/robot_msgs" },
     { name = "trimesh", marker = "extra == 'contact'", specifier = ">=4.0" },
     { name = "trimesh", marker = "extra == 'test'", specifier = ">=4.0" },
 ]
-provides-extras = ["contact", "test"]
+provides-extras = ["contact", "mujoco", "test"]
+
+[package.metadata.requires-dev]
+docs = [
+    { name = "mkdocs", specifier = ">=1.6,<2" },
+    { name = "mkdocs-material", specifier = ">=9.7,<10" },
+    { name = "mkdocs-panzoom-plugin", specifier = ">=0.5" },
+    { name = "mkdocs-redirects", specifier = ">=1.2,<1.2.3" },
+]
 
 [[package]]
 name = "robot-msgs"
-version = "0.3.0"
+version = "0.37.0"
 source = { editable = "/home/bam/robot_msgs" }
 dependencies = [
     { name = "dataclass-values" },
@@ -2211,6 +2256,7 @@ requires-dist = [
     { name = "matplotlib", marker = "extra == 'test'", specifier = ">=3.8" },
     { name = "matplotlib", marker = "extra == 'viz'", specifier = ">=3.8" },
     { name = "numpy", specifier = ">=1.26" },
+    { name = "opencv-python-headless", marker = "extra == 'test'", specifier = ">=4.8" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8" },
     { name = "rerun-sdk", marker = "extra == 'rerun'", specifier = "==0.40.0" },
     { name = "rerun-sdk", marker = "extra == 'test'", specifier = "==0.40.0" },
@@ -2222,6 +2268,33 @@ requires-dist = [
     { name = "viser", marker = "extra == 'viser'", specifier = "==1.1.1" },
 ]
 provides-extras = ["viz", "ros", "rerun", "viser", "test"]
+
+[[package]]
+name = "robot-probe"
+version = "0.1.0"
+source = { editable = "/home/bam/robot_probe" }
+dependencies = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "robot-msgs" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "pytest", marker = "extra == 'test'", specifier = ">=8" },
+    { name = "rerun-sdk", marker = "extra == 'rerun'", specifier = "==0.40.0" },
+    { name = "robot-msgs", editable = "/home/bam/robot_msgs" },
+    { name = "robot-msgs", extras = ["rerun"], marker = "extra == 'rerun'", editable = "/home/bam/robot_msgs" },
+    { name = "trimesh", marker = "extra == 'viewer'", specifier = ">=4" },
+    { name = "viser", marker = "extra == 'viewer'", specifier = "==1.1.1" },
+    { name = "viser-3d-viewer", marker = "extra == 'viewer'", editable = "/home/bam/viser-3d-viewer" },
+    { name = "yourdfpy", marker = "extra == 'viewer'", specifier = ">=0.0.56" },
+]
+provides-extras = ["viewer", "rerun", "test"]
+
+[package.metadata.requires-dev]
+dev = [{ name = "pytest", specifier = ">=8" }]
 
 [[package]]
 name = "robot-trajectories"
@@ -2546,17 +2619,28 @@ name = "sim2real"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "robot-msgs" },
 ]
 
 [package.optional-dependencies]
+gym = [
+    { name = "gymnasium" },
+]
 homing = [
+    { name = "pillow" },
     { name = "robot-models-lib", extra = ["contact"] },
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
+probe = [
+    { name = "robot-probe" },
+]
 sim = [
     { name = "mujoco" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
 test = [
     { name = "pytest" },
@@ -2576,22 +2660,35 @@ vision = [
     { name = "opencv-python-headless" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "robot-probe" },
+]
+
 [package.metadata]
 requires-dist = [
+    { name = "gymnasium", marker = "extra == 'gym'", specifier = ">=1.0" },
     { name = "mujoco", marker = "extra == 'sim'", specifier = "==3.11.0" },
+    { name = "numpy", specifier = ">=1.26" },
     { name = "opencv-python-headless", marker = "extra == 'vision'", specifier = "==4.11.0.86" },
+    { name = "pillow", marker = "extra == 'homing'" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8" },
     { name = "robot-models-lib", extras = ["contact"], marker = "extra == 'homing'", editable = "/home/bam/robot_models" },
     { name = "robot-models-lib", extras = ["contact"], marker = "extra == 'test'", editable = "/home/bam/robot_models" },
     { name = "robot-msgs", editable = "/home/bam/robot_msgs" },
+    { name = "robot-probe", marker = "extra == 'probe'", editable = "/home/bam/robot_probe" },
     { name = "robot-trajectories", marker = "extra == 'trajectories'", editable = "/home/bam/robot_trajectories" },
     { name = "scipy", marker = "extra == 'homing'", specifier = ">=1.11" },
+    { name = "scipy", marker = "extra == 'sim'", specifier = ">=1.11" },
     { name = "scipy", marker = "extra == 'test'", specifier = ">=1.11" },
     { name = "wandb", marker = "extra == 'tracking'", specifier = "==0.31.0" },
     { name = "wandb-workspaces", marker = "extra == 'tracking'", specifier = "==0.4.13" },
     { name = "weave", marker = "extra == 'tracking'", specifier = "==0.54.1" },
 ]
-provides-extras = ["sim", "vision", "tracking", "homing", "trajectories", "test"]
+provides-extras = ["sim", "vision", "tracking", "homing", "trajectories", "gym", "test", "probe"]
+
+[package.metadata.requires-dev]
+dev = [{ name = "robot-probe", editable = "/home/bam/robot_probe" }]
 
 [[package]]
 name = "sniffio"

@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
     from robot_msgs.control import HwCommandSequence
     from robot_msgs.control.recording import Recording
-    from robot_msgs.sensor import CameraSettings
+    from robot_msgs.sensor import CameraConfig
 
 
 _EXPOSURE_US = "exposure_us"
@@ -55,7 +55,7 @@ def _finite_number(value: object) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def locked_settings(recording: Recording) -> CameraSettings:
+def locked_settings(recording: Recording) -> CameraConfig:
     """Select the strongest finite fiducial margin in one completed camera sweep.
 
     The exposure needs a configuration readback and any per-frame exposure echo
@@ -63,7 +63,7 @@ def locked_settings(recording: Recording) -> CameraSettings:
     available. The result is a proposed lock for the caller to apply.
     """
     from robot_msgs.fiducial import FiducialArray
-    from robot_msgs.sensor import CameraSettings
+    from robot_msgs.sensor import CameraConfig
 
     if recording.status != "done":
         raise ValueError(f"exposure probe did not complete: {recording.reason}")
@@ -90,7 +90,7 @@ def locked_settings(recording: Recording) -> CameraSettings:
     header = winner.frame.header
     gain = _finite_number(header.meta.get("gain", winner.settings.get("gain")))
     white_balance = _finite_number(header.meta.get("white_balance", winner.settings.get("white_balance")))
-    return CameraSettings(
+    return CameraConfig(
         exposure_time=-best[1] * 1e-6,
         gain=gain,
         white_balance=white_balance if white_balance is not None and white_balance > 0 else None,
