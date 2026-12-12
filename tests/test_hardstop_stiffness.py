@@ -341,3 +341,52 @@ def test_control_tag_slip_along_the_load_is_caught_or_covered(tmp_path, gear):
         assert low <= k <= high
     else:
         assert fit["reason"]
+
+
+# ------------------------------------------------------------------------------------------------------------------ paired stops
+# Codex's false green on e490431 (2026-12-12): with the stop share pooled across the two flanks, a 35 % stop beside a 1 % stop read
+# "measured" on 100/100 noise seeds and was never flagged. Each stop is its own spring and is judged on its own.
+HOLD_CAMERA_SE = CAMERA_SIGMA_RAD / math.sqrt(150)  # a hold's mean: 150 frames (the sim plan's count, = 20 s at 7.5 fps)
+HOLD_ENCODER_SE = ENCODER_SIGMA_RAD / math.sqrt(150)
+
+
+def _paired(k: float, shares: dict[int, float], seed: int):
+    rng = np.random.default_rng(seed)
+    tau, motor, out = [], [], []
+    for s, share in shares.items():
+        for t in (1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0):
+            o = s * t * share / (1.0 - share) / k + (0.0 if s > 0 else -6.0)  # the stop's share of the series travel
+            tau.append(s * t)
+            out.append(o + rng.normal(0.0, HOLD_CAMERA_SE))
+            motor.append(o + s * (PLANTED_GAP / 2 + t / k) + rng.normal(0.0, HOLD_ENCODER_SE))
+    n = len(tau)
+    return fit_hardstop_k(tau, motor, out, output_se=[HOLD_CAMERA_SE] * n, motor_se=[HOLD_ENCODER_SE] * n)
+
+
+@pytest.mark.parametrize("soft", [1, -1])
+def test_control_a_soft_stop_beside_a_stiff_one_is_flagged_on_every_seed(soft):
+    for seed in range(100):
+        fit = _paired(6000.0, {soft: 0.35, -soft: 0.01}, seed)
+        assert not fit["stiffness_measured"], seed
+        assert fit["soft_stop"] is True, (seed, fit["reason"])
+
+
+# WHY the 6000 row asks no measured count: at 150 frames a hold the camera bounds a 6000 N.m/rad gear's stops under 25 % on only ~40 of
+# 100 seeds even before any per-stop rule (first run, pooled fit: 39/100) - the rest honestly read "not bounded". What it must never do
+# is cry soft stop on two 1 % stops, or claim a CI that misses k more than a 95 % CI should.
+@pytest.mark.parametrize("k,min_measured", [(1500.0, 95), (6000.0, 0)])
+def test_control_two_stiff_stops_still_measure(k, min_measured):
+    """The good control beside it: two 1 % stops. Drafts: no more than 5 false soft-stop flags in 100 seeds, at least `min_measured`
+    measured, and a 95 % CI that holds k on at least 90 % of those (a 95 % CI misses about 1 seed in 20 by design; written so after the
+    first run read seed 3 just outside)."""
+    measured = covered = flagged = 0
+    for seed in range(100):
+        fit = _paired(k, {1: 0.01, -1: 0.01}, seed)
+        flagged += fit["soft_stop"] is True
+        if fit["stiffness_measured"]:
+            measured += 1
+            low, high = fit["stiffness_ci95_nm_rad"]
+            covered += low <= k <= high
+    assert flagged <= 5, flagged
+    assert measured >= min_measured, measured
+    assert covered >= 0.9 * measured, (covered, measured)
