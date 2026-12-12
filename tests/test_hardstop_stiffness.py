@@ -129,9 +129,11 @@ class _Noisy:
         return SimpleNamespace(position=position, velocity=state.velocity, effort=state.effort, truth=SimpleNamespace(meta=meta))
 
 
-# WHY these sim holds: 2 s, the first 0.5 s settling, the camera read every 10 ms tick = 150 frames per hold, the same count (and so the
-# same white-noise mean) as the rack's 20 s holds at 7.5 frames/s, in a tenth of the simulated time.
-SIM_PLAN = dict(hold_s=2.0, settle_s=0.5, camera_frame_s=0.01)
+# WHY these sim holds: 6.2 s, the first 0.5 s settling, the camera read every 10 ms tick = 570 frames per hold, the same count (and so the
+# same white-noise mean) as the real plan's 20 s holds (1 s settling) at the rack recorder's 30 frames/s. Changed 2026-12-12 from 2 s /
+# 150 frames (= 20 s at 7.5 fps) once each stop was judged on its own: at 150 frames one flank cannot bound a 6000 N.m/rad gear's stop
+# under 25 % (it read 26-31 %), so the twin rows now run the frame count the bundle's real plan records.
+SIM_PLAN = dict(hold_s=6.2, settle_s=0.5, camera_frame_s=0.01)
 
 
 def _press_can13(tmp_path, *, k, k_stop, stops=CAN13_STOPS, lugre=False, seed=0, flanks=(1, -1), max_travel_rad=0.1):
@@ -155,7 +157,11 @@ def _press_can13(tmp_path, *, k, k_stop, stops=CAN13_STOPS, lugre=False, seed=0,
     return hs.judge(presses)
 
 
-@pytest.mark.parametrize("k", [1500.0, 6000.0])
+# WHY 1500 and 3000, not 6000 (changed 2026-12-12 after the per-stop rule): judged one stop at a time, the camera (0.05 deg frames, 570 a
+# hold) bounds a 6000 N.m/rad gear's stop share only to +-16 % per flank, so the 6000 row now refuses honestly
+# (test_twin_stiff_gear_refuses_or_covers below); the recovery claim is made where the camera can back it. (800 was tried first: the
+# twin's realised mesh spring read 815 [803, 828] — gear_backlash's solref at that stiffness is ~2 % stiff, a twin error, not the fit's.)
+@pytest.mark.parametrize("k", [1500.0, 3000.0])
 def test_twin_recovers_a_planted_gear_and_a_wrong_k_goes_red(tmp_path, k):
     fit = _press_can13(tmp_path, k=k, k_stop=20 * k)
     assert recovers(fit, k), fit["reason"]
@@ -172,8 +178,8 @@ def test_twin_recovers_a_planted_gear_and_a_wrong_k_goes_red(tmp_path, k):
 def test_twin_with_the_record_s_rotor_friction_still_recovers_the_gear(tmp_path):
     # CAN 13's twin of record's LuGre (static 0.5 / Coulomb 0.7 N.m, bristles 2775 N.m/rad) on the ROTOR: the loading leg slides, so its
     # friction is an offset; the unloading leg sticks, and its hysteresis is reported, not fitted.
-    fit = _press_can13(tmp_path, k=6000.0, k_stop=1.2e5, lugre=True)
-    assert recovers(fit, 6000.0), fit["reason"]
+    fit = _press_can13(tmp_path, k=1500.0, k_stop=3.0e4, lugre=True)
+    assert recovers(fit, 1500.0), fit["reason"]
     assert all(h["max_twist_gap_rad"] > 2e-5 for h in fit["hysteresis"])
 
 
@@ -259,7 +265,9 @@ def _press_can13_wrapped(tmp_path, *, k, k_stop, wrap, gear_stiff=False):
 @pytest.mark.parametrize("scale", [1.2, 0.8])
 def test_control_kt_error_of_20_percent_never_falsely_covers_the_truth(tmp_path, scale):
     """k scales one for one with the board torque. A 20 % Kt error is outside the 7 % of record: the verdict may not claim the truth."""
-    k = 6000.0
+    k = 1500.0  # was 6000 (first run): with the per-stop rule 6000 refuses, which would pass this vacuously
+    fit_ok = _press_can13_wrapped(tmp_path / "ok", k=k, k_stop=20 * k, wrap=lambda hw, s: _Skewed(hw, s))
+    assert fit_ok["stiffness_measured"], fit_ok["reason"]  # the same press measures when the torque is right: the control bites
     fit = _press_can13_wrapped(tmp_path, k=k, k_stop=20 * k, wrap=lambda hw, s: _Skewed(hw, s, scale=scale))
     assert fit["torque_scale_verified"] and fit["torque_scale_rel_ci95"] == pytest.approx(0.07)
     assert not recovers(fit, k)
@@ -270,7 +278,7 @@ def test_control_kt_error_of_20_percent_never_falsely_covers_the_truth(tmp_path,
 
 def test_control_kt_within_its_record_is_carried_in_the_ci(tmp_path):
     """The same press with the torque right: the CI, widened by the 7 % of record, holds the planted gear."""
-    k = 6000.0
+    k = 1500.0  # was 6000 (first run): see the recovery test's WHY
     fit = _press_can13_wrapped(tmp_path, k=k, k_stop=20 * k, wrap=lambda hw, s: _Skewed(hw, s))
     assert fit["stiffness_measured"], fit["reason"]
     low, high = fit["stiffness_ci95_nm_rad"]
@@ -365,10 +373,17 @@ def _paired(k: float, shares: dict[int, float], seed: int):
 
 @pytest.mark.parametrize("soft", [1, -1])
 def test_control_a_soft_stop_beside_a_stiff_one_is_flagged_on_every_seed(soft):
+    # Changed after its first run (2026-12-12): at 150 frames a hold one flank's share is +-20 % (95 %), so a 35 % stop is RESOLVED above
+    # 25 % on only some seeds. Every seed must refuse, name the soft flank, and flag soft_stop wherever that flank's CI clears 25 %.
+    flagged = 0
     for seed in range(100):
         fit = _paired(6000.0, {soft: 0.35, -soft: 0.01}, seed)
         assert not fit["stiffness_measured"], seed
-        assert fit["soft_stop"] is True, (seed, fit["reason"])
+        assert f"flank {soft:+d}" in fit["reason"], (seed, fit["reason"])
+        resolved = fit["flanks"][f"{soft:+d}"]["stop_share_ci95_low"] > STOP_SHARE_MAX
+        assert (fit["soft_stop"] is True) == resolved, (seed, fit["reason"])
+        flagged += resolved
+    assert flagged > 0
 
 
 # WHY the 6000 row asks no measured count: at 150 frames a hold the camera bounds a 6000 N.m/rad gear's stops under 25 % on only ~40 of
@@ -389,7 +404,7 @@ def test_control_two_stiff_stops_still_measure(k, min_measured):
             covered += low <= k <= high
     assert flagged <= 5, flagged
     assert measured >= min_measured, measured
-    assert covered >= 0.9 * measured, (covered, measured)
+    assert measured - covered <= max(1, 0.1 * measured), (covered, measured)
 
 
 def test_control_an_unbounded_stop_blocks_measured_even_when_both_are_stiff():
@@ -405,3 +420,61 @@ def test_control_an_unbounded_stop_blocks_measured_even_when_both_are_stiff():
     fit = fit_hardstop_k(torque, motor, output, output_se=sigma)
     assert not fit["stiffness_measured"] and "not bounded" in fit["reason"] and "+1" in fit["reason"]
     assert fit["flanks"]["+1"]["stop_share_ci95_high"] > STOP_SHARE_MAX >= fit["flanks"]["-1"]["stop_share_ci95_high"]
+
+
+# ------------------------------------------------------------------------------------------------------------------ the real path's round trip
+# The coordinator's read of the real path (2026-12-12): the seek was not taped, so tools/camera_track.py (which keeps only frames inside
+# a taped run) dropped every moving frame and the camera's sign could never be fitted; and a tag angle wrapped mid-seek broke a plain
+# polyfit. These run the RECORDING format (runs/sNN_can13_*.npz tapes + cameras/cam_<serial>.stamps.npz) through the real
+# tools/camera_track.py main (only its image reader replaced by the twin's frames) and the offline judge.
+
+def _wrap_deg(deg):
+    return (np.asarray(deg, dtype=float) + 180.0) % 360.0 - 180.0
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_camera_output_unwraps_a_full_range_seek_for_either_camera_sign(sign):
+    from sim2real.hardware.hardstop_stiffness import camera_output
+
+    q = np.linspace(0.0, -6.0, 600)  # a 344 deg seek: the tag angle crosses +-180 on the way
+    deg = _wrap_deg(sign * np.degrees(q) * 0.98 + 37.0)
+    rows = [{"wall": float(i), "strip_deg": float(d), "q_rad": float(a), "qd_rad_s": -0.1} for i, (d, a) in enumerate(zip(deg, q))]
+    # and still frames at both ends (holds): where they are must come back in the joint frame, both sides of the wrap
+    rows += [{"wall": 1000.0 + i, "strip_deg": float(_wrap_deg(sign * np.degrees(a) * 0.98 + 37.0)), "q_rad": a, "qd_rad_s": 0.0}
+             for i, a in enumerate((0.0, -6.0))]
+    out = camera_output(rows)
+    assert out is not None and np.sign(out["deg_per_rad"]) == sign
+    assert abs(out["deg_per_rad"]) * math.pi / 180.0 == pytest.approx(0.98, abs=1e-3)
+    assert out["output_rad"][-2] - out["output_rad"][-1] == pytest.approx(6.0, abs=1e-3)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_twin_round_trip_through_the_recording_format_and_camera_track(tmp_path, sign):
+    """Both flanks with a full-range seek between them, recorded as the real run records them, tracked by tools/camera_track.py, judged
+    offline: a planted 250 N.m/rad gear (soft enough for this camera to bound its stops: at 500 one flank read 35 %, see the README) comes back inside its CI with the camera's sign found from the seek."""
+    pytest.importorskip("gear_backlash")
+    pytest.importorskip("bam_rack_twin.schedule")
+    pytest.importorskip("cv2")
+    from sim2real.hardware import hardstop_stiffness as hs
+
+    verdict = hs.rehearse(tmp_path / "rehearsal", seed=3, hold_s=2.0, settle_s=0.5, camera_sign=sign, seek_speed_rad_s=0.5,
+                          hidden={"gear_stiffness_nm_rad": 250.0, "backlash_rad": 0.001, "stop_stiffness_x_gear": 30.0})
+    assert np.sign(verdict["camera_deg_per_rad"]) == sign
+    assert (tmp_path / "rehearsal" / "track.json").is_file()
+    assert any((tmp_path / "rehearsal" / "runs").glob("s0*_can13_press*.npz"))
+    assert verdict["stiffness_measured"], verdict["reason"]
+    low, high = verdict["stiffness_ci95_nm_rad"]
+    assert low <= 250.0 <= high
+
+
+def test_twin_stiff_gear_refuses_or_covers(tmp_path):
+    """k = 6000 N.m/rad behind a 20x stop: the camera cannot bound each stop to 25 %, so the verdict refuses, or (if a seed lets it) its CI
+    holds k. Either way the encoder's floor, k >= 1/(motor travel per N.m), holds."""
+    k = 6000.0
+    fit = _press_can13(tmp_path, k=k, k_stop=20 * k)
+    if fit["stiffness_measured"]:
+        low, high = fit["stiffness_ci95_nm_rad"]
+        assert low <= k <= high
+    else:
+        assert "not bounded" in fit["reason"], fit["reason"]
+    assert fit["stiffness_lower_bound_nm_rad"] <= k

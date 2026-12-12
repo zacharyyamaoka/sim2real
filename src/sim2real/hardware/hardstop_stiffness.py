@@ -21,9 +21,9 @@ to that share, and the CI's camera side still covers it.
 
 Verdicts (never a confident wrong number):
   - output travel over the staircase beyond CONTACT_TRAVEL_MAX_RAD: refused, the output is not held at a stop;
-  - the camera's output slope is resolved as a soft stop (share of the motor's travel > STOP_SHARE_MAX): flagged ``soft_stop``, not
-    measured; the camera-corrected gear stiffness is still reported (``stiffness_camera_corrected_nm_rad``), never folded into k;
-  - the camera cannot bound the stop's share under STOP_SHARE_MAX: not measured ("stop compliance not bounded by the camera");
+  - judged per stop (each flank bears on its own stop; never pooled): a stop whose share of the motor's travel is resolved above
+    STOP_SHARE_MAX (its CI's low side) is flagged ``soft_stop``, not measured; the camera-corrected gear stiffness is still reported (``stiffness_camera_corrected_nm_rad``), never folded into k;
+  - the camera cannot bound ANY one stop's share under STOP_SHARE_MAX: not measured ("stop compliance not bounded by the camera");
   - two flanks whose stiffness CIs do not overlap: not measured.
 
 Sim only here: ``press_staircase`` drives any robot_msgs HardwareInterface-like ``hw`` (read/write/joint_names/period_s) whose
@@ -47,6 +47,13 @@ CONTACT_TRAVEL_MAX_RAD = math.radians(0.5)
 # the gear": what the encoder sees is the series spring, and the gear is only known through the camera's (noisy) subtraction.
 STOP_SHARE_MAX = 0.25
 MIN_LOADING_HOLDS = 4
+# The rack D405's (218622276036) tag 6 hold means, CAN 13 standing still, de-meaned per session: Codex's 19 s windows over four archived
+# 2026-11-15 bring-up sessions (/archive/datasets/bam_rig/pendulum_m1_sim/can13-feature-gBrHTHbf/hold-noise.json, 6920 frames). WHY a
+# floor (2026-12-12): frames are correlated, so a hold's std/sqrt(n) (~0.003 deg) understates the scatter BETWEEN hold means
+# (0.025-0.028 deg in the sessions that ran long enough; pooled 0.024 deg). Every offline hold's SE is at least this.
+CAN13_HOLD_MEAN_RESIDUALS_DEG = (-0.0314, -0.0019, -0.0005, 0.0179, 0.0159, -0.0018, 0.0018, 0.0, 0.0271, 0.0443, -0.0035, -0.0194,
+                                 -0.0186, -0.0391, -0.0111, 0.0203, 0.0285, 0.0391, 0.0099, -0.0076, -0.0229, -0.0103, -0.0352, -0.0014)
+HOLD_MEAN_SD_FLOOR_RAD = math.radians(0.024)
 Z95 = 1.96
 
 
@@ -138,13 +145,30 @@ def fit_hardstop_k(torques: Sequence[float], motor: Sequence[float], output: Seq
     if compliance - half > 0:
         result.update(stiffness_camera_corrected_nm_rad=1.0 / compliance,
                       stiffness_camera_corrected_ci95_nm_rad=[1.0 / (compliance + half), 1.0 / (compliance - half)])
-    if share > STOP_SHARE_MAX:
+    # WHY each stop on its own (2026-12-12, Codex's false green on e490431): the two flanks bear on two different stops. Pooled, a 35 %
+    # stop beside a 1 % one averaged to ~18 % and read "measured" on 100/100 seeds. A paired result is measured only if EVERY stop passes.
+    for direction, flank in per.items():
+        if flank["motor_per_nm"] <= 0:
+            return {**result, "reason": f"flank {direction:+d}: the motor did not wind up into the stop"}
+        flank["stop_share"] = flank["output_per_nm"] / flank["motor_per_nm"]
+        flank["stop_share_ci95_low"] = (flank["output_per_nm"] - flank["output_per_nm_ci_half"]) / flank["motor_per_nm"]
+        flank["stop_share_ci95_high"] = (flank["output_per_nm"] + flank["output_per_nm_ci_half"]) / flank["motor_per_nm"]
+    # the reported share is the WORST stop's, never a pool of two stops
+    result.update(stop_share=max(f["stop_share"] for f in per.values()),
+                  stop_share_ci95_high=max(f["stop_share_ci95_high"] for f in per.values()))
+    # soft = RESOLVED above the limit (its CI's low side); a noisy point estimate over it is "not bounded", not a soft stop: two 1 %
+    # stops at a 6000 N.m/rad gear crossed 25 % by noise alone on 14 of 100 seeds when the point decided
+    worst = max(per, key=lambda d: per[d]["stop_share_ci95_low"])
+    if per[worst]["stop_share_ci95_low"] > STOP_SHARE_MAX:
         return {**result, "soft_stop": True,
-                "reason": f"soft stop: the output moved {share:.0%} as far as the motor per N.m (> {STOP_SHARE_MAX:.0%}); the encoder saw "
-                          "the gear and the stop in series"}
-    if share_high > STOP_SHARE_MAX:
+                "reason": f"soft stop at flank {worst:+d}: the output moved {per[worst]['stop_share']:.0%} as far as the motor per N.m "
+                          f"(at least {per[worst]['stop_share_ci95_low']:.0%} > {STOP_SHARE_MAX:.0%}); the encoder saw the gear and that "
+                          "stop in series"}
+    loose = sorted((d for d in per if per[d]["stop_share_ci95_high"] > STOP_SHARE_MAX), key=lambda d: -per[d]["stop_share_ci95_high"])
+    if loose:
+        listed = ", ".join(f"flank {d:+d} up to {per[d]['stop_share_ci95_high']:.0%}" for d in loose)
         return {**result, "soft_stop": None,
-                "reason": f"stop compliance not bounded by the camera: up to {share_high:.0%} of the motor's travel (> {STOP_SHARE_MAX:.0%})"}
+                "reason": f"stop compliance not bounded by the camera: {listed} of the motor's travel (> {STOP_SHARE_MAX:.0%})"}
     result["soft_stop"] = False
     if not compliance - half > 0:
         return {**result, "reason": "the gear's compliance CI reaches zero: the windup is below the encoder and camera noise"}
@@ -301,35 +325,72 @@ def press_staircase(hw, plan: Staircase, *, tape: list | None = None) -> dict:
 
 
 def attach_camera(presses: Sequence[dict], frame_wall: Sequence[float], frame_output_rad: Sequence[float], *,
-                  min_frames: int = 8) -> list[dict]:
-    """Fill each hold's output from an offline camera track (frame wall times, output angles in the joint frame): the mean and standard
-    error of the frames inside the hold's window. A hold with fewer than `min_frames` frames is refused (m2w14: >= 8 frames per hold)."""
+                  min_frames: int = 8, hold_mean_floor_rad: float = HOLD_MEAN_SD_FLOOR_RAD, block_s: float = 2.0) -> list[dict]:
+    """Fill each hold's output from an offline camera track (frame wall times, output angles in the joint frame): the frames inside the
+    hold's window. Its SE is the larger of the spread of `block_s` block means (frames are correlated: std/sqrt(n) understates it) and
+    the camera's hold-mean floor of record. A hold with fewer than `min_frames` frames is refused (m2w14: >= 8 frames per hold)."""
     t = np.asarray(frame_wall, dtype=float)
     q = np.asarray(frame_output_rad, dtype=float)
     out = []
     for press in presses:
         press = {**press, "holds": [dict(h) for h in press["holds"]], "unload": [dict(h) for h in press["unload"]]}
         for hold in press["holds"] + press["unload"]:
-            inside = q[(t >= hold["t0"]) & (t <= hold["t1"]) & np.isfinite(q)]
-            if inside.size < min_frames:
-                press["reason"] = press["reason"] or f"a hold at {hold['command_nm']:+.2f} N.m has {inside.size} camera frames (< {min_frames})"
+            inside = (t >= hold["t0"]) & (t <= hold["t1"]) & np.isfinite(q)
+            if inside.sum() < min_frames:
+                press["reason"] = press["reason"] or f"a hold at {hold['command_nm']:+.2f} N.m has {int(inside.sum())} camera frames (< {min_frames})"
                 continue
-            hold.update(output_rad=float(inside.mean()), output_se_rad=float(inside.std(ddof=1) / math.sqrt(inside.size)),
-                        frames=int(inside.size))
+            values, stamps = q[inside], t[inside]
+            blocks = np.floor((stamps - stamps[0]) / block_s)
+            means = np.array([values[blocks == b].mean() for b in np.unique(blocks)])
+            white_se = float(values.std(ddof=1) / math.sqrt(values.size))
+            block_se = float(means.std(ddof=1) / math.sqrt(means.size)) if means.size >= 2 else white_se
+            hold.update(output_rad=float(values.mean()), output_se_rad=float(max(block_se, hold_mean_floor_rad)), frames=int(values.size),
+                        output_se_white_rad=white_se)
         out.append(press)
     return out
 
 
-def camera_gain(frame_q_encoder: Sequence[float], frame_deg: Sequence[float], frame_qd: Sequence[float]) -> float | None:
-    """The camera's degrees per encoder radian, from frames taken while the joint MOVED (the seek): its sign is what turns a tag angle
-    into the joint's output frame. None unless it is a plausible +-(0.8..1.2) x 180/pi (WHY: draft; S3's camera gains of record are
+def _wrap(angle_rad):
+    return (np.asarray(angle_rad, dtype=float) + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def camera_output(rows: Sequence[dict]) -> dict | None:
+    """tools/camera_track.py rows (``wall``, ``strip_deg``: the tag's in-image angle, wrapped; ``q_rad``, ``qd_rad_s``: the encoder at that
+    frame) -> every frame's output angle in the joint frame. Circular-safe (2026-12-12: a 344 deg seek wraps the tag angle, and a plain
+    polyfit then gave no gain for either sign): the sign is the one whose camera-minus-encoder difference stays together on the circle,
+    each frame is unwrapped against the encoder, and only then is the gain fitted on the frames taken while the joint MOVED (the seek).
+    None unless >= 20 moving frames span >= 5 deg and the gain is a plausible +-(0.8..1.2) (WHY: draft; S3's camera gains of record are
     0.968 and 0.990)."""
-    q, deg, qd = (np.asarray(v, dtype=float) for v in (frame_q_encoder, frame_deg, frame_qd))
+    if not rows:
+        return None
+    cam = np.radians([float(r["strip_deg"]) for r in rows])
+    q = np.asarray([float(r["q_rad"]) for r in rows])
+    qd = np.asarray([float(r.get("qd_rad_s", 0.0)) for r in rows])
     moving = np.abs(qd) > 0.05
     if moving.sum() < 20 or np.ptp(q[moving]) < math.radians(5.0):
         return None
-    gain = float(np.polyfit(q[moving], deg[moving], 1)[0])
-    return gain if 0.8 <= abs(gain) * math.pi / 180.0 <= 1.2 else None
+    spread = {}
+    for sign in (1, -1):
+        diff = np.exp(1j * (cam[moving] - sign * q[moving]))
+        spread[sign] = 1.0 - abs(diff.mean())  # 0 = the difference is one constant
+    sign = min(spread, key=spread.get)
+    offset = float(np.angle(np.mean(np.exp(1j * (cam[moving] - sign * q[moving])))))
+    unwrapped = sign * q + offset + _wrap(cam - sign * q - offset)
+    gain, intercept = np.polyfit(q[moving], unwrapped[moving], 1)
+    if not 0.8 <= abs(gain) <= 1.2 or np.sign(gain) != sign:
+        return None
+    return {"wall": [float(r["wall"]) for r in rows], "output_rad": list((unwrapped - intercept) / gain),
+            "deg_per_rad": float(np.degrees(gain)), "sign_spread": spread}
+
+
+def judge_track(presses: Sequence[dict], rows: Sequence[dict], **judge_options) -> dict:
+    """The offline judge the real run uses: camera rows -> joint-frame output -> attached to the holds -> the verdict."""
+    camera = camera_output(rows)
+    if camera is None:
+        return {**fit_hardstop_k([], [], []), "reason": "no plausible camera gain from the seek's moving frames"}
+    verdict = judge(attach_camera(presses, camera["wall"], camera["output_rad"]), **judge_options)
+    verdict["camera_deg_per_rad"] = camera["deg_per_rad"]
+    return verdict
 
 
 def hysteresis(holds: Sequence[dict], unload: Sequence[dict]) -> dict:
@@ -472,20 +533,114 @@ class NoisyCamera:
                         truth=self._ns(meta=meta, position=state.truth.position))
 
 
-def _seek(hw, joint: str, direction: int, effort_nm: float, travel_rad: float) -> dict:
-    """The stock seek (robot_msgs find_hardstop: what robot_skills' HomeHardstops plays) at the smallest step's torque."""
+def _seek(hw, joint: str, direction: int, effort_nm: float, travel_rad: float, *, speed_rad_s: float = SEEK_SPEED_RAD_S,
+          tape: list | None = None, clock=None) -> dict:
+    """The stock seek (robot_msgs find_hardstop: what robot_skills' HomeHardstops plays) at the smallest step's torque. `tape` gets every
+    tick's (stamp, q, qd, effort): the seek is where the camera's sign is fitted, so it must be inside a taped run (camera_track keeps
+    only frames inside one). `clock(state)` stamps a tick (default: its header stamp; the real board: host wall time)."""
     from robot_msgs.control import JointCommandSequence, run_sequence
     from robot_msgs.control.helpers import find_hardstop, step
 
     sequence = JointCommandSequence(name=f"{joint}: seek {direction:+d}", steps=[
-        step("seek", find_hardstop(joint, direction, SEEK_SPEED_RAD_S, effort_nm, travel_rad))])
-    run = run_sequence(hw, sequence)
+        step("seek", find_hardstop(joint, direction, speed_rad_s, effort_nm, travel_rad))])
+
+    def on_tick(_tick, state):
+        if tape is not None:
+            stamp = clock(state) if clock is not None else _stamp(state, len(tape) * hw.period_s)
+            tape.append((stamp, float(state.position[0]), float(state.velocity[0]), float(state.effort[0])))
+
+    run = run_sequence(hw, sequence, on_tick=on_tick)
     return {"status": run.status, "reason": getattr(run.result, "reason", None), "end_motor_rad": float(hw.read().position[0])}
 
 
-def rehearse(out_dir: Path, *, seed: int, hold_s: float, frame_s: float, settle_s: float) -> dict:
-    """A blind twin rehearsal of the real submission on CAN 13: a hidden gear and stop drawn from `seed` (written to hidden.json, never
-    read by the judge), the stock seek to each stop, the contact check, the staircase through the camera noise model, the verdict."""
+class _EncoderOnly:
+    """Sim only: the twin as the real board looks to the routine: no online camera (truth stripped), an encoder scatter, a session clock
+    offset; the hidden output angle is kept in `truth_tape` for the synthetic camera."""
+
+    def __init__(self, hw, seed: int, t0: float, truth_tape: list, encoder_sigma_rad: float = 2.0e-5):
+        from types import SimpleNamespace
+
+        self._ns, self.hw, self.rng, self.t0, self.truth_tape = SimpleNamespace, hw, np.random.default_rng(seed), t0, truth_tape
+        self.encoder_sigma_rad = encoder_sigma_rad
+        self.joint_names, self.period_s = hw.joint_names, hw.period_s
+
+    def write(self, command, defines=None):
+        self.hw.write(command) if defines is None else self.hw.write(command, defines)
+
+    def __getattr__(self, name):  # anything else run_sequence asks of a HardwareInterface (sim only)
+        return getattr(self.hw, name)
+
+    def read(self):
+        state = self.hw.read()
+        stamp = self.t0 + float(state.header.stamp)
+        self.truth_tape.append((stamp, float(state.truth.meta["link_position"])))
+        position = np.asarray(state.position, dtype=float) + self.rng.normal(0.0, self.encoder_sigma_rad, size=len(state.position))
+        from robot_msgs.std import Header
+
+        return dataclasses.replace(state, position=position, truth=None, header=Header(stamp=stamp))
+
+
+def synthetic_frames(truth_tape: Sequence[tuple[float, float]], holds: Sequence[dict], *, sign: int, offset_deg: float, seed: int,
+                     fps: float = 30.0, frame_sigma_deg: float = 0.05) -> tuple[np.ndarray, np.ndarray]:
+    """Sim only: the D405's tag angle at `fps` from the twin's hidden output angle: `sign` and `offset_deg` (the camera's mounting), the
+    ARCHIVED per-hold offsets (CAN13_HOLD_MEAN_RESIDUALS_DEG, drawn per hold: the correlated part white noise leaves out) plus a per-frame
+    scatter, wrapped to (-180, 180] like any angle read from an image."""
+    t, link = (np.asarray(v, dtype=float) for v in zip(*truth_tape))
+    order = np.argsort(t)
+    t, link = t[order], link[order]
+    rng = np.random.default_rng(seed)
+    wall = np.arange(t[0], t[-1], 1.0 / fps)
+    deg = sign * np.degrees(np.interp(wall, t, link)) + offset_deg + rng.normal(0.0, frame_sigma_deg, wall.size)
+    for hold in holds:
+        deg[(wall >= hold["t0"]) & (wall <= hold["t1"])] += rng.choice(CAN13_HOLD_MEAN_RESIDUALS_DEG)
+    return wall, (deg + 180.0) % 360.0 - 180.0
+
+
+def _camera_track_module():
+    """tools/camera_track.py of THIS tree (its git-archive pin in the bundle), imported by path: it is a script, not a package."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[3] / "tools" / "camera_track.py"
+    spec = importlib.util.spec_from_file_location("camera_track_for_hardstop", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def track_session(session: Path, serial: str, can_id: int, tag: int, frames: tuple[np.ndarray, np.ndarray] | None = None) -> dict:
+    """tools/camera_track.py's own main over a recorded session -> its track JSON. `frames` (sim only): (wall, wrapped deg) the twin's
+    camera saw, served in place of the image reader (tag_angles), wrapped about their circular mean as tag_angles wraps them."""
+    import json
+    import sys
+
+    module = _camera_track_module()
+    if frames is not None:
+        wall_f, deg_f = frames
+
+        def tag_angles(_video, wall, _step, _tag):
+            keep = np.isin(np.round(wall, 6), np.round(wall_f, 6))
+            rad = np.radians(deg_f[np.isin(np.round(wall_f, 6), np.round(wall[keep], 6))])
+            mean = float(np.angle(np.mean(np.exp(1j * rad))))
+            wrapped = np.degrees(mean + np.angle(np.exp(1j * (rad - mean))))
+            return [(float(w), float(a), 1) for w, a in zip(wall[keep], wrapped)]
+
+        module.tag_angles = tag_angles
+    out = session / "track.json"
+    argv = sys.argv
+    try:
+        sys.argv = ["camera_track.py", str(session), str(out), "--serial", serial, "--can-id", str(can_id), "--tag", str(tag)]
+        module.main()
+    finally:
+        sys.argv = argv
+    return json.loads(out.read_text())
+
+
+def rehearse(out_dir: Path, *, seed: int, hold_s: float, settle_s: float, camera_sign: int = 1, camera_offset_deg: float = 37.0,
+             seek_speed_rad_s: float = SEEK_SPEED_RAD_S, hidden: dict | None = None) -> dict:
+    """A blind twin rehearsal of the real submission on CAN 13, end to end through the REAL path's files: a hidden gear and stop (drawn
+    from `seed` unless given; written to hidden.json, never read by the judge), per flank the taped seek, the contact check and the
+    staircase, saved as the run tapes camera_track reads (runs/sNN_can13_press<+|->.npz) with a synthetic D405 (cameras/), tracked by
+    tools/camera_track.py, judged offline. The upper stop first, then the full 344 deg seek to the lower one (the tag angle wraps)."""
     import json
 
     from bam_rack_twin.schedule import record_twin
@@ -494,30 +649,45 @@ def rehearse(out_dir: Path, *, seed: int, hold_s: float, frame_s: float, settle_
 
     station = STATIONS[13]
     rng = np.random.default_rng(seed)
-    hidden = {"gear_stiffness_nm_rad": float(rng.uniform(1500.0, 8000.0)), "backlash_rad": float(rng.uniform(0.0005, 0.0015)),
-              "stop_stiffness_x_gear": float(rng.uniform(20.0, 40.0)), "seed": seed}
+    if hidden is None:
+        hidden = {"gear_stiffness_nm_rad": float(rng.uniform(1500.0, 8000.0)), "backlash_rad": float(rng.uniform(0.0005, 0.0015)),
+                  "stop_stiffness_x_gear": float(rng.uniform(20.0, 40.0))}
+    hidden = {**hidden, "seed": seed, "camera_sign": camera_sign, "camera_offset_deg": camera_offset_deg}
     hidden["stop_stiffness_nm_rad"] = hidden["gear_stiffness_nm_rad"] * hidden["stop_stiffness_x_gear"]
     _, record = record_twin(13)
     twin = dataclasses.replace(record, backlash_rad=hidden["backlash_rad"], gear_stiffness_nm_rad=hidden["gear_stiffness_nm_rad"],
                                rotor_inertia_fraction=0.5, output_friction_fraction=0.0)  # the record's LuGre, on the rotor
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "hidden.json").write_text(json.dumps(hidden, indent=1) + "\n")
+    (out_dir / "runs").mkdir(exist_ok=True)
+    (out_dir / "cameras").mkdir(exist_ok=True)
     joint = "can13_hinge"
     robot = RobotConfig.for_hardware(joint, JointTable(bus="sim", joints={joint: Servo(can_id=13)}), {"sim": "none"})
     lower, upper = station["stops_rad"]
-    presses, seeks, position = [], [], -0.3  # the twin starts 17 deg below the upper stop
-    for direction in (1, -1):
-        plan = Staircase(direction=direction, hold_s=hold_s, settle_s=settle_s, camera_frame_s=frame_s)
+    presses, seeks, truth_tape, position = [], [], [], -0.3  # the twin starts 17 deg below the upper stop
+    for index, direction in enumerate((1, -1), start=1):
+        plan = Staircase(direction=direction, hold_s=hold_s, settle_s=settle_s)
         config, parameters = hardstop_twin(13, twin, stops_rad=(lower, upper), stop_stiffness_nm_rad=hidden["stop_stiffness_nm_rad"],
                                            initial_rad=position, scene_dir=out_dir / "scenes")
+        tape: list = []
+        t0 = 1.0e4 * index  # each board session's clock starts at 0; the recording's wall clock runs on
         with HardwareInterface.from_robot_description(None, config, config=robot, parameters=parameters) as hw:
-            seek = _seek(hw, joint, direction, plan.steps_nm[0], 6.6)
+            board = _EncoderOnly(hw, seed + index, t0, truth_tape)
+            seek = _seek(board, joint, direction, plan.steps_nm[0], 6.6, speed_rad_s=seek_speed_rad_s, tape=tape)
             seeks.append(seek)
-            press = press_staircase(NoisyCamera(hw, seed + direction), plan) if seek["status"] == "done" else {
+            press = press_staircase(board, plan, tape=tape) if seek["status"] == "done" else {
                 "holds": [], "unload": [], "reason": f"seek {direction:+d}: {seek['status']} {seek['reason']}"}
             presses.append(press)
             position = float(hw.read().truth.position[0])
-    verdict = judge(presses, torque_scale_rel_ci95=KT_REL_CI95, torque_scale_source=KT_SOURCE)
+        t = np.asarray(tape, dtype=float).reshape(-1, 4)
+        np.savez(out_dir / "runs" / f"s{index:02d}_can13_press{'+' if direction > 0 else '-'}.npz", wall=t[:, 0], q=t[:, 1], qd=t[:, 2],
+                 effort=t[:, 3])
+    wall, deg = synthetic_frames(truth_tape, [h for p in presses for h in p["holds"] + p["unload"]], sign=camera_sign,
+                                 offset_deg=camera_offset_deg, seed=seed + 7)
+    np.savez(out_dir / "cameras" / f"cam_{station['camera']}.stamps.npz", wall=wall)
+    (out_dir / "cameras" / f"cam_{station['camera']}.mp4").write_bytes(b"")  # the twin has no pixels; its frames are served directly
+    track = track_session(out_dir, station["camera"], 13, station["tag"], frames=(wall, deg))
+    verdict = judge_track(presses, track["rows"], torque_scale_rel_ci95=KT_REL_CI95, torque_scale_source=KT_SOURCE)
     verdict["seeks"] = seeks
     (out_dir / "verdict.json").write_text(json.dumps(verdict, indent=1, default=float) + "\n")
     return verdict
@@ -532,18 +702,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     r = sub.add_parser("rehearse", help="blind twin rehearsal on CAN 13 (no device)")
     r.add_argument("--out", type=Path, required=True)
     r.add_argument("--seed", type=int, default=20261212)
-    # WHY these defaults: 6.2 s holds, 0.5 s settling, read every 10 ms tick = 570 frames, the same white-noise mean as the real plan's
-    # 20 s holds (1 s settling) recorded at the rack recorder's 30 frames/s (bam_rack_twin.hardware.record --out-dir default)
-    r.add_argument("--hold-s", type=float, default=6.2)
-    r.add_argument("--frame-s", type=float, default=0.01)
-    r.add_argument("--settle-s", type=float, default=0.5)
+    # WHY 20 s / 1 s: the real plan's holds, and the synthetic camera runs at the real recorder's 30 frames/s
+    r.add_argument("--hold-s", type=float, default=20.0)
+    r.add_argument("--settle-s", type=float, default=1.0)
+    r.add_argument("--camera-sign", type=int, choices=(1, -1), default=1)
     j = sub.add_parser("judge", help="real: press JSONs + the offline camera track (tools/camera_track.py --tag) -> verdict")
     j.add_argument("--press", type=Path, action="append", required=True)
     j.add_argument("--track", type=Path, required=True)
     j.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.verb == "rehearse":
-        verdict = rehearse(args.out, seed=args.seed, hold_s=args.hold_s, frame_s=args.frame_s, settle_s=args.settle_s)
+        verdict = rehearse(args.out, seed=args.seed, hold_s=args.hold_s, settle_s=args.settle_s, camera_sign=args.camera_sign)
         hidden = json.loads((args.out / "hidden.json").read_text())
         k = hidden["gear_stiffness_nm_rad"]
         summary = {"measured": verdict["stiffness_measured"], "k_nm_rad": verdict["stiffness_nm_rad"], "ci95": verdict["stiffness_ci95_nm_rad"],
@@ -559,13 +728,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     presses = [json.loads(path.read_text()) for path in args.press]
     track = json.loads(args.track.read_text())
     rows = track["rows"]
-    gain = camera_gain([row["q_rad"] for row in rows], [row["strip_deg"] for row in rows], [row["qd_rad_s"] for row in rows])
-    if gain is None:
-        verdict = {**fit_hardstop_k([], [], []), "reason": "no plausible camera gain from the seek's moving frames"}
-    else:
-        verdict = judge(attach_camera(presses, [row["wall"] for row in rows], [row["strip_deg"] / gain for row in rows]),
-                        torque_scale_rel_ci95=KT_REL_CI95, torque_scale_source=KT_SOURCE)
-        verdict["camera_deg_per_rad"] = gain
+    verdict = judge_track(presses, rows, torque_scale_rel_ci95=KT_REL_CI95, torque_scale_source=KT_SOURCE)
     args.out.write_text(json.dumps(verdict, indent=1, default=float) + "\n")
     print(json.dumps({key: verdict.get(key) for key in ("stiffness_measured", "stiffness_nm_rad", "stiffness_ci95_nm_rad", "soft_stop",
                                                         "stop_share_ci95_high", "reason")}))
