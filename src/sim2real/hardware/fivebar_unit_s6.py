@@ -1,0 +1,482 @@
+"""Unit-twin S6 (T1 T2 T5 T6) for the five-bar pilot's boards, each on its own record, in SIMULATION.
+
+    env -u VIRTUAL_ENV ~/bam_ws/src/dev/bam_rack_twin/.venv/bin/python -m sim2real.hardware.fivebar_unit_s6 unit bam-fb-arm
+    env -u VIRTUAL_ENV ~/bam_ws/src/dev/bam_rack_twin/.venv/bin/python -m sim2real.hardware.fivebar_unit_s6 board j2 --seeds 0,1
+
+The slot units of bam_fb_pilot_nov_28_2026 (Deployment DB installs): ``bam-fb-arm`` = w1-w3 (CAN 14-16, moteus c1 + SteadyWin
+GIM4305-10, integrated 10:1) and ``fivebar-bench`` = j1 / j2 / c1 (CAN 11-13, moteus r4.11 + JMC 60ASM400 + AD60-G10 10:1), all on
+fdcanusb 0607623A. The claw (CAN 17, a c1 + GIM4305-10) is a board of fivebar-bench's record but of no pilot slot; it is measured
+for North Shore's seven-drive arm only (``board claw``).
+
+The recipe is NOT forked: it is ``sim2real.hardware.bench_rotor_m2``'s S6 (the CAN 16 bench rotor: a hidden two-inertia plant drawn
+per seed, T6 from a weighed mass by ``bam_rack_twin.drive_gain`` + ``sim2real.fit.known_mass``, T5 ratio on camera + the rack's
+backlash fit + the gear stiffness from that mass's windup by ``gear_windup.fit_windup``, T1 / T2 from 40 repeats of a held-out
+tape), loaded as a private module copy per board whose description is rebound to that board's record. Nothing in
+bench_rotor_m2 is edited; its sha256 goes into every answer.
+
+WHY the stiffness T5 credits is real (the roadmap peer's 2026-12-11 finding on CAN 11 / 15: a "stiffness measured" from a finite
+encoder-vs-camera slope with no torque input): fit_windup regresses twist (encoder - camera) on the LOAD, a weighed mass's
+m g r sin(q) at clearly loaded holds, and calls the stiffness measured only when the compliance's 95 % CI excludes zero. The
+must-fail control ``T5-no-load`` runs the same procedure with the mass taken off the plant while the procedure still assumes it:
+the twist then carries no load, and T5 must not pass. The scorer also reads each draw's planted stiffness against the CI.
+
+Per board two must-fail controls on that board's own drive, every seed (robot_skills slot_credit: a slot is credited only with a
+caught control on one of its drives):
+
+- ``T2-friction-x4``: the identified twin of record's Coulomb friction x4 (pendulum_acceptance's S6 fault), replayed on the same
+  held-out repeats: T2 must fail (bench_rotor_m2's own S6 fault, the description as the twin, is run and reported but cannot be
+  a required control: on a draw near the description it stays green);
+- ``T5-no-load``: the weighed mass absent during the windup holds: T5 must not pass.
+
+WHY provisional (as bench_rotor_m2): a simulation shows the procedure and the fits recover a planted truth on this board's own
+gains, current limit, ratio and torque constant; it cannot score whether the real gearbox behaves like this plant. The output
+camera and the weighed mass are VIRTUAL fixtures (no five-bar board has an output camera or a known-mass bench of record).
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import hashlib
+import importlib.util
+import json
+import math
+import re
+import subprocess
+import sys
+import time
+from collections.abc import Iterable, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import numpy as np
+
+SCHEMA = "sim2real/fivebar-unit-s6/1"
+DEV_PKGS = Path("/home/bam/bam_ws/src/dev/bam_dev_pkgs")
+DEV_REF = "origin/main"
+RECORDS = {"bam-fb-arm": "src/dev/bam_rack_twin/records/bam-fb-arm/deployment.json",
+           "fivebar-bench": "src/dev/bam_rack_twin/records/fivebar-bench/deployment.json"}
+HARDWARE = "src/core/bam_robot_descriptions/hardware/bam_fb_v2/{joint}/hardware.py"
+# board -> (unit record, component id): the slot units' boards (Deployment DB Slot.drives) and the claw (North Shore only)
+BOARDS = {"w1": ("bam-fb-arm", "can14"), "w2": ("bam-fb-arm", "can15"), "w3": ("bam-fb-arm", "can16"),
+          "j1": ("fivebar-bench", "can11"), "j2": ("fivebar-bench", "can12"), "c1": ("fivebar-bench", "can13"),
+          "claw": ("fivebar-bench", "can17")}
+UNITS = {"bam-fb-arm": ("w1", "w2", "w3"), "fivebar-bench": ("j1", "j2", "c1")}
+SEEDS = tuple(range(8))
+CONTROLS = ("T2-friction-x4", "T5-no-load")
+# WHY only T2-friction-x4 is REQUIRED on every draw (2026-12-12, 24 first draws): T5's "stiffness measured" is a 95 % CI that
+# excludes zero compliance, so with NO load the fit still calls a (meaningless) stiffness measured on about one draw in twenty
+# (2 of 24: w2 seed 3, j1 seed 1), its nominal false-positive rate. T5-no-load is therefore reported as the stiffness test's
+# power (draws caught / draws), never silently counted as caught; the verdict's must-fail control is the deterministic one.
+REQUIRED_CONTROLS = ("T2-friction-x4",)
+# WHY not bench_rotor_m2's own S6 fault (the description as the twin) as a required control (2026-12-12, first w1 draw): the
+# description sits inside the hidden draws, so on a draw near it T2 stays green and the "control" is blind; it is still run and
+# reported (``description_twin``). The pendulum's S6 fault (pendulum_acceptance TwinSource: "the twin of record's friction x4")
+# separates on every draw.
+FRICTION_FAULT = 4.0
+ARCMIN = math.pi / (180.0 * 60.0)
+MOTEUS_KT = 8.27  # moteus: torque constant N.m/A = 8.27 / Kv (rpm/V), rotor side
+
+
+@dataclass(frozen=True)
+class ServoType:
+    """What a board's part type contributes that its board record does not: the description's priors (output side), the hidden
+    plant's draw ranges, the virtual fixture's weighed mass and the replay's output body. Every number says where it is from."""
+
+    name: str
+    prior: Mapping[str, float]
+    draws: Mapping[str, tuple[float, float]]  # absolute ranges, or "_scale" ranges on the prior
+    mass_kg: float
+    mass_radius_m: float
+    replay_output_inertia: float
+    replay_output_friction: float
+    sources: Mapping[str, str]
+
+
+GIM4305 = ServoType(
+    "steadywin-gim4305-10",
+    prior={"inertia_kg_m2": 1.4e-3, "coulomb_nm": 0.05, "viscous_nm_s_rad": 0.005, "drive_gain": 1.0, "backlash_rad": 0.0,
+           "stiffness_nm_rad": math.inf},
+    draws={"inertia_scale": (0.8, 1.25), "coulomb_scale": (0.7, 1.4), "viscous_nm_s_rad": (0.0, 0.01),
+           "output_inertia_kg_m2": (1.0e-4, 3.0e-4), "output_coulomb_nm": (0.002, 0.006), "drive_gain": (0.90, 1.10),
+           "backlash_arcmin": (6.0, 30.0), "stiffness_nm_rad": (30.0, 120.0)},
+    mass_kg=0.5, mass_radius_m=0.10, replay_output_inertia=1.5e-4, replay_output_friction=0.004,
+    sources={
+        "prior": "robotparts steadywin-gim4305-10 sources/estimates.py (2026-11-16): rotor_inertia 0.14 kg.cm2 reflected = 0.0014 "
+                 "kg.m2 at the output, coulomb_friction 0.05 N.m, viscous_friction 0.005 N.m.s/rad (estimates from the rack's units)",
+        "draws": "bench_rotor_m2.draw_truth's ranges (the CAN 16 bench is a 10:1 hobby planetary of this class); viscous up to the "
+                 "estimate's 0.01; backlash 6-30' spans the datasheet's 15' (robotparts sources/steadywin_page.py); stiffness "
+                 "30-120 N.m/rad: NOT published and never measured (robotparts torsional_stiffness note), a hidden draw only",
+        "fixture": "VIRTUAL weighed mass 0.5 kg at 0.10 m (0.49 N.m peak): under the 2 A x Kt current cap (~1.05 N.m) less "
+                   "friction and under the rated 1.0 N.m continuous (bam_fb_v2 w1/hardware.py cap_nm WHY)",
+    })
+
+JMC60_AD60 = ServoType(
+    "jmc-60asm400-5-1024c + stepperonline-ad60-g10-d14",
+    prior={"inertia_kg_m2": 7.1e-3, "coulomb_nm": 0.4, "viscous_nm_s_rad": 0.01, "drive_gain": 1.0, "backlash_rad": 0.0,
+           "stiffness_nm_rad": math.inf},
+    draws={"inertia_scale": (0.8, 1.25), "coulomb_scale": (0.7, 1.4), "viscous_nm_s_rad": (0.0, 0.05),
+           "output_inertia_kg_m2": (5.0e-3, 1.5e-2), "output_coulomb_nm": (0.02, 0.06), "drive_gain": (0.90, 1.10),
+           "backlash_arcmin": (1.5, 6.0), "stiffness_nm_rad": (3.0e3, 1.5e4)},
+    mass_kg=20.0, mass_radius_m=0.04, replay_output_inertia=1.0e-2, replay_output_friction=0.04,
+    sources={
+        "prior": "robotparts: jmc-60asm400-5-1024c rotor_inertia 0.58 kg.cm2 (sources/jmc_drawing.py) + ad60-g10-d14 "
+                 "gearbox_input_inertia 0.13 kg.cm2 (parameters.json, class prior), x 10^2 = 0.0071 kg.m2 at the output; "
+                 "coulomb 0.04 N.m at the motor shaft (sources/estimates.py) x 10 = 0.4 N.m; viscous 0.01 N.m.s/rad (agent: no "
+                 "figure of record)",
+        "draws": "inertia / Coulomb as bench_rotor_m2's scale ranges on the prior; backlash 1.5-6' spans the AD60's datasheet 3' "
+                 "(robotparts stepperonline-ad60-g10-d14 backlash); stiffness 3e3-1.5e4 N.m/rad: NOT published for the AD60, a "
+                 "hidden draw spanning 60 mm 3' helical planetaries (agent: ~1-4 N.m/arcmin class); output body 5e-3-1.5e-2 "
+                 "kg.m2 (flange + fixture arm; keeps the spring mode inside the plant's 0.2 ms step)",
+        "fixture": "VIRTUAL weighed mass 8.0 kg at 0.06 m (4.71 N.m peak): under the AD60's 18 N.m (bam_fb_v2 j1/hardware.py "
+                   "cap_nm) and the composed rated 12.32 N.m continuous. WHY short and heavy (2026-12-12, first draw): 4 kg at "
+                   "0.20 m (0.16 kg.m2) left the board's own kp 200 / kd 4 loop at damping ratio ~0.14, its holds still ringing "
+                   "at the windup fit and its sweeps non-monotonic (T6 36 % off); 0.029 kg.m2 keeps it near 0.3",
+    })
+
+TYPES = {"steadywin-gim4305-10": GIM4305, "jmc-60asm400-5-1024c": JMC60_AD60}
+
+
+@dataclass(frozen=True)
+class Board:
+    """One board on its own record: the config of record (gains, current, ratio, Kv) and its joint's torque cap of record."""
+
+    name: str
+    unit: str
+    can_id: int
+    kp_nm_rad: float
+    kd_nm_s_rad: float
+    ki: float
+    max_current_a: float
+    ratio: float  # rotor turns per output turn
+    kv: float
+    cap_nm: float  # the joint's cap of record (hardware folder settings.cap_nm)
+    servo_type: ServoType
+    sources: Mapping[str, str]
+
+    @property
+    def kt_out_nm_a(self) -> float:
+        return MOTEUS_KT / self.kv * self.ratio
+
+    @property
+    def drive_cap_nm(self) -> float:
+        """The torque the board can command: the cap of record, bounded by its configured current x the torque constant."""
+        return min(self.cap_nm, self.max_current_a * self.kt_out_nm_a)
+
+
+def _git_show(path: str, ref: str = DEV_REF, repo: Path = DEV_PKGS) -> str:
+    return subprocess.run(["git", "-C", str(repo), "show", f"{ref}:{path}"], check=True, capture_output=True, text=True).stdout
+
+
+def dev_commit(ref: str = DEV_REF, repo: Path = DEV_PKGS) -> str:
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", ref], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def board(name: str, *, show=_git_show) -> Board:
+    """``name``'s board from its own record (bam_dev_pkgs origin/main): the moteus config of record and the joint's cap."""
+    unit, component = BOARDS[name]
+    record = json.loads(show(RECORDS[unit]))
+    entry = next(c for c in record["components"] if c["id"] == component)
+    config = entry["moteus_config"]
+    hardware = show(HARDWARE.format(joint=name))
+    cap = re.search(r'settings=\{[^}]*"cap_nm":\s*([0-9.]+)', hardware)
+    can = re.search(r"can_id=(\d+)", hardware)
+    part = next((key for key in TYPES if key in hardware), None)
+    if cap is None or can is None or part is None:
+        raise ValueError(f"{name}: its hardware folder names no cap_nm / can_id / known part type")
+    if int(can.group(1)) != entry["can_id"]:
+        raise ValueError(f"{name}: hardware folder CAN {can.group(1)} != record {entry['can_id']}")
+    ratio = 1.0 / float(config["rotor_to_output_ratio"])
+    two_pi = 2.0 * math.pi
+    return Board(name=name, unit=unit, can_id=int(entry["can_id"]), kp_nm_rad=float(config["kp"]) / two_pi,
+                 kd_nm_s_rad=float(config["kd"]) / two_pi, ki=float(config.get("ki") or 0.0),
+                 max_current_a=float(config["max_current_A"]), ratio=ratio, kv=float(config["Kv"]), cap_nm=float(cap.group(1)),
+                 servo_type=TYPES[part],
+                 sources={"config": f"bam_dev_pkgs {DEV_REF}:{RECORDS[unit]} {component} moteus_config ({config.get('source', '')[:120]})",
+                          "cap_nm": f"bam_dev_pkgs {DEV_REF}:{HARDWARE.format(joint=name)} settings.cap_nm",
+                          "kt": "moteus 8.27 / Kv (the board's own calibration) x the ratio",
+                          "gains": "the board's servo.pid_position kp / kd (N.m/rev, output frame) / 2 pi; ki 0 on every board of record"})
+
+
+# =========================================================================== the recipe, rebound per board
+RECIPE_MODULE = "sim2real.hardware.bench_rotor_m2"
+
+
+def recipe_path() -> Path:
+    spec = importlib.util.find_spec(RECIPE_MODULE)
+    if spec is None or spec.origin is None:
+        raise ImportError(RECIPE_MODULE)
+    return Path(spec.origin)
+
+
+def recipe_sha256() -> str:
+    return hashlib.sha256(recipe_path().read_bytes()).hexdigest()
+
+
+def recipe_for(b: Board) -> ModuleType:
+    """A private copy of bench_rotor_m2 whose description is ``b``'s: its PD gains, drive cap, ratio, the type's priors, draws and
+    the weighed mass. WHY a copy and not a parameter: bench_rotor_m2 reads its description from module constants and is the M2
+    owner's file; a copy per board rebinds them without editing (or racing) the shared code."""
+    if b.ki:
+        raise ValueError(f"{b.name}: ki {b.ki} on record; the recipe's board loop is PD")
+    spec = importlib.util.spec_from_file_location(f"sim2real.hardware._fivebar_unit_s6_{b.name}", recipe_path())
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve their module by name while the copy executes
+    spec.loader.exec_module(module)
+    st = b.servo_type
+    module.DEPLOYMENT = b.unit
+    module.RATIO = b.ratio
+    module.SECTOR_RAD = module.TAU / b.ratio
+    module.KP, module.KD = b.kp_nm_rad, b.kd_nm_s_rad
+    # WHY (2026-12-12, the first five-bar draws): Plant.run binds kp / kd as keyword DEFAULTS when the copy executes, so rebinding
+    # the constants alone left every board on the CAN 16 bench's kp 2 / kd 0.05 (j1's sweeps lagged 2.5 rad). Its defaults are
+    # rebound too, and tests/test_fivebar_unit_s6.py checks the loop a board's plant runs is that board's.
+    run_defaults = dict(module.Plant.run.__kwdefaults__)
+    run_defaults.update(kp=b.kp_nm_rad, kd=b.kd_nm_s_rad)
+    module.Plant.run.__kwdefaults__ = run_defaults
+    module.CAP_NM = b.drive_cap_nm
+    module.PRIOR = dict(st.prior)
+    module.MASS_KG, module.MASS_RADIUS_M = st.mass_kg, st.mass_radius_m
+    module.REPLAY_OUTPUT_INERTIA, module.REPLAY_OUTPUT_FRICTION = st.replay_output_inertia, st.replay_output_friction
+    module.ALLOCATION_MRAD = None  # S6 reads no stop allocation (T4 is not a unit gate)
+    draws = st.draws
+
+    def draw_truth(seed: int):
+        rng = np.random.default_rng(20_000 + 97 * b.can_id + seed)
+        return module.Truth(
+            inertia_kg_m2=st.prior["inertia_kg_m2"] * rng.uniform(*draws["inertia_scale"]),
+            output_inertia_kg_m2=rng.uniform(*draws["output_inertia_kg_m2"]),
+            coulomb_nm=st.prior["coulomb_nm"] * rng.uniform(*draws["coulomb_scale"]),
+            viscous_nm_s_rad=rng.uniform(*draws["viscous_nm_s_rad"]),
+            output_coulomb_nm=rng.uniform(*draws["output_coulomb_nm"]), drive_gain=rng.uniform(*draws["drive_gain"]),
+            backlash_rad=rng.uniform(*draws["backlash_arcmin"]) * ARCMIN, stiffness_nm_rad=rng.uniform(*draws["stiffness_nm_rad"]),
+            encoder_origin_rad=rng.uniform(0.0, module.TAU))
+
+    module.draw_truth = draw_truth
+    return module
+
+
+def _no_load_plant(module: ModuleType):
+    """The weighed mass absent: the plant ignores mass_on, while the procedure still computes the load it assumes."""
+
+    class NoLoad(module.Plant):
+        @property
+        def mass_on(self) -> bool:
+            return False
+
+        @mass_on.setter
+        def mass_on(self, value: bool) -> None:
+            pass
+
+    return NoLoad
+
+
+def _unit_gates(result: Mapping[str, Any]) -> dict[str, str]:
+    return {gid: gate["status"] for gid, gate in result["unit_gates"].items()}
+
+
+def run_seed(name: str, seed: int, *, controls: Iterable[str] = CONTROLS, show=_git_show) -> dict[str, Any]:
+    """One hidden draw of ``name``: the nominal S6 and each control's S6 on the same draw (a control's verdict: caught or not)."""
+    b = board(name, show=show)
+    module = recipe_for(b)
+    truth = module.draw_truth(seed)
+    started = time.time()
+    nominal = module.unit_twin(truth, seed)
+    out = {"board": name, "seed": seed, "truth": dataclasses.asdict(truth), "status": nominal["status"],
+           "unit_gates": nominal["unit_gates"], "facts": nominal["facts"], "truth_check": nominal["truth_check"],
+           "t5": {k: nominal["t5"][k] for k in ("ratio_verified", "gap_ci_half_arcmin", "stiffness_measured", "stiffness_nm_rad",
+                                                 "stiffness_ci95_nm_rad", "stiffness_holds", "backlash_rad")},
+           "t6": {"drive_gain_error_pct": nominal["t6"]["drive_gain_error_pct"], "raw_error_pct": nominal["t6"]["raw"]["rack_error_pct"],
+                  "written_torque_scale": nominal["t6"]["written_torque_scale"]},
+           "controls": {}}
+    described = module.unit_twin(truth, seed, faults=("S6",))
+    out["description_twin"] = {"unit_gates": _unit_gates(described), "note": "bench_rotor_m2's S6 fault (the description as the "
+                               "twin): informational, not a required control (see CONTROLS' WHY)"}
+    for control in controls:
+        if control == "T2-friction-x4":
+            from ..cards.servo_gates import SERVO  # noqa: PLC0415
+            from ..metrics.servo_gates import evaluate  # noqa: PLC0415
+
+            scale = nominal["t6"]["written_torque_scale"]
+            targets, observed = module.repeat_held_out_tape(truth, seed, scale, repeats=40)
+            twin = module.TwinParams(**{**nominal["twin"], "coulomb_nm": nominal["twin"]["coulomb_nm"] * FRICTION_FAULT})
+            score = module.replay_score(module.twin_replay(twin, targets, torque_scale=twin.drive_gain), observed)
+            t2 = next(g for g in evaluate({"floor": score["floor"], "twin_mrad": score["twin_mrad"]}, SERVO, allocation_mrad=None)
+                      if g.id == "T2")
+            out["controls"][control] = {"drives": [name], "caught": t2.status == "fail", "expect": "T2 fails", "T2": t2.status,
+                                        "x_floor": t2.value,
+                                        "injected": f"the identified twin of record's Coulomb friction x{FRICTION_FAULT:g} "
+                                                    "(pendulum_acceptance's S6 fault), replayed on the same 40 held-out repeats"}
+        elif control == "T5-no-load":
+            real_plant = module.Plant
+            module.Plant = _no_load_plant(module)
+            try:
+                t5 = module.measure_t5(truth, seed, nominal["t6"]["written_torque_scale"])
+            finally:
+                module.Plant = real_plant
+            facts = {**nominal["facts"], "encoder_blind": {"ratio_verified": t5["ratio_verified"],
+                                                            "gap_ci_half_arcmin": t5["gap_ci_half_arcmin"],
+                                                            "stiffness_measured": t5["stiffness_measured"]}}
+            from ..cards.servo_gates import SERVO  # noqa: PLC0415
+            from ..metrics.servo_gates import evaluate  # noqa: PLC0415
+
+            t5_gate = next(g for g in evaluate(facts, SERVO, allocation_mrad=None) if g.id == "T5")
+            out["controls"][control] = {"drives": [name], "caught": t5_gate.status != "pass", "expect": "T5 does not pass",
+                                        "T5": t5_gate.status, "detail": t5_gate.detail, "stiffness_measured": t5["stiffness_measured"],
+                                        "stiffness_nm_rad": t5["stiffness_nm_rad"], "stiffness_ci95_nm_rad": t5["stiffness_ci95_nm_rad"],
+                                        "injected": "the weighed mass absent from the plant during the windup holds; the procedure "
+                                                    "still computes the load it assumes (no torque input)"}
+        else:
+            raise ValueError(f"unknown control {control!r}; known: {CONTROLS}")
+    out["took_s"] = round(time.time() - started, 1)
+    return out
+
+
+def _run(args: tuple[str, int]) -> dict[str, Any]:
+    return run_seed(*args)
+
+
+def board_answer(name: str, rows: Sequence[Mapping[str, Any]], b: Board) -> dict[str, Any]:
+    """A board's S6 over its draws: pass only when every draw passes AND every REQUIRED control is caught on every draw; the
+    no-load stiffness control is reported as caught draws / draws (see REQUIRED_CONTROLS' WHY)."""
+    if not rows:
+        raise ValueError(f"{name}: no draws (a verdict over zero plants would pass vacuously)")
+    statuses = [r["status"] for r in rows]
+    blind = sorted({c for r in rows for c, v in r["controls"].items() if not v["caught"] and c in REQUIRED_CONTROLS})
+    missing = [c for c in REQUIRED_CONTROLS if any(c not in r["controls"] for r in rows)]
+    power = {c: {"caught_draws": sum(bool(r["controls"][c]["caught"]) for r in rows if c in r["controls"]),
+                 "draws": sum(c in r["controls"] for r in rows),
+                 "missed": [{"seed": r["seed"], **{k: r["controls"][c].get(k) for k in ("T5", "stiffness_nm_rad", "stiffness_ci95_nm_rad")}}
+                            for r in rows if c in r["controls"] and not r["controls"][c]["caught"]]}
+             for c in CONTROLS}
+    status = "pass" if all(s == "pass" for s in statuses) else "fail"
+    if status == "pass" and (blind or missing):
+        status = "fail"  # a control that stayed green: the gate could not have gone red
+    stiffness = [r["truth_check"]["stiffness_nm_rad"] for r in rows]
+    return {"board": name, "unit": b.unit, "can_id": b.can_id, "status": status, "seeds": [r["seed"] for r in rows],
+            "per_seed": {str(r["seed"]): {"status": r["status"], **_unit_gates(r), "controls": {c: v["caught"] for c, v in r["controls"].items()}}
+                         for r in rows},
+            "controls_not_caught": blind, "control_power": power,
+            "stiffness_truth": {"planted_inside_ci": sum(bool(s["planted_inside_ci"]) for s in stiffness), "draws": len(stiffness),
+                                "max_abs_error_pct": max(abs(s["error_pct"]) for s in stiffness)},
+            "board_of_record": {"kp_nm_rad": b.kp_nm_rad, "kd_nm_s_rad": b.kd_nm_s_rad, "max_current_A": b.max_current_a,
+                                "ratio": b.ratio, "kv": b.kv, "kt_out_nm_a": b.kt_out_nm_a, "cap_nm": b.cap_nm,
+                                "drive_cap_nm": b.drive_cap_nm, "type": b.servo_type.name},
+            "sources": {**b.sources, **b.servo_type.sources}, "rows": list(rows)}
+
+
+def measure(names: Sequence[str], seeds: Sequence[int] = SEEDS, *, workers: int = 6) -> dict[str, dict[str, Any]]:
+    jobs = [(name, seed) for name in names for seed in seeds]
+    with ProcessPoolExecutor(max_workers=max(1, min(workers, len(jobs)))) as pool:
+        rows = list(pool.map(_run, jobs))
+    return {name: board_answer(name, [r for r in rows if r["board"] == name], board(name)) for name in names}
+
+
+def s6_answer(boards: Mapping[str, Mapping[str, Any]], drives: Sequence[str], *, receipt: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """robot_skills' RunGate answer for S6 over ``drives``: pass only when every drive's board passes with its controls caught;
+    ``measured_drives`` and ``controls`` per drive are what robot_skills' slot_credit reads."""
+    missing = [d for d in drives if d not in boards]
+    statuses = [boards[d]["status"] for d in drives if d in boards]
+    status = "not_run" if missing else ("pass" if all(s == "pass" for s in statuses) else "fail")
+    controls = {f"{d}:{c}": {"drives": [d], "caught": all(row["controls"][c]["caught"] for row in boards[d]["rows"]),
+                             "caught_draws": boards[d]["control_power"][c]["caught_draws"], "draws": boards[d]["control_power"][c]["draws"],
+                             "required": c in REQUIRED_CONTROLS, "seeds": boards[d]["seeds"]}
+                for d in drives if d in boards for c in CONTROLS}
+    measurements = [{"name": f"{d} S6 (T1 T2 T5 T6 over {len(boards[d]['seeds'])} hidden draws, controls caught)",
+                     "value": boards[d]["status"] == "pass", "outcome": "pass" if boards[d]["status"] == "pass" else "fail"}
+                    for d in drives if d in boards]
+    evidence = {
+        "receipt_schema": SCHEMA,
+        "recipe": f"{RECIPE_MODULE} (sha256 {((receipt or {}).get('recipe_sha256') or recipe_sha256())[:12]}), rebound per board",
+        **({"receipt": receipt["path"], "receipt_stamp": receipt["stamp"], "dev_pkgs_commit": receipt["dev_pkgs_commit"],
+            "sim2real_commit": receipt.get("sim2real_commit")} if receipt else {}),
+        "provisional": True, "simulated": True, "measured_drives": [d for d in drives if d in boards], "controls": controls,
+        "boards": {d: {k: v for k, v in boards[d].items() if k != "rows"} for d in drives if d in boards},
+        "stiffness": "real: fit_windup regresses encoder-minus-camera twist on a weighed mass's load m g r sin(q) (24 loaded holds "
+                     "per draw); scored against each draw's planted stiffness (boards.*.stiffness_truth). Its power: with the mass "
+                     "absent and the load still assumed (T5-no-load) the 95 % CI test still reads 'measured' on ~5 % of draws "
+                     "(controls *:T5-no-load caught_draws / draws)",
+        "disclosure": ("Simulation only, provisional: hidden two-inertia plants drawn per seed around each board's own record; the "
+                       "output camera and weighed mass are virtual fixtures; no real five-bar tape is scored. It cannot show the real "
+                       "gearbox behaves like this plant."),
+    }
+    if missing:
+        evidence["reason"] = f"no unit-twin S6 measured for {missing}"
+    return {"status": status, "evidence": evidence, "measurements": measurements}
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, (np.floating, np.integer)):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, np.bool_):
+        return bool(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    raise TypeError(type(value))
+
+
+RECEIPTS = Path("/archive/datasets/bam_rig/servo_m2_sim/fivebar-unit-s6")
+
+
+def _sim2real_commit() -> str | None:
+    try:
+        return subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "HEAD"], check=True,
+                              capture_output=True, text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def save_receipt(boards: Mapping[str, Mapping[str, Any]], seeds: Sequence[int], root: Path = RECEIPTS) -> Path:
+    """Every board's draws, controls and truth check in one versioned file (never overwritten); the gate answers are read from it."""
+    stamp = time.strftime("%Y-%m-%dT%H-%M-%S", time.gmtime()) + f".{int(time.time() * 1e6) % 1_000_000:06d}Z"
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / f"{stamp}.json"
+    payload = {"schema": SCHEMA, "stamp": stamp, "path": str(path), "mode": "twin", "provisional": True, "seeds": list(seeds),
+               "dev_pkgs_commit": dev_commit(), "recipe_sha256": recipe_sha256(), "sim2real_commit": _sim2real_commit(),
+               "boards": dict(boards)}
+    path.write_text(json.dumps(payload, indent=1, default=_plain) + "\n")
+    return path
+
+
+def answer_from(receipt_path: Path, drives: Sequence[str]) -> dict[str, Any]:
+    receipt = json.loads(Path(receipt_path).read_text())
+    if receipt.get("schema") != SCHEMA:
+        raise ValueError(f"{receipt_path}: not a {SCHEMA} receipt")
+    return s6_answer(receipt["boards"], drives, receipt=receipt)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    one = sub.add_parser("board", help="one board's S6 over hidden draws, with its controls (prints, saves nothing)")
+    one.add_argument("name", choices=sorted(BOARDS))
+    run = sub.add_parser("run", help="measure boards and save one versioned receipt under RECEIPTS; prints its path")
+    run.add_argument("names", nargs="*", choices=sorted(BOARDS), default=sorted(BOARDS))
+    for p in (one, run):
+        p.add_argument("--seeds", type=lambda text: [int(x) for x in text.split(",")], default=list(SEEDS))
+        p.add_argument("--workers", type=int, default=6)
+    run.add_argument("--receipts", type=Path, default=RECEIPTS)
+    ans = sub.add_parser("answer", help="the RunGate answer for S6 over a unit's or named drives, read from a saved receipt")
+    ans.add_argument("receipt", type=Path)
+    ans.add_argument("drives", nargs="+", help="a unit (bam-fb-arm, fivebar-bench) or board names")
+    args = parser.parse_args(argv)
+    if args.command == "answer":
+        drives = [d for item in args.drives for d in (UNITS.get(item) or (item,))]
+        print(json.dumps(answer_from(args.receipt, drives), default=_plain))
+        return 0
+    names = [args.name] if args.command == "board" else list(args.names)
+    boards = measure(names, args.seeds, workers=args.workers)
+    if args.command == "board":
+        print(json.dumps({k: v for k, v in boards[args.name].items() if k != "rows"}, default=_plain))
+        return 0
+    print(save_receipt(boards, args.seeds, args.receipts))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
