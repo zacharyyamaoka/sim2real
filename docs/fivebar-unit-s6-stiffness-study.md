@@ -1,4 +1,4 @@
-# Five-bar unit twin: gear-stiffness study (not gate evidence)
+# Five-bar unit twin: gear-stiffness and drive-gain study (not gate evidence)
 
 **Verdict.** On the twin, the CAN 16 bench rotor's windup procedure (`gear_windup.fit_windup`: twist = encoder minus output
 camera, regressed on a weighed mass's load `m g r sin q`) recovers a planted gear stiffness on the five-bar's boards in
@@ -36,7 +36,22 @@ Fixtures used here: 0.5 kg at 0.10 m on the wrists and claw; 20 kg at 0.04 m on 
 published (robotparts: GIM4305-10 `torsional_stiffness` "not published", and none on record for the AD60), so the planted
 ranges are hidden draws only, not claims about the real gearboxes.
 
-## Caveat that still applies to the gates
+## T6 (drive gain), also a study since 2026-12-12
 
-T6 (drive gain) in this recipe also uses the virtual weighed mass, as bench_rotor_m2 does. The ruling scoped only T5, so
-T6 is kept. The same real-cell question applies to it.
+T6 scales a known-mass torque through the same **virtual** weighed mass, so it also reads **not_run** ("no load fixture on the
+real cell"), per the coordinator's 2026-12-12 follow-up. S6 stays partial on T1 / T2 plus the friction control. The numbers
+below come from receipt `2026-12-12T07-02-30.315303Z.json`, 8 draws per board, with the planted drive gain 0.90-1.10:
+
+| board | raw drive-gain error, max | after the written torque scale, max |
+|---|---|---|
+| w1 | 11.1 % | 0.13 % |
+| w2 | 8.7 % | 0.17 % |
+| w3 | 7.3 % | 0.28 % |
+| j1 | 6.7 % | 0.06 % |
+| j2 | 10.8 % | 0.08 % |
+| c1 | 7.6 % | 0.06 % |
+| claw | 7.2 % | 0.17 % |
+
+Note: T1 / T2's held-out replays run with the torque scale this T6 calibration wrote, as bench_rotor_m2 does. Inconsistency,
+left to its owners: the CAN 16 bench recipe (`bench_rotor_m2`) still credits T5 and T6 through its own virtual camera and
+weighed mass.
