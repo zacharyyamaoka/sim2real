@@ -132,21 +132,6 @@ def test_the_real_cells_have_no_output_observation_or_load_fixture_so_t5_is_not_
     assert s6.s6_status({**gates, "T1": {"status": "not_run"}}) == "fail"  # only T5 / T6 may be excused
 
 
-@pytest.mark.skipif(importlib.util.find_spec("bam_rack_twin") is None, reason="needs bam_rack_twin (drive_gain, backlash)")
-def test_one_wrist_draw_end_to_end_is_partial_with_its_friction_control_caught_and_stiffness_kept_as_a_study():
-    row = s6.run_seed("w1", 0, show=fake_show)
-    assert row["status"] == "partial", row["unit_gates"]
-    assert row["unit_gates"]["T5"]["status"] == "not_run" and row["unit_gates"]["T2"]["status"] == "pass"
-    assert row["unit_gates"]["T6"]["status"] == "not_run" and abs(row["t6_study"]["drive_gain_error_pct"]) < 5.0
-    assert row["torque_scale"]["used"] == 1.0 and row["torque_scale"]["virtual_mass"] != 1.0
-    assert row["twin_inputs"]["backlash_arcmin"] == 15.0 and row["twin_inputs"]["stiffness_nm_rad"] == 1.0e3
-    assert row["virtual_calibration_study"]["unit_gates"]["T2"]["status"] == "pass"
-    assert list(row["controls"]) == ["T2-friction-x4"] and row["controls"]["T2-friction-x4"]["caught"]
-    study = row["stiffness_study"]
-    assert study["T5-no-load"]["caught"] and study["truth_check"]["planted_inside_ci"]
-    assert abs(study["truth_check"]["error_pct"]) < 10.0
-
-
 def test_a_saved_receipt_answers_each_unit_without_measuring_again(tmp_path, monkeypatch):
     monkeypatch.setattr(s6, "dev_commit", lambda *a, **k: "abc123")
     w1 = s6.board("w1", show=fake_show)
@@ -159,38 +144,61 @@ def test_a_saved_receipt_answers_each_unit_without_measuring_again(tmp_path, mon
     assert s6.save_receipt(boards, [0], tmp_path) != path  # versioned, never overwritten
 
 
-def test_t1_t2_run_on_the_boards_nominal_kt_never_on_the_virtual_mass_calibration():
-    """The coordinator (2026-12-12): T1 / T2's replays may use only the torque scale the real cell can know without a load
-    fixture: the board's own Kt (8.27 / Kv, written by its calibration), i.e. scale 1.0; the virtual-mass fit is a study."""
+def test_only_the_verified_boards_get_the_encoder_only_estimator_and_a_board_without_it_reads_not_run():
+    """The coordinator (2026-12-12): the peer's encoder-only estimator is verified on j1 / j2 / c1 only; the wrists (and the claw)
+    are not extrapolated to: T1 / T2 not_run there, and with T5 / T6 not_run too S6 has nothing measured: not_run."""
+    assert s6.ENCODER_ONLY_BOARDS == ("j1", "j2", "c1")
+    gates = s6.not_run_unit_gates("w1")
+    assert {g: v["status"] for g, v in gates.items()} == {"T1": "not_run", "T2": "not_run", "T5": "not_run", "T6": "not_run"}
+    assert gates["T2"]["detail"] == s6.NO_ESTIMATOR and s6.s6_status(gates) == "not_run"
+
+
+def test_a_board_with_not_run_draws_is_not_run_and_a_mixed_unit_is_partial_naming_the_unmeasured_drives():
+    w1 = s6.board("w1", show=fake_show)
+    idle = {**_row("w1", 0, "partial"), "status": "not_run", "controls": {}}
+    assert s6.board_answer("w1", [idle, {**idle, "seed": 1}], w1)["status"] == "not_run"
+    boards = {"j1": {**s6.board_answer("j1", [_row("j1", 0, "partial")], w1), "board": "j1"},
+              "w1": {**s6.board_answer("w1", [idle], w1), "board": "w1"}}
+    assert s6.s6_answer({"w1": boards["w1"]}, ("w1",))["status"] == "not_run"
+    mixed = s6.s6_answer(boards, ("j1", "w1"))
+    assert mixed["status"] == "partial" and mixed["evidence"]["measured_drives"] == ["j1"]
+    assert mixed["evidence"]["unmeasured_drives"] == ["w1"]
+
+
+def test_the_estimator_resets_the_output_inertia_before_identify_and_replays_on_the_selected_one():
+    """Integration rule: per draw, the module-private REPLAY_OUTPUT_INERTIA is reset before identify(), then set to the selected
+    output before both the replay and the negative control."""
     from types import SimpleNamespace
 
-    calls = []
+    j2 = s6.board("j2", show=fake_show)
+    seen = {}
 
-    def measure_t6(truth, seed, *, correct=True):
-        calls.append((truth, seed, correct))
-        return {"written_torque_scale": 1.07, "drive_gain_error_pct": 0.1, "raw": {"rack_error_pct": 7.0}}
+    def identify(runs, gain):
+        seen["identify"] = module.REPLAY_OUTPUT_INERTIA
+        return SimpleNamespace(inertia_kg_m2=0.02, coulomb_nm=0.4), {}
 
-    module = SimpleNamespace(measure_t6=measure_t6)
-    s6.use_nominal_kt(module)
-    t6 = module.measure_t6("truth", 3)
-    assert t6["written_torque_scale"] == s6.NOMINAL_TORQUE_SCALE == 1.0
-    assert t6["virtual_mass_torque_scale"] == 1.07 and t6["drive_gain_error_pct"] == 0.1 and calls == [("truth", 3, True)]
+    def twin_replay(params, targets, **kw):
+        seen.setdefault("replays", set()).add(module.REPLAY_OUTPUT_INERTIA)
+        return targets * (1.0 if params.stiffness_nm_rad == 6000 and params.backlash_rad == 0 else 2.0)
+
+    module = SimpleNamespace(REPLAY_OUTPUT_INERTIA=123.0, identify=identify, twin_replay=twin_replay)
+    import numpy as np
+    runs = [{"q_target": np.ones(4), "q": np.ones(4)}]
+    s6_params = s6.encoder_only_estimate(module, j2, runs, replace=lambda p, **kw: SimpleNamespace(**{**vars(p), **kw}))
+    assert seen["identify"] == j2.servo_type.replay_output_inertia
+    assert s6_params["stiffness_nm_rad"] == 6000 and s6_params["gap_arcmin"] == 0
+    assert module.REPLAY_OUTPUT_INERTIA == s6_params["output_inertia_kg_m2"]  # left set for the replay and the control
+    assert s6_params["predictive_only"] is True
 
 
-def test_t1_t2_use_no_t5_fixture_output_only_the_datasheet_gap_and_the_recipes_unmeasured_stiffness():
-    """The coordinator (2026-12-12): T1 / T2 may consume no fixture-derived input. T5's windup (gap, stiffness) went through the
-    virtual camera and weighed mass, so the twin's gap is the part's DATASHEET backlash (cited) and its stiffness the recipe's
-    own 'not measured' default; the windup's values stay a study."""
-    from types import SimpleNamespace
-
-    def measure_t5(truth, seed, torque_scale):
-        return {"backlash_rad": 0.004, "stiffness_measured": True, "stiffness_nm_rad": 77.0, "ratio_verified": True}
-
-    w1, j2 = s6.board("w1", show=fake_show), s6.board("j2", show=fake_show)
-    assert w1.servo_type.datasheet_backlash_arcmin == 15.0 and j2.servo_type.datasheet_backlash_arcmin == 3.0
-    assert "steadywin_page" in w1.servo_type.sources["datasheet_backlash"]
-    module = SimpleNamespace(measure_t5=measure_t5)
-    s6.use_fixture_free_t5(module, w1)
-    t5 = module.measure_t5("truth", 0, 1.0)
-    assert t5["backlash_rad"] == pytest.approx(15.0 * s6.ARCMIN) and t5["stiffness_measured"] is False
-    assert t5["stiffness_nm_rad"] is None and t5["virtual_windup"]["stiffness_nm_rad"] == 77.0
+@pytest.mark.skipif(importlib.util.find_spec("bam_rack_twin") is None, reason="needs bam_rack_twin (drive_gain, backlash)")
+def test_j2_draw_0_on_the_board_only_reference_matches_the_peers_cross_check():
+    """Independent oracle: the peer's board-zero-encoder-j2-0.json, j2 seed 0: board ratio 0.7305, friction x4 58.23."""
+    row = s6.run_seed("j2", 0, show=fake_show)
+    assert row["status"] == "partial", row["unit_gates"]
+    assert row["unit_gates"]["T1"]["status"] == "pass" and row["unit_gates"]["T2"]["status"] == "pass"
+    assert row["unit_gates"]["T2"]["value"] == pytest.approx(0.7305, abs=0.01)
+    assert row["unit_gates"]["T5"]["status"] == "not_run" and row["unit_gates"]["T6"]["status"] == "not_run"
+    control = row["controls"]["T2-friction-x4"]
+    assert control["caught"] and control["x_floor"] == pytest.approx(58.23, rel=0.02) and control["reference"] == "board-only"
+    assert row["predictive_parameters"]["predictive_only"] and "stiffness_study" in row
