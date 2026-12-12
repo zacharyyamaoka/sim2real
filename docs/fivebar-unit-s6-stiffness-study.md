@@ -110,3 +110,25 @@ on its board's raw start, with no camera. Receipt `2026-12-12T07-31-53.292541Z.j
 The gap, stiffness and output share it selects are **predictive parameters, never a measured stiffness**. 9 of these 24 fits
 pick the grid's top, 12000 N.m/rad. So T5 stays not_run. The estimator is verified on j1 / j2 / c1 only. On w1 / w2 / w3 and
 the claw, T1 / T2 read not_run and so does S6, because nothing fixture-free is measured there yet.
+
+## The wrists and the claw: GIM relative-encoder estimator (2026-12-12, sim2real `e31a264`)
+
+w1 / w2 / w3 and the claw use the peer's GIM relative-encoder estimator (`gim_encoder_fit.py` sha256 85113304..., called as
+in `verify_helper.py`). It fits on three multisine tapes plus a 6 s command-reversal tape, board-relative start, at nominal
+Kt, with a grid over output share / gap / stiffness and then a bounded least-squares refinement. Its parameters are
+predictive only. Every drive now runs seeds 0-13. Board-only reference, limit 1.5x, receipt
+`2026-12-12T07-43-02.265495Z.json`:
+
+| drive | T2 pass | worst | friction x4 caught (lowest) | against the peer |
+|---|---|---|---|---|
+| j1 | 14/14 | 0.932 (s1) | 14/14 (53.6x) | identical, 14/14 |
+| j2 | 14/14 | 0.801 (s10) | 14/14 (58.2x) | identical on 0-7; 8-13 new here |
+| c1 | 14/14 | 0.909 (s11) | 14/14 (48.4x) | identical on 0-7; 8-13 new here |
+| w1 | 14/14 | 1.452 (s12) | 14/14 (50.7x) | identical, 14/14 |
+| w2 | 14/14 | 1.495 (s8) | 14/14 (51.2x) | identical, 14/14 |
+| w3 | **13/14** | **1.936 (s8) FAIL** | 14/14 (49.3x) | identical, 14/14 |
+| claw | **13/14** | **1.513 (s3) FAIL** | 14/14 (50.3x) | identical, 14/14 |
+
+Both failures are kept, and not chased here: the peer's user is on them. A board with a failing draw fails, so w3 fails the
+pilot's `arm` slot. The claw is in no pilot slot but is in North Shore's seven-drive arm, so it fails that arm's S6.
+w1 and w2 pass with little margin (1.452, 1.495).
