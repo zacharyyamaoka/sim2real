@@ -193,6 +193,11 @@ def t7_current_limited(envelope: Mapping[str, Any], targets: ServoTargets) -> Ga
     return _gate("T7", "envelope", status, error, f"current-limited top speed within {speed_pct}%, the current limit reproduced", detail, out, speed_pct)
 
 
+# WHY draft (2026-12-11): how far a twin's gear stiffness may sit from the measured one outside its CI: the 6 % that
+# test_gear_windup allows a planted MuJoCo gear, whose soft mesh limit makes the effective spring differ from the nominal.
+TWIN_STIFFNESS_MATCH_REL = 0.06
+
+
 def evaluate(facts: Mapping[str, Any], targets: ServoTargets, *, allocation_mrad: float | None) -> list[Gate]:
     """T1-T11 for one station: ``facts`` as the rack collects them (bam_rack_twin.acceptance.collect / facts_from_metrics), ``targets`` the
     cards' (sim2real.cards.servo_gates.SERVO), ``allocation_mrad`` the joint's share of the 5 mm tool gate (T4; None: no allocation, T4 not run)."""
@@ -283,10 +288,14 @@ def evaluate(facts: Mapping[str, Any], targets: ServoTargets, *, allocation_mrad
         }
         status = "pass" if all(parts.values()) else ("partial" if any(parts.values()) or blind.get("gap_ci_half_arcmin") else "fail")
         detail = ", ".join(f"{name} {'ok' if ok else 'missing'}" for name, ok in parts.items())
-        # WHY (2026-12-11): a twin that carries a gear stiffness must hold it inside the measured CI; a measured spring that
-        # excludes the twin's is a wrong twin, not a missing number.
+        # WHY (2026-12-11): a twin that carries a gear stiffness must agree with the measured one; a measured spring that
+        # excludes the twin's is a wrong twin, not a missing number. Agree = inside the measured CI or within
+        # TWIN_STIFFNESS_MATCH_REL of it (a noise-free twin's CI is far tighter than its soft mesh limit is linear).
         claimed, ci = blind.get("twin_stiffness_nm_rad"), blind.get("stiffness_ci95_nm_rad")
-        if claimed is not None and parts["stiffness"] and ci and not (ci[0] <= claimed <= ci[1]):
+        measured_k = blind.get("stiffness_nm_rad")
+        agrees = bool(ci and ci[0] <= (claimed or 0.0) <= ci[1]) or (
+            claimed is not None and measured_k is not None and abs(claimed - measured_k) <= TWIN_STIFFNESS_MATCH_REL * measured_k)
+        if claimed is not None and parts["stiffness"] and ci and not agrees:
             status = "fail"
             detail += f"; the twin's stiffness {claimed:g} N.m/rad is outside the measured CI [{ci[0]:.4g}, {ci[1]:.4g}]"
         gates.append(_gate("T5", "encoder-blind terms", status, blind.get("gap_ci_half_arcmin"), f"ratio, gap CI half <= {gap_ci}', stiffness",
