@@ -178,13 +178,16 @@ def load_plays_uncached(st: Any, root: Path = DATA_ROOT, rounds: Iterable[int] =
             session = json.loads(session_path.read_text())
             base = session_path.parent
             for step in session.get("steps", []):
-                if step.get("kind") not in ("samples", "samples_multi") or not step.get("files"):
-                    continue
                 can_ids = [str(c) for c in (step.get("can_ids") or [step.get("can_id")])]
-                if cid not in can_ids:
-                    continue
                 schedule = step.get("schedule") or {}
                 split = schedule.get("split")
+                if step.get("kind") not in ("samples", "samples_multi") or not step.get("files"):
+                    if split in ("repeat", "held_out") and (cid in can_ids or f"can{cid}_" in str(schedule.get("trajectory", ""))):
+                        # round 1's waypoints plays: the board's own trajectory, no per-tick command or feed-forward on record
+                        skip(f"a {step.get('kind')} play: no per-tick command on record to replay")
+                    continue
+                if cid not in can_ids:
+                    continue
                 if split not in ("repeat", "held_out"):
                     skip("not a ladder play (no repeat / held_out split)")
                     continue
