@@ -21,8 +21,9 @@ camera per joint or a weighed load fixture (REAL_CELL_FIXTURES). The recipe stil
 (twist encoder - camera against a weighed mass's load); that is kept as a STUDY in every row (``stiffness_study``) and in
 docs/fivebar-unit-s6-stiffness-study.md, never as gate evidence. T6 (known-mass drive gain) uses the same virtual weighed mass,
 so it reads not_run too (NO_REAL_T6) and its numbers live in each row's ``t6_study``. T1 / T2 (identification and held-out
-replays) run on the board's nominal Kt (NOMINAL_TORQUE_SCALE), never the virtual-mass torque scale; the latter's T1 / T2 are
-kept as ``virtual_calibration_study``.
+replays) run on the board's nominal Kt (NOMINAL_TORQUE_SCALE), the part's datasheet backlash and the recipe's unmeasured
+stiffness default, never a fixture-derived input (use_fixture_free_t5); the virtual-fixture run's T1 / T2 are kept as
+``virtual_calibration_study``.
 
 The must-fail control, per board, every seed, on that board's own drive (robot_skills slot_credit: a slot is credited only with
 a caught control on one of its drives):
@@ -158,6 +159,7 @@ class ServoType:
     replay_output_inertia: float
     replay_output_friction: float
     sources: Mapping[str, str]
+    datasheet_backlash_arcmin: float = math.nan  # the part's published gap: T1 / T2's twin gap (no fixture needed)
 
 
 GIM4305 = ServoType(
@@ -167,8 +169,10 @@ GIM4305 = ServoType(
     draws={"inertia_scale": (0.8, 1.25), "coulomb_scale": (0.7, 1.4), "viscous_nm_s_rad": (0.0, 0.01),
            "output_inertia_kg_m2": (1.0e-4, 3.0e-4), "output_coulomb_nm": (0.002, 0.006), "drive_gain": (0.90, 1.10),
            "backlash_arcmin": (6.0, 30.0), "stiffness_nm_rad": (30.0, 120.0)},
-    mass_kg=0.5, mass_radius_m=0.10, replay_output_inertia=1.5e-4, replay_output_friction=0.004,
+    mass_kg=0.5, mass_radius_m=0.10, replay_output_inertia=1.5e-4, replay_output_friction=0.004, datasheet_backlash_arcmin=15.0,
     sources={
+        "datasheet_backlash": "15 arcmin: robotparts steadywin-gim4305-10 sources/steadywin_page.py backlash "
+                              "('减速器齿轮背隙(Reducer Gear Backlash)')",
         "prior": "robotparts steadywin-gim4305-10 sources/estimates.py (2026-11-16): rotor_inertia 0.14 kg.cm2 reflected = 0.0014 "
                  "kg.m2 at the output, coulomb_friction 0.05 N.m, viscous_friction 0.005 N.m.s/rad (estimates from the rack's units)",
         "draws": "bench_rotor_m2.draw_truth's ranges (the CAN 16 bench is a 10:1 hobby planetary of this class); viscous up to the "
@@ -185,8 +189,10 @@ JMC60_AD60 = ServoType(
     draws={"inertia_scale": (0.8, 1.25), "coulomb_scale": (0.7, 1.4), "viscous_nm_s_rad": (0.0, 0.05),
            "output_inertia_kg_m2": (5.0e-3, 1.5e-2), "output_coulomb_nm": (0.02, 0.06), "drive_gain": (0.90, 1.10),
            "backlash_arcmin": (1.5, 6.0), "stiffness_nm_rad": (3.0e3, 1.5e4)},
-    mass_kg=20.0, mass_radius_m=0.04, replay_output_inertia=1.0e-2, replay_output_friction=0.04,
+    mass_kg=20.0, mass_radius_m=0.04, replay_output_inertia=1.0e-2, replay_output_friction=0.04, datasheet_backlash_arcmin=3.0,
     sources={
+        "datasheet_backlash": "3 arcmin: robotparts stepperonline-ad60-g10-d14 parameters.json backlash ('BACKLASH@NO-LOAD(arcmin)', "
+                              "sources/stepperonline_datasheet.py)",
         "prior": "robotparts: jmc-60asm400-5-1024c rotor_inertia 0.58 kg.cm2 (sources/jmc_drawing.py) + ad60-g10-d14 "
                  "gearbox_input_inertia 0.13 kg.cm2 (parameters.json, class prior), x 10^2 = 0.0071 kg.m2 at the output; "
                  "coulomb 0.04 N.m at the motor shaft (sources/estimates.py) x 10 = 0.4 N.m; viscous 0.01 N.m.s/rad (agent: no "
@@ -359,6 +365,21 @@ def use_nominal_kt(module) -> None:
     module.measure_t6 = measure_t6
 
 
+# WHY (the coordinator, 2026-12-12; a peer's J1 seed-5 check: T2 1.51x baseline, 1.57x without the windup gap, 2.01x without
+# its stiffness): T1 / T2's twin also took T5's windup gap and stiffness, measured through the virtual camera and weighed mass.
+# Fixture-free, the twin's gap is the part's DATASHEET backlash and its stiffness the recipe's own unmeasured default
+# (bench_rotor_m2.unit_twin: 1.0e3 N.m/rad when T5 measured none); no stiffness is published for either part, so none is sourced.
+def use_fixture_free_t5(module, b: Board) -> None:
+    measured = module.measure_t5
+
+    def measure_t5(truth, seed, torque_scale):
+        windup = dict(measured(truth, seed, torque_scale))
+        return {**windup, "backlash_rad": b.servo_type.datasheet_backlash_arcmin * ARCMIN, "stiffness_measured": False,
+                "stiffness_nm_rad": None, "stiffness_ci95_nm_rad": None, "virtual_windup": windup}
+
+    module.measure_t5 = measure_t5
+
+
 def _unit_gates(result: Mapping[str, Any]) -> dict[str, str]:
     return {gid: gate["status"] for gid, gate in result["unit_gates"].items()}
 
@@ -370,7 +391,9 @@ def run_seed(name: str, seed: int, *, controls: Iterable[str] = CONTROLS, show=_
     truth = module.draw_truth(seed)
     started = time.time()
     virtual = module.unit_twin(truth, seed)  # study only: T1 / T2 / T5 / T6 on the virtual weighed-mass calibration
+    windup_t5 = module.measure_t5  # the study's no-load check runs the real windup procedure
     use_nominal_kt(module)
+    use_fixture_free_t5(module, b)
     nominal = module.unit_twin(truth, seed)
     gates = gate_unit_gates(nominal["facts"])
     out = {"board": name, "seed": seed, "truth": dataclasses.asdict(truth), "status": s6_status(gates),
@@ -380,6 +403,11 @@ def run_seed(name: str, seed: int, *, controls: Iterable[str] = CONTROLS, show=_
            "torque_scale": {"used": nominal["t6"]["written_torque_scale"], "source": "the board's nominal Kt (8.27 / Kv, its own "
                             "motor calibration): what the real cell knows without a load fixture",
                             "virtual_mass": virtual["t6"]["written_torque_scale"], "planted_drive_gain": truth.drive_gain},
+           "twin_inputs": {"backlash_arcmin": nominal["twin"]["backlash_rad"] / ARCMIN, "stiffness_nm_rad": nominal["twin"]["stiffness_nm_rad"],
+                           "torque_scale": nominal["t6"]["written_torque_scale"],
+                           "sources": {"backlash": b.servo_type.sources["datasheet_backlash"],
+                                       "stiffness": "bench_rotor_m2.unit_twin's default when T5 measured none (no published value)",
+                                       "torque_scale": "the board's nominal Kt (8.27 / Kv)"}},
            "virtual_calibration_study": {"unit_gates": {g: {"status": v["status"], "value": v["value"]} for g, v in virtual["unit_gates"].items()},
                                          "torque_scale": virtual["t6"]["written_torque_scale"]},
            "stiffness_study": {"unit_gates_with_virtual_fixtures": virtual["unit_gates"],
@@ -414,7 +442,7 @@ def run_seed(name: str, seed: int, *, controls: Iterable[str] = CONTROLS, show=_
             real_plant = module.Plant
             module.Plant = _no_load_plant(module)
             try:
-                t5 = module.measure_t5(truth, seed, virtual["t6"]["written_torque_scale"])
+                t5 = windup_t5(truth, seed, virtual["t6"]["written_torque_scale"])
             finally:
                 module.Plant = real_plant
             facts = {**nominal["facts"], "encoder_blind": {"ratio_verified": t5["ratio_verified"],
