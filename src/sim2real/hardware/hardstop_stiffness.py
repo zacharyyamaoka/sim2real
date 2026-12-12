@@ -66,9 +66,14 @@ def _line(x: np.ndarray, y: np.ndarray, se: np.ndarray | None = None) -> tuple[f
 
 
 def fit_hardstop_k(torques: Sequence[float], motor: Sequence[float], output: Sequence[float], *,
-                   output_se: Sequence[float] | None = None, motor_se: Sequence[float] | None = None) -> dict:
+                   output_se: Sequence[float] | None = None, motor_se: Sequence[float] | None = None,
+                   torque_scale_rel_ci95: float = 0.0, torque_scale_source: str | None = None) -> dict:
     """Loading-leg holds pressed against one or two stops: signed motor torque (N.m), motor encoder and camera output angles (rad, the
-    joint's output frame). The flank is the torque's sign. Returns the gear stiffness with a 95 % CI, the stop's share, and why not."""
+    joint's output frame). The flank is the torque's sign. Returns the gear stiffness with a 95 % CI, the stop's share, and why not.
+
+    `torque_scale_rel_ci95`: the board torque's (Kt's) relative 95 % uncertainty of record. k scales one for one with the torque, and no
+    staircase can see its own torque scale, so the CI is widened by it and the source is carried (`torque_scale_source`); 0 with no
+    source is reported as ``torque_scale_verified: False``."""
     tau = np.asarray(torques, dtype=float)
     motor = np.asarray(motor, dtype=float)
     out = np.asarray(output, dtype=float)
@@ -77,7 +82,9 @@ def fit_hardstop_k(torques: Sequence[float], motor: Sequence[float], output: Seq
     result = {"stiffness_measured": False, "stiffness_nm_rad": None, "stiffness_ci95_nm_rad": None, "soft_stop": None,
               "stop_share": None, "stop_share_ci95_high": None, "stop_stiffness_nm_rad": None, "contact_travel_rad": None,
               "stiffness_camera_corrected_nm_rad": None, "stiffness_camera_corrected_ci95_nm_rad": None,
-              "series_stiffness_nm_rad": None, "stiffness_bound": None, "gap_rad": None, "flanks": {}, "reason": None}
+              "series_stiffness_nm_rad": None, "stiffness_bound": None, "gap_rad": None, "stiffness_lower_bound_nm_rad": None,
+              "torque_scale_rel_ci95": float(torque_scale_rel_ci95), "torque_scale_source": torque_scale_source,
+              "torque_scale_verified": bool(torque_scale_source), "flanks": {}, "reason": None}
     if not (tau.ndim == 1 and tau.shape == motor.shape == out.shape == out_se.shape == mot_se.shape):
         return {**result, "reason": "torque, motor and output holds differ in shape"}
     if tau.size == 0 or not (np.isfinite(tau).all() and np.isfinite(motor).all() and np.isfinite(out).all()):
@@ -116,8 +123,15 @@ def fit_hardstop_k(torques: Sequence[float], motor: Sequence[float], output: Seq
     c_motor = float(np.mean([per[s]["motor_per_nm"] for s in flanks]))
     c_out = float(np.mean([per[s]["output_per_nm"] for s in flanks]))
     h_out = float(math.sqrt(sum(per[s]["output_per_nm_ci_half"] ** 2 for s in flanks)) / len(flanks))
-    if c_motor <= 0:
-        return {**result, "reason": "the motor did not wind up into the stop (motor travel per N.m <= 0)"}
+    u = float(torque_scale_rel_ci95)
+    if not 0.0 <= u < 1.0:
+        return {**result, "reason": "torque_scale_rel_ci95 must be in [0, 1)"}
+    # WHY always: a stop is never negatively compliant, so the motor's whole travel is the most the gear can give; on a rigid joint this
+    # lower bound is the only honest number (the encoder resolves a windup or it does not), never a finite k.
+    if motor_compliance + motor_half > 0:
+        result["stiffness_lower_bound_nm_rad"] = 1.0 / ((1.0 + u) * (motor_compliance + motor_half))
+    if motor_compliance - motor_half <= 0 or c_motor <= 0:
+        return {**result, "reason": "no windup resolved by the encoder: the gear is rigid to this staircase (k is only bounded below)"}
     share, share_high = c_out / c_motor, (c_out + h_out) / c_motor
     result.update(stop_share=share, stop_share_ci95_high=share_high, series_stiffness_nm_rad=1.0 / c_motor,
                   stop_stiffness_nm_rad=None if c_out <= 0 else 1.0 / c_out)
@@ -146,7 +160,8 @@ def fit_hardstop_k(torques: Sequence[float], motor: Sequence[float], output: Seq
     if not 0 < low_c <= bounded <= high_c:
         return {**result, "reason": "the camera-corrected gear and the motor's own bound disagree"}
     return {**result, "stiffness_measured": True, "stiffness_nm_rad": 1.0 / bounded,
-            "stiffness_ci95_nm_rad": [1.0 / high_c, 1.0 / low_c], "stiffness_bound": "motor" if bounded < compliance else "camera"}
+            "stiffness_ci95_nm_rad": [1.0 / ((1.0 + u) * high_c), 1.0 / ((1.0 - u) * low_c)],
+            "stiffness_bound": "motor" if bounded < compliance else "camera"}
 
 
 def _shared_slope(tau: np.ndarray, y: np.ndarray, se: np.ndarray, flanks: Sequence[int]) -> tuple[np.ndarray, float, float]:
@@ -170,12 +185,12 @@ class Staircase:
     steps_nm: tuple[float, ...] = (1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0)
     approach_speed_rad_s: float = 0.05  # ~3 deg/s output
     max_travel_rad: float = 0.1  # no stall within this much output travel: there is no stop where the station says
-    # WHY 20 s: the camera bounds the stop through the mean of a hold's frames. At the rack D405's 7.5 frames/s and 0.05 deg per frame
-    # (m2w12: acceptance_laned tracks' median spacing and still scatter), 19 s of frames is ~0.004 deg (73 urad) per hold, which bounds
-    # the stop's share of a k ~ 5000-6000 N.m/rad gear near STOP_SHARE_MAX over 7 steps and two flanks; shorter holds leave it unbounded.
+    # WHY 20 s: the camera bounds the stop through the mean of a hold's frames. At 0.05 deg per frame (m2w12: the rack D405's still
+    # scatter, measured at 7.5 frames/s) and 30 frames/s, 19 s of frames is ~0.002 deg (37 urad) per hold if the scatter is white: on a
+    # k ~ 5000-6000 N.m/rad gear that bounds the stop's share near STOP_SHARE_MAX over 7 steps and two flanks; shorter holds leave it open.
     hold_s: float = 20.0
     settle_s: float = 1.0  # the start of each hold, not averaged
-    camera_frame_s: float = 0.133
+    camera_frame_s: float = 1.0 / 30.0  # the rack recorder's --out-dir default (1280x720 at 30 fps); 0.05 deg/frame was measured at 7.5
     damping_nm_s_rad: float = 0.5
     unload: bool = True  # the unloading leg (friction hysteresis, reported, never fitted)
 
@@ -186,59 +201,81 @@ class Staircase:
             raise ValueError("steps_nm must be positive and rising (slow before fast)")
 
 
-def _hold(hw, command, hold_s: float, frame_s: float, settle_s: float) -> dict | None:
-    """Hold `command`; after `settle_s`, motor samples every tick and output samples once per camera frame."""
+def _stamp(state, fallback: float) -> float:
+    header = getattr(state, "header", None)
+    return float(header.stamp) if header is not None and getattr(header, "stamp", None) is not None else fallback
+
+
+def _hold(hw, command, hold_s: float, frame_s: float, settle_s: float, tape: list | None) -> dict | None:
+    """Hold `command`; after `settle_s`, motor samples every tick and (online camera) output samples once per camera frame. With no
+    online camera (a real board: the D405 is recorded beside the run and tracked offline) the hold keeps its time window for
+    ``attach_camera``."""
     ticks = max(4, round(hold_s / hw.period_s))
     every = max(1, round(frame_s / hw.period_s))
     skip = min(ticks // 2, round(settle_s / hw.period_s))
-    motor, output, effort = [], [], []
+    motor, output, effort, stamps = [], [], [], []
+    online = True
     for tick in range(ticks):
         hw.write(command)
         state = hw.read()
+        t = _stamp(state, (len(tape) if tape is not None else tick) * hw.period_s)
+        if state.effort is None or state.position is None or len(state.effort) != 1 or len(state.position) != 1:
+            return None
+        if tape is not None:
+            tape.append((t, float(state.position[0]), float(state.velocity[0]), float(state.effort[0])))
         if tick < skip:
             continue
-        if (state.truth is None or "link_position" not in state.truth.meta or state.effort is None or state.position is None
-                or len(state.effort) != 1 or len(state.position) != 1):
-            return None
         motor.append(float(state.position[0]))
         effort.append(float(state.effort[0]))
-        if (tick - skip) % every == 0:
+        stamps.append(t)
+        has_camera = state.truth is not None and "link_position" in getattr(state.truth, "meta", {})
+        if tick == skip:
+            online = has_camera
+        elif has_camera != online:
+            return None  # the camera came or went mid-hold
+        if online and (tick - skip) % every == 0:
             output.append(float(state.truth.meta["link_position"]))
-    sample = np.asarray(motor), np.asarray(output), np.asarray(effort)
-    if not all(np.isfinite(s).all() for s in sample) or len(output) < 2:
+    m, e = np.asarray(motor), np.asarray(effort)
+    if not (np.isfinite(m).all() and np.isfinite(e).all()) or (online and (len(output) < 2 or not np.isfinite(output).all())):
         return None
-    m, o, e = sample
-    return {"effort_nm": float(e.mean()), "motor_rad": float(m.mean()), "output_rad": float(o.mean()),
-            "motor_se_rad": float(m.std(ddof=1) / math.sqrt(m.size)), "output_se_rad": float(o.std(ddof=1) / math.sqrt(o.size)),
-            "motor_drift_rad": float(m[-max(1, m.size // 4):].mean() - m[:max(1, m.size // 4)].mean()), "frames": int(o.size)}
+    hold = {"effort_nm": float(e.mean()), "motor_rad": float(m.mean()), "motor_se_rad": float(m.std(ddof=1) / math.sqrt(m.size)),
+            "motor_drift_rad": float(m[-max(1, m.size // 4):].mean() - m[:max(1, m.size // 4)].mean()),
+            "t0": stamps[0], "t1": stamps[-1], "output_rad": None, "output_se_rad": None, "frames": 0}
+    if online:
+        o = np.asarray(output)
+        hold.update(output_rad=float(o.mean()), output_se_rad=float(o.std(ddof=1) / math.sqrt(o.size)), frames=int(o.size))
+    return hold
 
 
-def press_staircase(hw, plan: Staircase) -> dict:
+def press_staircase(hw, plan: Staircase, *, tape: list | None = None) -> dict:
     """Contact check (a slow position approach capped at the smallest step), then the torque staircase with kp = 0. Returns the holds
-    and the reason it stopped early, if it did."""
+    and the reason it stopped early, if it did. `tape` (a list) gets every tick's (stamp, motor q, qd, effort) for an offline camera."""
     from robot_msgs.control import ServoCommand
 
     names = hw.joint_names
     state = hw.read()
-    if state.truth is None or "link_position" not in state.truth.meta:
-        return {"holds": [], "unload": [], "reason": "no output (camera) observation"}
     start = float(state.position[0])
     cap0 = plan.steps_nm[0]
-    target, travelled, stalled = start, 0.0, 0
+    target, stalled, ticks = start, 0, 0
     step = plan.direction * plan.approach_speed_rad_s * hw.period_s
     # contact: the plan runs ahead of a blocked rotor; once it leads by more than a 10:1 rotor's 0.6 deg (10 mrad output) and the rotor
     # has stopped for 0.2 s, the stop is found. A seek that runs out of travel finds none.
     while True:
         target += step
+        ticks += 1
         hw.write(ServoCommand(name=names, position=[target], velocity=[plan.direction * plan.approach_speed_rad_s], max_effort=[cap0]))
         state = hw.read()
+        if tape is not None:
+            tape.append((_stamp(state, len(tape) * hw.period_s), float(state.position[0]), float(state.velocity[0]),
+                         float(state.effort[0])))
         lead = plan.direction * (target - float(state.position[0]))
         stalled = stalled + 1 if lead > 0.01 and abs(float(state.velocity[0])) < 0.2 * plan.approach_speed_rad_s else 0
         if stalled * hw.period_s >= 0.2:
             break
         if plan.direction * (float(state.position[0]) - start) > plan.max_travel_rad or abs(target - start) > plan.max_travel_rad + 0.05:
+            hw.write(ServoCommand(name=names, position=[math.nan], max_effort=[0.0]))
             return {"holds": [], "unload": [], "reason": f"no stop within {math.degrees(plan.max_travel_rad):.1f} deg of travel"}
-    contact = {"motor_rad": float(state.position[0]), "output_rad": float(state.truth.meta["link_position"])}
+    contact = {"motor_rad": float(state.position[0])}
 
     def press(torque: float):
         position = float(hw.read().position[0])
@@ -247,19 +284,52 @@ def press_staircase(hw, plan: Staircase) -> dict:
 
     holds, unload = [], []
     for torque in plan.steps_nm:
-        hold = _hold(hw, press(torque), plan.hold_s, plan.camera_frame_s, plan.settle_s)
+        hold = _hold(hw, press(torque), plan.hold_s, plan.camera_frame_s, plan.settle_s, tape)
         if hold is None:
+            hw.write(ServoCommand(name=names, position=[math.nan], max_effort=[0.0]))
             return {"holds": holds, "unload": unload, "contact": contact, "reason": "missing torque, motor or output angle"}
         holds.append({**hold, "command_nm": plan.direction * torque})
     if plan.unload:
         for torque in reversed(plan.steps_nm[:-1]):
-            hold = _hold(hw, press(torque), plan.hold_s, plan.camera_frame_s, plan.settle_s)
+            hold = _hold(hw, press(torque), plan.hold_s, plan.camera_frame_s, plan.settle_s, tape)
             if hold is None:
                 break
             unload.append({**hold, "command_nm": plan.direction * torque})
     # release: limp
     hw.write(ServoCommand(name=names, position=[math.nan], max_effort=[0.0]))
-    return {"holds": holds, "unload": unload, "contact": contact, "reason": None}
+    return {"holds": holds, "unload": unload, "contact": contact, "reason": None, "direction": plan.direction}
+
+
+def attach_camera(presses: Sequence[dict], frame_wall: Sequence[float], frame_output_rad: Sequence[float], *,
+                  min_frames: int = 8) -> list[dict]:
+    """Fill each hold's output from an offline camera track (frame wall times, output angles in the joint frame): the mean and standard
+    error of the frames inside the hold's window. A hold with fewer than `min_frames` frames is refused (m2w14: >= 8 frames per hold)."""
+    t = np.asarray(frame_wall, dtype=float)
+    q = np.asarray(frame_output_rad, dtype=float)
+    out = []
+    for press in presses:
+        press = {**press, "holds": [dict(h) for h in press["holds"]], "unload": [dict(h) for h in press["unload"]]}
+        for hold in press["holds"] + press["unload"]:
+            inside = q[(t >= hold["t0"]) & (t <= hold["t1"]) & np.isfinite(q)]
+            if inside.size < min_frames:
+                press["reason"] = press["reason"] or f"a hold at {hold['command_nm']:+.2f} N.m has {inside.size} camera frames (< {min_frames})"
+                continue
+            hold.update(output_rad=float(inside.mean()), output_se_rad=float(inside.std(ddof=1) / math.sqrt(inside.size)),
+                        frames=int(inside.size))
+        out.append(press)
+    return out
+
+
+def camera_gain(frame_q_encoder: Sequence[float], frame_deg: Sequence[float], frame_qd: Sequence[float]) -> float | None:
+    """The camera's degrees per encoder radian, from frames taken while the joint MOVED (the seek): its sign is what turns a tag angle
+    into the joint's output frame. None unless it is a plausible +-(0.8..1.2) x 180/pi (WHY: draft; S3's camera gains of record are
+    0.968 and 0.990)."""
+    q, deg, qd = (np.asarray(v, dtype=float) for v in (frame_q_encoder, frame_deg, frame_qd))
+    moving = np.abs(qd) > 0.05
+    if moving.sum() < 20 or np.ptp(q[moving]) < math.radians(5.0):
+        return None
+    gain = float(np.polyfit(q[moving], deg[moving], 1)[0])
+    return gain if 0.8 <= abs(gain) * math.pi / 180.0 <= 1.2 else None
 
 
 def hysteresis(holds: Sequence[dict], unload: Sequence[dict]) -> dict:
@@ -272,14 +342,17 @@ def hysteresis(holds: Sequence[dict], unload: Sequence[dict]) -> dict:
             "max_twist_gap_rad": None if not pairs else max(abs(g) for _, g in pairs)}
 
 
-def judge(presses: Sequence[dict]) -> dict:
+def judge(presses: Sequence[dict], *, torque_scale_rel_ci95: float = 0.0, torque_scale_source: str | None = None) -> dict:
     """The loading holds of every press, fitted together (one flank per press direction)."""
     holds = [h for p in presses for h in p["holds"]]
     reasons = [p["reason"] for p in presses if p["reason"]]
+    if not reasons and any(h["output_rad"] is None for h in holds):
+        reasons = ["no camera on the output: attach the offline track first (attach_camera)"]
     if reasons:
         return {**fit_hardstop_k([], [], []), "reason": reasons[0], "presses": list(presses)}
     fit = fit_hardstop_k([h["effort_nm"] for h in holds], [h["motor_rad"] for h in holds], [h["output_rad"] for h in holds],
-                         output_se=[h["output_se_rad"] for h in holds], motor_se=[h["motor_se_rad"] for h in holds])
+                         output_se=[h["output_se_rad"] for h in holds], motor_se=[h["motor_se_rad"] for h in holds],
+                         torque_scale_rel_ci95=torque_scale_rel_ci95, torque_scale_source=torque_scale_source)
     fit["hysteresis"] = [hysteresis(p["holds"], p["unload"]) for p in presses]
     return {**fit, "presses": list(presses)}
 
@@ -356,3 +429,148 @@ def run_press(config, twin, joint: str, plan: Staircase, *, wrap=None) -> dict:
     robot = RobotConfig.for_hardware(joint, JointTable(bus="sim", joints={joint: Servo(can_id=can)}), {"sim": "none"})
     with HardwareInterface.from_robot_description(None, config, config=robot, parameters=twin) as hw:
         return press_staircase(hw if wrap is None else wrap(hw), plan)
+
+
+# ------------------------------------------------------------------------------------------------------------------ command line
+# The rack stations this routine knows: CAN 13 (shoulder_hardstop) is the JMC60 stop plate on a StepperOnline AD60-G10-D14 10:1 (the
+# CAD export a7b1095's revolute_6 counterpart; the rack record says "StepperOnline 10:1 (camera-proven)"), the same gearbox MODEL as CAN
+# 11's pendulum, with real stops at -344.016 deg and 0 deg (cad2robot hardstops.json). CAN 11 / CAN 15 have no stop inside their
+# envelopes, so they are not listed (a clamp fixture would be a hardware change).
+STATIONS = {13: {"joint": "shoulder_hardstop", "adapter": "272813EF", "camera": "218622276036", "tag": 6, "stops_rad": (-6.004219, 0.0),
+                 "gearbox": "stepperonline-ad60-g10-d14"}}
+# The board torque's scale of record (Kt: moteus reports current x 8.27 / Kv x ratio). WHY 7 % and this source (2026-12-12, lane m2w15):
+# no T6 drive-gain pass and no S9/thermal Kt fit exists for these JMC60 drives; the evidence is CAN 11's gravity torque against its CAD
+# moment (one_dof_arm 1.99 kg x 9.81 x 0.217 m = 4.24 N.m): the rack's staircase holds read 3.99 (+-1 rad) and 4.14-4.28 (five +-0.5 rad),
+# the frozen twin can11-k800a 4.122 (sim2real pendulum_acceptance _can11 sources "gravity_nm"), i.e. -5.9 % .. +0.9 % of CAD, and the six
+# real slow calibrations spread 7.1 % in gravity (sim2real m2w5 d174b42, PEP 0004 draft). The CAD mass is unweighed, so this bounds the
+# torque scale only as well as the CAD does. CAN 13 is the same motor model (Kv 116.4 vs 112.98) with no unit evidence of its own.
+KT_REL_CI95 = 0.07
+KT_SOURCE = ("CAN 11 gravity torque vs CAD moment: holds 3.99 / 4.14-4.28 N.m, twin k800a 4.122, CAD 4.24 (-5.9 %..+0.9 %); six slow "
+             "calibrations spread 7.1 % (m2w5 d174b42). Model-level for CAN 13, not unit; a T6 known-mass check would replace it.")
+SEEK_SPEED_RAD_S = 0.1  # WHY: draft, a third of HomeHardstops' 0.3 rad/s for this station: slow before fast
+
+
+class NoisyCamera:
+    """Sim only: the rack D405's per-frame scatter (0.05 deg, m2w12) on the output and an encoder scatter on the motor."""
+
+    def __init__(self, hw, seed: int, camera_sigma_rad: float = math.radians(0.05), encoder_sigma_rad: float = 2.0e-5):
+        from types import SimpleNamespace
+
+        self._ns, self.hw, self.rng = SimpleNamespace, hw, np.random.default_rng(seed)
+        self.camera_sigma_rad, self.encoder_sigma_rad = camera_sigma_rad, encoder_sigma_rad
+        self.joint_names, self.period_s = hw.joint_names, hw.period_s
+
+    def write(self, command):
+        self.hw.write(command)
+
+    def read(self):
+        state = self.hw.read()
+        meta = dict(state.truth.meta)
+        meta["link_position"] += self.rng.normal(0.0, self.camera_sigma_rad)
+        position = np.asarray(state.position, dtype=float) + self.rng.normal(0.0, self.encoder_sigma_rad, size=len(state.position))
+        return self._ns(position=position, velocity=state.velocity, effort=state.effort, header=state.header,
+                        truth=self._ns(meta=meta, position=state.truth.position))
+
+
+def _seek(hw, joint: str, direction: int, effort_nm: float, travel_rad: float) -> dict:
+    """The stock seek (robot_msgs find_hardstop: what robot_skills' HomeHardstops plays) at the smallest step's torque."""
+    from robot_msgs.control import JointCommandSequence, run_sequence
+    from robot_msgs.control.helpers import find_hardstop, step
+
+    sequence = JointCommandSequence(name=f"{joint}: seek {direction:+d}", steps=[
+        step("seek", find_hardstop(joint, direction, SEEK_SPEED_RAD_S, effort_nm, travel_rad))])
+    run = run_sequence(hw, sequence)
+    return {"status": run.status, "reason": getattr(run.result, "reason", None), "end_motor_rad": float(hw.read().position[0])}
+
+
+def rehearse(out_dir: Path, *, seed: int, hold_s: float, frame_s: float, settle_s: float) -> dict:
+    """A blind twin rehearsal of the real submission on CAN 13: a hidden gear and stop drawn from `seed` (written to hidden.json, never
+    read by the judge), the stock seek to each stop, the contact check, the staircase through the camera noise model, the verdict."""
+    import json
+
+    from bam_rack_twin.schedule import record_twin
+    from robot_msgs.control import HardwareInterface, JointTable, Servo
+    from robot_msgs.robot import RobotConfig
+
+    station = STATIONS[13]
+    rng = np.random.default_rng(seed)
+    hidden = {"gear_stiffness_nm_rad": float(rng.uniform(1500.0, 8000.0)), "backlash_rad": float(rng.uniform(0.0005, 0.0015)),
+              "stop_stiffness_x_gear": float(rng.uniform(20.0, 40.0)), "seed": seed}
+    hidden["stop_stiffness_nm_rad"] = hidden["gear_stiffness_nm_rad"] * hidden["stop_stiffness_x_gear"]
+    _, record = record_twin(13)
+    twin = dataclasses.replace(record, backlash_rad=hidden["backlash_rad"], gear_stiffness_nm_rad=hidden["gear_stiffness_nm_rad"],
+                               rotor_inertia_fraction=0.5, output_friction_fraction=0.0)  # the record's LuGre, on the rotor
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "hidden.json").write_text(json.dumps(hidden, indent=1) + "\n")
+    joint = "can13_hinge"
+    robot = RobotConfig.for_hardware(joint, JointTable(bus="sim", joints={joint: Servo(can_id=13)}), {"sim": "none"})
+    lower, upper = station["stops_rad"]
+    presses, seeks, position = [], [], -0.3  # the twin starts 17 deg below the upper stop
+    for direction in (1, -1):
+        plan = Staircase(direction=direction, hold_s=hold_s, settle_s=settle_s, camera_frame_s=frame_s)
+        config, parameters = hardstop_twin(13, twin, stops_rad=(lower, upper), stop_stiffness_nm_rad=hidden["stop_stiffness_nm_rad"],
+                                           initial_rad=position, scene_dir=out_dir / "scenes")
+        with HardwareInterface.from_robot_description(None, config, config=robot, parameters=parameters) as hw:
+            seek = _seek(hw, joint, direction, plan.steps_nm[0], 6.6)
+            seeks.append(seek)
+            press = press_staircase(NoisyCamera(hw, seed + direction), plan) if seek["status"] == "done" else {
+                "holds": [], "unload": [], "reason": f"seek {direction:+d}: {seek['status']} {seek['reason']}"}
+            presses.append(press)
+            position = float(hw.read().truth.position[0])
+    verdict = judge(presses, torque_scale_rel_ci95=KT_REL_CI95, torque_scale_source=KT_SOURCE)
+    verdict["seeks"] = seeks
+    (out_dir / "verdict.json").write_text(json.dumps(verdict, indent=1, default=float) + "\n")
+    return verdict
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    import argparse
+    import json
+
+    parser = argparse.ArgumentParser(description="gear stiffness from a torque staircase against a stop (sim2real hardstop_stiffness)")
+    sub = parser.add_subparsers(dest="verb", required=True)
+    r = sub.add_parser("rehearse", help="blind twin rehearsal on CAN 13 (no device)")
+    r.add_argument("--out", type=Path, required=True)
+    r.add_argument("--seed", type=int, default=20261212)
+    # WHY these defaults: 6.2 s holds, 0.5 s settling, read every 10 ms tick = 570 frames, the same white-noise mean as the real plan's
+    # 20 s holds (1 s settling) recorded at the rack recorder's 30 frames/s (bam_rack_twin.hardware.record --out-dir default)
+    r.add_argument("--hold-s", type=float, default=6.2)
+    r.add_argument("--frame-s", type=float, default=0.01)
+    r.add_argument("--settle-s", type=float, default=0.5)
+    j = sub.add_parser("judge", help="real: press JSONs + the offline camera track (tools/camera_track.py --tag) -> verdict")
+    j.add_argument("--press", type=Path, action="append", required=True)
+    j.add_argument("--track", type=Path, required=True)
+    j.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+    if args.verb == "rehearse":
+        verdict = rehearse(args.out, seed=args.seed, hold_s=args.hold_s, frame_s=args.frame_s, settle_s=args.settle_s)
+        hidden = json.loads((args.out / "hidden.json").read_text())
+        k = hidden["gear_stiffness_nm_rad"]
+        summary = {"measured": verdict["stiffness_measured"], "k_nm_rad": verdict["stiffness_nm_rad"], "ci95": verdict["stiffness_ci95_nm_rad"],
+                   "hidden_k_nm_rad": k, "reason": verdict["reason"], "soft_stop": verdict["soft_stop"],
+                   "stop_share_ci95_high": verdict["stop_share_ci95_high"],
+                   "hidden_in_ci": bool(verdict["stiffness_measured"] and verdict["stiffness_ci95_nm_rad"][0] <= k <= verdict["stiffness_ci95_nm_rad"][1])}
+        (args.out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+        # the rehearsal passes unless the verdict CLAIMS a k whose CI misses the hidden one: an honest refusal is a pass
+        summary["false_claim"] = bool(verdict["stiffness_measured"] and not summary["hidden_in_ci"])
+        (args.out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+        print(json.dumps(summary))
+        return 1 if summary["false_claim"] else 0
+    presses = [json.loads(path.read_text()) for path in args.press]
+    track = json.loads(args.track.read_text())
+    rows = track["rows"]
+    gain = camera_gain([row["q_rad"] for row in rows], [row["strip_deg"] for row in rows], [row["qd_rad_s"] for row in rows])
+    if gain is None:
+        verdict = {**fit_hardstop_k([], [], []), "reason": "no plausible camera gain from the seek's moving frames"}
+    else:
+        verdict = judge(attach_camera(presses, [row["wall"] for row in rows], [row["strip_deg"] / gain for row in rows]),
+                        torque_scale_rel_ci95=KT_REL_CI95, torque_scale_source=KT_SOURCE)
+        verdict["camera_deg_per_rad"] = gain
+    args.out.write_text(json.dumps(verdict, indent=1, default=float) + "\n")
+    print(json.dumps({key: verdict.get(key) for key in ("stiffness_measured", "stiffness_nm_rad", "stiffness_ci95_nm_rad", "soft_stop",
+                                                        "stop_share_ci95_high", "reason")}))
+    return 0 if verdict["stiffness_measured"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

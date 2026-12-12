@@ -211,3 +211,104 @@ def test_twin_pendulum_without_a_stop_refuses_to_judge(tmp_path):
     fit = hs.judge([press])
     assert not fit["stiffness_measured"]
     assert fit["reason"] and "not held at a stop" in fit["reason"], fit["reason"]
+
+
+# ------------------------------------------------------------------------------------------------------------------ must-fail controls
+# Added 2026-12-12 at the coordinator's request (Codex's sim of the two-load route: a +-0.01 deg pose-varying or load-dependent tag error
+# faked a finite k on a rigid joint there). New tests; nothing above changed for them.
+TAG_SLIP_RAD = math.radians(0.01)
+
+
+class _Skewed(_Noisy):
+    """The noise model plus a board torque scale error (`scale` x the true torque reported) and a load-dependent tag slip on the camera
+    (`slip_rad` at 4 N.m, proportional to |torque|, signed)."""
+
+    def __init__(self, hw, seed, *, scale=1.0, slip_rad=0.0):
+        super().__init__(hw, seed)
+        self.scale, self.slip_rad = scale, slip_rad
+
+    def read(self):
+        state = super().read()
+        effort = np.asarray(state.effort, dtype=float)
+        state.truth.meta["link_position"] += self.slip_rad * abs(float(effort[0])) / 4.0
+        state.effort = effort * self.scale
+        return state
+
+
+def _press_can13_wrapped(tmp_path, *, k, k_stop, wrap, gear_stiff=False):
+    pytest.importorskip("gear_backlash")
+    pytest.importorskip("bam_rack_twin.schedule")
+    from bam_rack_twin.schedule import record_twin
+
+    from sim2real.hardware import hardstop_stiffness as hs
+
+    _, record = record_twin(13)
+    twin = dataclasses.replace(record, backlash_rad=PLANTED_GAP, gear_stiffness_nm_rad=None if gear_stiff else k,
+                               rotor_inertia_fraction=0.5, output_friction_fraction=0.0, damping_nm_s_rad=0.05,
+                               friction_lugre=None, frictionloss_nm=0.3)
+    presses = []
+    for i, direction in enumerate((1, -1)):
+        start = (CAN13_STOPS[1] - 0.02) if direction > 0 else (CAN13_STOPS[0] + 0.02)
+        config, parameters = hs.hardstop_twin(13, twin, stops_rad=CAN13_STOPS, stop_stiffness_nm_rad=k_stop, initial_rad=start,
+                                              scene_dir=tmp_path)
+        presses.append(hs.run_press(config, parameters, "can13_hinge", Staircase(direction=direction, **SIM_PLAN),
+                                    wrap=lambda hw, s=i: wrap(hw, s)))
+    return hs.judge(presses, torque_scale_rel_ci95=hs.KT_REL_CI95, torque_scale_source=hs.KT_SOURCE)
+
+
+@pytest.mark.parametrize("scale", [1.2, 0.8])
+def test_control_kt_error_of_20_percent_never_falsely_covers_the_truth(tmp_path, scale):
+    """k scales one for one with the board torque. A 20 % Kt error is outside the 7 % of record: the verdict may not claim the truth."""
+    k = 6000.0
+    fit = _press_can13_wrapped(tmp_path, k=k, k_stop=20 * k, wrap=lambda hw, s: _Skewed(hw, s, scale=scale))
+    assert fit["torque_scale_verified"] and fit["torque_scale_rel_ci95"] == pytest.approx(0.07)
+    assert not recovers(fit, k)
+    if fit["stiffness_measured"]:
+        low, high = fit["stiffness_ci95_nm_rad"]
+        assert not low <= k <= high
+
+
+def test_control_kt_within_its_record_is_carried_in_the_ci(tmp_path):
+    """The same press with the torque right: the CI, widened by the 7 % of record, holds the planted gear."""
+    k = 6000.0
+    fit = _press_can13_wrapped(tmp_path, k=k, k_stop=20 * k, wrap=lambda hw, s: _Skewed(hw, s))
+    assert fit["stiffness_measured"], fit["reason"]
+    low, high = fit["stiffness_ci95_nm_rad"]
+    assert low <= k <= high and low < k / 1.06
+
+
+def test_control_rigid_joint_synthetic_is_never_a_finite_k():
+    rng = np.random.default_rng(11)
+    tau, motor, out, se = [], [], [], []
+    for s in (1, -1):
+        for t in (1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0):
+            tau.append(s * t)
+            motor.append(rng.normal(0.0, ENCODER_SIGMA_RAD / math.sqrt(150)))
+            out.append(rng.normal(0.0, CAMERA_SIGMA_RAD / math.sqrt(150)))
+            se.append(CAMERA_SIGMA_RAD / math.sqrt(150))
+    fit = fit_hardstop_k(tau, motor, out, output_se=se, motor_se=[ENCODER_SIGMA_RAD / math.sqrt(150)] * len(tau))
+    assert not fit["stiffness_measured"] and fit["stiffness_nm_rad"] is None and "rigid" in fit["reason"]
+    assert fit["stiffness_lower_bound_nm_rad"] is None or fit["stiffness_lower_bound_nm_rad"] > 1e5
+
+
+@pytest.mark.parametrize("slip", [TAG_SLIP_RAD, -TAG_SLIP_RAD])
+def test_control_tag_slip_never_fakes_a_spring_on_the_solver_stiff_gear(tmp_path, slip):
+    """The twin's stiffest gear (no stiffness given: the solver's floor, ~2e5 N.m/rad) behind a 2e6 N.m/rad stop, with a 0.01 deg tag slip:
+    no k in the gear's range may be claimed (anything finite must sit above 1e5)."""
+    fit = _press_can13_wrapped(tmp_path, k=None, k_stop=2.0e6, gear_stiff=True, wrap=lambda hw, s: _Skewed(hw, s, slip_rad=slip))
+    if fit["stiffness_measured"]:
+        assert fit["stiffness_ci95_nm_rad"][0] > 1e5
+    else:
+        assert fit["stiffness_nm_rad"] is None
+
+
+@pytest.mark.parametrize("slip", [TAG_SLIP_RAD, -TAG_SLIP_RAD])
+def test_control_tag_slip_cannot_move_a_planted_gear_out_of_its_ci(tmp_path, slip):
+    """A real gear (6000) with the same slip: either the slip is caught (soft stop / unbounded / disagreement) or the CI still holds k."""
+    k = 6000.0
+    fit = _press_can13_wrapped(tmp_path, k=k, k_stop=20 * k, wrap=lambda hw, s: _Skewed(hw, s, slip_rad=slip))
+    if fit["stiffness_measured"]:
+        low, high = fit["stiffness_ci95_nm_rad"]
+        assert low <= k <= high
+    else:
+        assert fit["reason"]
