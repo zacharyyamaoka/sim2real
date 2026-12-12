@@ -150,3 +150,108 @@ def test_the_rack_driver_still_answers_their_mechanical_gates_no_fitted_mechanic
     assert slot not in robot.by_slot  # the driver's stations are still the two pendulums
     for gate in ("S3", "S4", "S6"):
         assert PA.NO_MECHANICAL_TWIN in robot.run_gate(f"{slot}.{gate}")["evidence"]["reason"]
+
+
+# ---- S3 / S4 from Codex's fitted diagnostics (run_fitted_gate), only when pinned through $SIM2REAL_FITTED_TWIN -------------------
+FULL = {"shoulder_free": "3beb3655-8858-4efb-b8d9-88900e2013b2", "shoulder_hardstop": "2c4971e7-10ac-4f07-8c85-0d0ab83b992f",
+        "wrist_free": "c3414184-2877-48ea-ad90-ff44da460156", "wrist_hardstop": "32bb145a-4c4a-48c6-a903-7ee761bba37c"}
+PIN = "5ae80c175cc53e3e23257e9a996fb4310d568b83"
+
+
+def _fitted(monkeypatch, answer, *, contains=True):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    monkeypatch.setenv("SIM2REAL_FITTED_TWIN", json.dumps({"sim2real_sha": PIN, "gates": ["S3", "S4"],
+                                                         "provisional": "pin 5ae80c17 local-only"}))
+    calls = []
+
+    def run_fitted_gate(gate, slot, station, fault=None):
+        calls.append((gate, slot, station.slot, fault))
+        return answer(gate, slot, fault)
+    monkeypatch.setattr(PA, "fitted_gate_runner", lambda pin: run_fitted_gate)
+    monkeypatch.setattr(PA, "sim2real_contains", lambda sha: (contains, "the tree under test"))
+    return calls
+
+
+def _answer(status="pass", uuid="full"):
+    def answer(gate, slot, fault):
+        evidence = {"reason": "stub"} if uuid is None else {"record_uuid": FULL[slot] if uuid == "full" else uuid}
+        if fault:
+            return {"status": "fail", "measurements": [PA.measurement("sign == description", False)], "evidence": evidence}
+        return {"status": status, "measurements": [PA.measurement("stub", True)], "evidence": evidence}
+    return answer
+
+
+def test_without_the_fitted_pin_s3_s4_stay_no_fitted_mechanical_twin(monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    monkeypatch.delenv("SIM2REAL_FITTED_TWIN", raising=False)
+    robot = PA.driver("one-dof-test-rack", "twin")
+    for slot in SLOTS:
+        for gate in ("S3", "S4"):
+            assert PA.NO_MECHANICAL_TWIN in robot.run_gate(f"{slot}.{gate}")["evidence"]["reason"]
+
+
+@pytest.mark.parametrize("uuid_form", ["full", "short"])
+def test_a_pinned_fitted_gate_is_credited_by_the_full_uuid_or_its_8_hex(uuid_form, monkeypatch):
+    calls = _fitted(monkeypatch, _answer("pass", "full" if uuid_form == "full" else None) if uuid_form == "full" else
+                    (lambda gate, slot, fault: {"status": "pass", "measurements": [PA.measurement("stub", True)],
+                                                "evidence": {"record_uuid": SLOTS[slot][1]}}))
+    robot = PA.driver("one-dof-test-rack", "twin")
+    for slot in SLOTS:
+        for gate in ("S3", "S4"):
+            out = robot.run_gate(f"{slot}.{gate}")
+            assert out["status"] == "pass", (slot, gate, out)
+            assert out["evidence"]["provisional"] == "pin 5ae80c17 local-only" and out["evidence"]["sim2real"] == PIN
+    assert {(g, s) for g, s, _, _ in calls} == {(g, s) for s in SLOTS for g in ("S3", "S4")}
+    assert all(slot == st_slot and fault is None for _, slot, st_slot, fault in calls)  # station(slot) is handed over
+
+
+def test_a_fitted_gate_with_another_boards_uuid_or_none_never_passes(monkeypatch):
+    _fitted(monkeypatch, _answer("pass", "e68d08fb-0000-4000-8000-000000000000"))
+    robot = PA.driver("one-dof-test-rack", "twin")
+    assert all(robot.run_gate(f"{slot}.S3")["status"] == "fail" for slot in SLOTS)
+    _fitted(monkeypatch, _answer("pass", None))
+    robot = PA.driver("one-dof-test-rack", "twin")
+    assert all(robot.run_gate(f"{slot}.S3")["status"] == "fail" for slot in SLOTS)
+
+
+@pytest.mark.parametrize("status", ["not_run", "partial"])
+def test_a_fitted_gates_not_run_and_partial_pass_through(status, monkeypatch):
+    def answer(gate, slot, fault):
+        if status == "not_run":  # Codex's free-slot S4 until "empty home verified" exists
+            return {"status": "not_run", "evidence": {"reason": "free slot: no home to verify yet"}}
+        return {"status": "partial", "measurements": [PA.measurement("x", None, outcome="not_run")],
+                "evidence": {"record_uuid": FULL[slot], "reason": "partly measured"}}
+    _fitted(monkeypatch, answer)
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("wrist_free.S4")
+    assert out["status"] == status
+
+
+def test_each_slots_fitted_fault_turns_only_that_slot_red(monkeypatch):
+    calls = _fitted(monkeypatch, _answer())
+    robot = PA.driver("one-dof-test-rack", "twin", faults=["wrist_hardstop.S4"])
+    statuses = {slot: robot.run_gate(f"{slot}.S4")["status"] for slot in SLOTS}
+    assert statuses == {slot: "fail" if slot == "wrist_hardstop" else "pass" for slot in SLOTS}
+    assert [(s, f) for g, s, _, f in calls if f] == [("wrist_hardstop", "S4")]
+
+
+@pytest.mark.parametrize("error", [ImportError("No module named 'sim2real.hardware.rack_servo_diagnostics'"),
+                                   RuntimeError("plant failed to build")])
+def test_a_raising_fitted_gate_reads_not_run_harness(error, monkeypatch):
+    def answer(gate, slot, fault):
+        raise error
+    _fitted(monkeypatch, answer)
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("shoulder_hardstop.S3")
+    assert out["status"] == "not_run" and out["evidence"]["reason"] == f"harness: {type(error).__name__}: {error}"
+
+
+def test_a_tree_without_the_pinned_commit_answers_nothing(monkeypatch):
+    _fitted(monkeypatch, _answer(), contains=False)
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("shoulder_hardstop.S4")
+    assert out["status"] == "not_run" and PIN in out["evidence"]["reason"]
+
+
+def test_the_fitted_evidence_carries_the_caveats(monkeypatch):
+    _fitted(monkeypatch, _answer())
+    robot = PA.driver("one-dof-test-rack", "twin")
+    assert "CAD" in robot.run_gate("shoulder_hardstop.S4")["evidence"]["caveats"]
+    assert "recorded sign" in robot.run_gate("wrist_free.S3")["evidence"]["caveats"]
