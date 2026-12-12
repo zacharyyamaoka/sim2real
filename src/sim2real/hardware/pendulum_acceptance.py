@@ -1042,12 +1042,24 @@ def fitted_gate_runner(pin: FittedTwinPin) -> Callable[..., Mapping[str, Any]]:
 
 
 def _credit_uuid(roster_unit: str, full: str | None, uuid: Any) -> bool:
-    """A delegate's evidence["record_uuid"] (8 hex or full) is the slot's board: the full uuid of record, or the roster's 8 hex."""
-    text = str(uuid or "").lower()
-    return bool(text) and ((full is not None and text == full.lower()) or _unit_matches(roster_unit, text))
+    """Whether a delegate's evidence["record_uuid"] is the slot's board.
+
+    WHY never a prefix rescue (the coordinator's bug report, 2026-12-12: 3beb3655-...-013b3 was credited against ...-013b2): a full uuid
+    is compared with the station's full uuid of record, exactly; the roster's 8 hex decide only when one side carries no more than 8 hex,
+    and then exactly. A roster whose 8 hex differ from the station's full uuid is a conflict: never credit."""
+    roster = roster_unit.removeprefix("moteus:").lower()
+    text = str(uuid or "").strip().lower()
+    if not text or not roster:
+        return False
+    if full is not None and full.lower()[:8] != roster:
+        return False
+    if len(text.replace("-", "")) > 8 and full is not None:
+        return text == full.lower()
+    return text[:8] == roster and (len(text.replace("-", "")) == 8 or full is None)
 
 
-def judge_board_twin(slot: str, roster_unit: str, board: Mapping[str, Any], pin: BoardTwinPin | None = None) -> dict:
+def judge_board_twin(slot: str, roster_unit: str, board: Mapping[str, Any], pin: BoardTwinPin | None = None,
+                     full: str | None = None) -> dict:
     """A board twin's answer for one of the rack's slots, credited only to the board the roster installs there.
 
     Its status is carried unchanged (S2's unmeasured fields keep it partial) when its evidence["record_uuid"] is the roster's unit
@@ -1060,7 +1072,7 @@ def judge_board_twin(slot: str, roster_unit: str, board: Mapping[str, Any], pin:
     if board.get("status") == "not_run":
         return {"status": "not_run", "evidence": evidence, "measurements": measurements}
     uuid = evidence.get("record_uuid")
-    matches = _unit_matches(roster_unit, uuid)
+    matches = _credit_uuid(roster_unit, full, uuid)  # `full`: the station's full uuid of record (a full answer is compared in full)
     measurements.append(measurement(f"{slot}: board uuid == deployment-db roster", matches if uuid else None))
     status = board.get("status") if matches and board.get("status") in ("pass", "partial", "fail") else "fail"
     return {"status": status, "evidence": evidence, "measurements": measurements}
@@ -3011,7 +3023,8 @@ class PendulumAcceptance:
                     # the injected fault: another board answers in this slot (its uuid, like R1's)
                     board["evidence"] = {**dict(board.get("evidence") or {}), "record_uuid": "deadbeef-0000-4000-8000-000000000000",
                                          "injected": f"{slot}.{gate}: another board's uuid in the slot"}
-                return judge_board_twin(slot, installed_rack_units()[slot], board, self.board_twin_pin)
+                full = station(slot).board_uuid_full if slot in STATION_BUILDERS else None
+                return judge_board_twin(slot, installed_rack_units()[slot], board, self.board_twin_pin, full)
             return not_run(self.unmodelled_slots(gate)[slot])
         if st is None:
             return not_run(f"{gate_id}: no station of this driver answers it ({', '.join(self.stations)})")
