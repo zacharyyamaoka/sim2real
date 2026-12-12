@@ -70,8 +70,9 @@ def test_the_recipe_copy_runs_the_boards_loop_and_leaves_the_shared_recipe_alone
 
 
 def _row(board, seed, status="pass", t2_caught=True, t5_caught=True):
-    gates = {g: {"status": "pass" if status in ("pass", "partial") else "fail"} for g in ("T1", "T2", "T6")}
-    gates["T5"] = {"status": "pass" if status == "pass" else "not_run" if status == "partial" else "fail"}
+    gates = {g: {"status": "pass" if status in ("pass", "partial") else "fail"} for g in ("T1", "T2")}
+    for gid in ("T5", "T6"):
+        gates[gid] = {"status": "pass" if status == "pass" else "not_run" if status == "partial" else "fail"}
     return {"board": board, "seed": seed, "status": status, "unit_gates": gates,
             "controls": {"T2-friction-x4": {"drives": [board], "caught": t2_caught}},
             "stiffness_study": {"truth_check": {"planted_inside_ci": True, "error_pct": 1.0},
@@ -107,7 +108,7 @@ def test_the_gate_answer_names_its_drives_and_a_control_on_each():
         assert control["drives"] == [drive] and control["caught"]
         assert f"{drive}:T5-no-load" not in answer["evidence"]["controls"]  # a study statistic, never a must-fail control
     assert "stiffness_power" not in answer["evidence"]  # the stiffness work is a study, never gate evidence
-    assert answer["evidence"]["T5"] == s6.NO_REAL_T5
+    assert answer["evidence"]["T5"] == s6.NO_REAL_T5 and answer["evidence"]["T6"] == s6.NO_REAL_T6
     boards["w2"] = {**boards["w2"], "status": "fail"}
     assert s6.s6_answer(boards, ("w1", "w2", "w3"))["status"] == "fail"
     assert s6.s6_answer({"w1": boards["w1"]}, ("w1", "w2"))["status"] == "not_run"
@@ -123,9 +124,12 @@ def test_the_real_cells_have_no_output_observation_or_load_fixture_so_t5_is_not_
                                 "encoder_blind": {"ratio_verified": True, "gap_ci_half_arcmin": 0.4, "stiffness_measured": True},
                                 "drive_gain_error_pct": 0.1})
     assert gates["T5"]["status"] == "not_run" and gates["T5"]["detail"] == s6.NO_REAL_T5
-    assert all(gates[g]["status"] == "pass" for g in ("T1", "T2", "T6"))
-    assert s6.s6_status(gates) == "partial"  # never pass while T5 is not_run, and not a fault
+    # T6's known-mass drive gain goes through the same virtual weighed mass (the coordinator, 2026-12-12)
+    assert gates["T6"]["status"] == "not_run" and gates["T6"]["detail"] == s6.NO_REAL_T6
+    assert all(gates[g]["status"] == "pass" for g in ("T1", "T2"))
+    assert s6.s6_status(gates) == "partial"  # never pass while T5 / T6 are not_run, and not a fault
     assert s6.s6_status({**gates, "T2": {"status": "fail"}}) == "fail"
+    assert s6.s6_status({**gates, "T1": {"status": "not_run"}}) == "fail"  # only T5 / T6 may be excused
 
 
 @pytest.mark.skipif(importlib.util.find_spec("bam_rack_twin") is None, reason="needs bam_rack_twin (drive_gain, backlash)")
@@ -133,6 +137,7 @@ def test_one_wrist_draw_end_to_end_is_partial_with_its_friction_control_caught_a
     row = s6.run_seed("w1", 0, show=fake_show)
     assert row["status"] == "partial", row["unit_gates"]
     assert row["unit_gates"]["T5"]["status"] == "not_run" and row["unit_gates"]["T2"]["status"] == "pass"
+    assert row["unit_gates"]["T6"]["status"] == "not_run" and abs(row["t6_study"]["drive_gain_error_pct"]) < 5.0
     assert list(row["controls"]) == ["T2-friction-x4"] and row["controls"]["T2-friction-x4"]["caught"]
     study = row["stiffness_study"]
     assert study["T5-no-load"]["caught"] and study["truth_check"]["planted_inside_ci"]
