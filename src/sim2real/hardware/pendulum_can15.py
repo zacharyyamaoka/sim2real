@@ -32,8 +32,6 @@ JOINT = "can15_hinge"  # the twin's hinge name (bam_rack_twin.pendulum_twin.join
 CAN_ID = 15
 ADAPTER = "272813EF"
 BUS = f"fdcanusb:{ADAPTER}"
-DEVICE = adapter_path(ADAPTER)  # -if00 or -if01 (the adapter's firmware since 2026-12-04): pendulum_acceptance.adapter_path's WHY
-ROBOT_CONFIG = RobotConfig.for_hardware(NAME, JointTable(bus=BUS, joints={JOINT: Servo(can_id=CAN_ID)}), {BUS: DEVICE})
 SERVO = "can15"  # the servo instance in the twin (its parameters are can15.<name>)
 CONTROLLER_UUID = "3d5b7053"  # the board's uuid prefix in the record: check it read-only before any motion (a CAN id is reused)
 
@@ -110,6 +108,18 @@ def twin_parameters(version: str = TWIN, *, bus_v: float = BUS_V, record_path: A
         raise ImportError("CAN 15's twin is the pendulum campaign's (bam_rack_twin.pendulum_twin): run in a bam_rack_twin tree that "
                           "carries it (the pinned rack runner tree), not bam_ws main's") from error
     return pendulum_twin.twin_parameters(SERVO, version, bus_v=float(bus_v), record_path=record_path)
+
+
+
+def __getattr__(name: str):
+    """DEVICE (-if00 or -if01, the adapter's firmware since 2026-12-04: pendulum_acceptance.adapter_path's WHY) and ROBOT_CONFIG,
+    resolved when asked for. WHY lazy (rack-s3-r2, 2026-12-11): resolved at import, they made every twin run stat
+    /dev/serial/by-id (the 06:11Z pinned rack run's device guard), and a twin never looks at a device."""
+    if name == "DEVICE":
+        return adapter_path(ADAPTER)
+    if name == "ROBOT_CONFIG":
+        return RobotConfig.for_hardware(NAME, JointTable(bus=BUS, joints={JOINT: Servo(can_id=CAN_ID)}), {BUS: adapter_path(ADAPTER)})
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = ["ADAPTER", "BOARD", "BUS", "BUS_V", "CAN_ID", "CAP_NM", "CONTROLLER", "CONTROLLER_UUID", "DEVICE", "JOINT", "KT_NM_A", "NAME",

@@ -1500,7 +1500,8 @@ class TwinStation:
     def _build(self):
         from robot_msgs.control import HardwareInterface  # noqa: PLC0415
 
-        config = _module_of(self.st.deployment).ROBOT_CONFIG if _module_of(self.st.deployment) is not None else _robot_config(self.st)
+        # WHY never the module's ROBOT_CONFIG (rack-s3-r2, 2026-12-11): that resolves the adapter's /dev path; the twin names it only
+        config = _robot_config(self.st, resolve=False)
         if self.backend_name == "mujoco":
             backend, parameters = station_mujoco(self.st, gravity_scale=self.gravity_scale, drag_nm=self.drag_nm)
             return HardwareInterface.from_robot_description(None, backend, config=config, parameters=parameters)
@@ -1760,13 +1761,14 @@ def station_mujoco(st: Station, *, gravity_scale: float = 1.0, drag_nm: float = 
     return MujocoConfig(pid=pid, initial_rad=st.bottom_rad, cap_nm=st.cap_nm), parameters
 
 
-def _robot_config(st: Station):
+def _robot_config(st: Station, *, resolve: bool = True):
+    """The station's RobotConfig. `resolve=False` (the twin) names the adapter by its legacy by-id spelling without looking under /dev."""
     from robot_msgs.control import JointTable, Servo  # noqa: PLC0415
     from robot_msgs.robot import RobotConfig  # noqa: PLC0415
 
     bus = f"fdcanusb:{st.adapter}"
-    return RobotConfig.for_hardware(st.deployment, JointTable(bus=bus, joints={st.joint: Servo(can_id=st.can_id)}),
-                                    {bus: adapter_path(st.adapter)})
+    device = adapter_path(st.adapter) if resolve else str(BY_ID_DIR / f"usb-mjbots_fdcanusb_{st.adapter}-if00")
+    return RobotConfig.for_hardware(st.deployment, JointTable(bus=bus, joints={st.joint: Servo(can_id=st.can_id)}), {bus: device})
 
 
 SPEEDS = (0.1, 0.25, 0.5, 0.75, 1.0)  # robot_skills WarmUpSpeedRamp's rungs

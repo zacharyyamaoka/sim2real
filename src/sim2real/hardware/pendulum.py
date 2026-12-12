@@ -25,8 +25,6 @@ JOINT = "can11_hinge"
 CAN_ID = 11
 ADAPTER = "272813EF"
 BUS = f"fdcanusb:{ADAPTER}"
-DEVICE = adapter_path(ADAPTER)  # -if00 or -if01 (the adapter's firmware since 2026-12-04): pendulum_acceptance.adapter_path's WHY
-ROBOT_CONFIG = RobotConfig.for_hardware(NAME, JointTable(bus=BUS, joints={JOINT: Servo(can_id=CAN_ID)}), {BUS: DEVICE})
 SERVO = "can11"  # the servo instance in the description / twin (its parameters are can11.<name>)
 
 
@@ -84,6 +82,18 @@ def twin_parameters(source: Any, version: str = "hardware-interface"):
     if source is None:
         raise TypeError("the MuJoCo rack twin needs values: a robot description (its priors), a RobotTwin or a mapping")
     return _pipeline().twin(servo_values(source), version)
+
+
+
+def __getattr__(name: str):
+    """DEVICE (-if00 or -if01, the adapter's firmware since 2026-12-04: pendulum_acceptance.adapter_path's WHY) and ROBOT_CONFIG,
+    resolved when asked for. WHY lazy (rack-s3-r2, 2026-12-11): resolved at import, they made every twin run stat
+    /dev/serial/by-id (the 06:11Z pinned rack run's device guard), and a twin never looks at a device."""
+    if name == "DEVICE":
+        return adapter_path(ADAPTER)
+    if name == "ROBOT_CONFIG":
+        return RobotConfig.for_hardware(NAME, JointTable(bus=BUS, joints={JOINT: Servo(can_id=CAN_ID)}), {BUS: adapter_path(ADAPTER)})
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = ["ADAPTER", "BUS", "CAN_ID", "DEVICE", "JOINT", "NAME", "ROBOT_CONFIG", "board_pid", "servo_values", "twin_parameters"]
