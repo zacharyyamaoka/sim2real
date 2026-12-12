@@ -2545,7 +2545,7 @@ SIM2REAL_PYTHON = "/home/bam/bam_ws/src/core/sim2real/.venv/bin/python"
 # track to this station (camera_track_identity: CAN id, the capture's stamps.npz serial, rows traced to the session's encoder runs, no
 # twin evidence). A commit cannot name its own sha, so the pin is the judge commit; the test holds the frozen judge's source to this one
 JUDGE_ENV = ("env -u VIRTUAL_ENV PYTHONPATH=/archive/datasets/bam_rig/rack_2026-12-11/sim2real_f1a4198/src:/home/bam/bam_ws/src/core/robot_skills/src:"
-             "/home/bam/bam_ws/src/core/robot_bt/src:/home/bam/bam_ws/src/core/robot_diagnostics/src:/home/bam/robot_metrics/src")
+             "/home/bam/bam_ws/src/core/robot_behaviour_tree/src:/home/bam/bam_ws/src/core/robot_diagnostics/src:/home/bam/robot_metrics/src")
 
 
 def twin_s3_track(st: Station, faults: Iterable[str] = ()) -> dict:
