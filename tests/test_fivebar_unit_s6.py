@@ -146,13 +146,36 @@ def test_a_saved_receipt_answers_each_unit_without_measuring_again(tmp_path, mon
     assert s6.save_receipt(boards, [0], tmp_path) != path  # versioned, never overwritten
 
 
-def test_only_the_verified_boards_get_the_encoder_only_estimator_and_a_board_without_it_reads_not_run():
-    """The coordinator (2026-12-12): the peer's encoder-only estimator is verified on j1 / j2 / c1 only; the wrists (and the claw)
-    are not extrapolated to: T1 / T2 not_run there, and with T5 / T6 not_run too S6 has nothing measured: not_run."""
-    assert s6.ENCODER_ONLY_BOARDS == ("j1", "j2", "c1")
+def test_every_board_has_its_verified_estimator_and_a_board_without_one_would_read_not_run():
+    """The coordinator (2026-12-12): j1 / j2 / c1 use the encoder-split estimator, the GIM wrists and the claw the GIM
+    relative-encoder estimator (gim_encoder_fit.py 85113304...); every draw of every drive, seeds 0-13 (seed 8 is W3's failure)."""
+    assert s6.ESTIMATOR_OF == {"j1": "encoder-split", "j2": "encoder-split", "c1": "encoder-split",
+                               "w1": "gim-relative-encoder", "w2": "gim-relative-encoder", "w3": "gim-relative-encoder",
+                               "claw": "gim-relative-encoder"}
+    assert tuple(s6.SEEDS) == tuple(range(14))
     gates = s6.not_run_unit_gates("w1")
     assert {g: v["status"] for g, v in gates.items()} == {"T1": "not_run", "T2": "not_run", "T5": "not_run", "T6": "not_run"}
     assert gates["T2"]["detail"] == s6.NO_ESTIMATOR and s6.s6_status(gates) == "not_run"
+
+
+def test_the_gim_reversal_tape_is_six_seconds_of_held_steps_and_the_fit_wants_four_tapes():
+    import numpy as np
+
+    tape = s6.reversal_targets(1e-3, 8)
+    assert tape.shape == (6000,) and np.all(tape[:200] == 0.0) and np.max(np.abs(tape)) <= 0.45
+    assert np.array_equal(tape, s6.reversal_targets(1e-3, 8)) and not np.array_equal(tape, s6.reversal_targets(1e-3, 9))
+    with pytest.raises(ValueError, match="three smooth"):
+        s6.fit_tracking(object(), 1e-4, [{}] * 3)
+
+
+@pytest.mark.skipif(importlib.util.find_spec("bam_rack_twin") is None, reason="needs bam_rack_twin (drive_gain, backlash)")
+def test_claw_draw_3_fails_t2_on_the_board_only_reference_as_the_peers_refined_result_says():
+    """Independent oracle: the peer's refined-claw-0.json, seed 3: 1.5127x (> 1.5: a FAIL kept, never chased here)."""
+    row = s6.run_seed("claw", 3)
+    assert row["unit_gates"]["T2"]["status"] == "fail" and row["status"] == "fail"
+    assert row["unit_gates"]["T2"]["value"] == pytest.approx(1.5127, abs=0.005)
+    assert row["controls"]["T2-friction-x4"]["caught"] and row["controls"]["T2-friction-x4"]["reference"] == "board-only"
+    assert row["predictive_parameters"]["estimator"] == "gim-relative-encoder"
 
 
 def test_a_board_with_not_run_draws_is_not_run_and_a_mixed_unit_is_partial_naming_the_unmeasured_drives():
