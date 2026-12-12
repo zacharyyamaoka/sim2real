@@ -1362,3 +1362,95 @@ def test_no_rack_twin_receipt_says_no_twin_of_this_station(monkeypatch):
     assert BOARD_TWIN_PENDING in text  # the tree stops at identity, so the mechanical gates there read "an earlier stage ..."
     direct = json.dumps([robot.run_gate(g) for g in ("R2", "R3", *(f"{s}.{x}" for s in _SERVO_SLOTS for x in PA.FAULTS if x[0] == "S"))])
     assert "no twin of this station" not in direct and NO_MECHANICAL_TWIN in direct and BOARD_TWIN_PENDING in direct
+
+
+# ---- part 2 wiring: the four slots' S1 / S2 from driver_moteus' board twin, only when pinned (2026-12-11) --------------------------
+# The roster of record (deployment-db 367d150, links.py slots + installs.jsonl): CAN 12 shoulder_free 3beb3655, CAN 13
+# shoulder_hardstop 2c4971e7, CAN 14 wrist_free c3414184, CAN 1 wrist_hardstop 32bb145a.
+ROSTER = {"shoulder_free": "3beb3655", "shoulder_hardstop": "2c4971e7", "wrist_free": "c3414184", "wrist_hardstop": "32bb145a"}
+
+
+class StubBoardTwin:
+    """Stands in for driver_moteus.installed_rack.InstalledRackElectronics: run_gate("<slot>.<gate>") -> {status, measurements, evidence}."""
+
+    def __init__(self, answers):
+        self.answers, self.asked = answers, []
+
+    def run_gate(self, gate_id):
+        self.asked.append(gate_id)
+        return self.answers(gate_id)
+
+
+def _board(status, uuid=None, measurements=None):
+    def answers(gate_id):
+        slot = gate_id.split(".")[0]
+        if status == "not_run":
+            return {"status": "not_run", "evidence": {"reason": f"{slot}: no record row"}}
+        m = measurements if measurements is not None else [PA.measurement("board uuid == record", True)]
+        return {"status": status, "measurements": m,
+                "evidence": {} if uuid is False else {"record_uuid": uuid or ROSTER[slot]}}
+    return answers
+
+
+def _rack_with(answers):
+    stub = StubBoardTwin(answers)
+    return PA.driver("one-dof-test-rack", "twin", board_twin=stub), stub
+
+
+def test_the_roster_of_record_matches_deployment_db(monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    assert {slot: unit.removeprefix("moteus:") for slot, unit in PA.installed_rack_units().items() if slot in ROSTER} == ROSTER
+
+
+def test_without_a_pin_s1_s2_stay_awaiting_the_board_twin(monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    assert PA.BOARD_TWIN_PIN is None  # lands unpinned: the coordinator sends the final driver_moteus SHA
+    robot = PA.driver("one-dof-test-rack", "twin")
+    for slot in ROSTER:
+        for gate in ("S1", "S2"):
+            out = robot.run_gate(f"{slot}.{gate}")
+            assert out["status"] == "not_run" and BOARD_TWIN_PENDING in out["evidence"]["reason"]
+
+
+@pytest.mark.parametrize("status", ["pass", "partial", "fail"])
+def test_a_pinned_board_twin_answers_s1_s2_with_its_status_unchanged_when_the_uuid_is_the_rosters(status, monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    robot, stub = _rack_with(_board(status))
+    for slot in ROSTER:
+        for gate in ("S1", "S2"):
+            out = robot.run_gate(f"{slot}.{gate}")
+            assert out["status"] == status, (slot, gate, out)
+            assert out["evidence"]["roster_unit"] == f"moteus:{ROSTER[slot]}"
+    assert sorted(stub.asked) == sorted(f"{s}.{g}" for s in ROSTER for g in ("S1", "S2"))
+
+
+def test_a_board_twin_uuid_that_is_not_the_rosters_fails(monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    robot, _ = _rack_with(_board("pass", uuid="e68d08fb"))  # CAN 11's board answering in shoulder_free's slot
+    for slot in ROSTER:
+        assert robot.run_gate(f"{slot}.S1")["status"] == "fail"
+
+
+@pytest.mark.parametrize("status", ["pass", "partial"])
+def test_a_board_twin_answer_without_a_uuid_never_passes(status, monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    robot, _ = _rack_with(_board(status, uuid=False))
+    assert robot.run_gate("wrist_free.S2")["status"] == "fail"
+
+
+def test_the_board_twins_not_run_passes_through_and_other_gates_never_ask_it(monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    robot, stub = _rack_with(_board("not_run"))
+    out = robot.run_gate("wrist_hardstop.S1")
+    assert out["status"] == "not_run" and "no record row" in out["evidence"]["reason"]
+    for gate in ("S3", "S4", "S5", "S6"):
+        assert robot.run_gate(f"wrist_hardstop.{gate}")["status"] == "not_run"
+    assert PA.BOARD_TWIN_PENDING in robot.run_gate("wrist_hardstop.S5")["evidence"]["reason"]
+    assert stub.asked == ["wrist_hardstop.S1"]
+    assert robot.run_gate("shoulder_pendulum.servo.S1")["status"] == "pass"  # a twinned station never asks the board twin
+
+
+def test_the_board_twin_is_never_asked_on_the_real_rack(monkeypatch):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    with pytest.raises(ValueError):
+        PA.driver("one-dof-test-rack", "rack", board_twin=StubBoardTwin(_board("pass")))
