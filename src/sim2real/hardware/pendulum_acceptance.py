@@ -938,14 +938,16 @@ def installed_rack_units() -> dict[str, str]:
     return {child.slot: child.unit for child in children if child.slot and child.unit}
 
 
-def _unit_matches(expected: str, actual: Any) -> bool:
-    """An install's unit (moteus:<8 hex>) against what a board reported: the same 8 hex, or a full UUID starting with them."""
-    uuid = str(actual or "").removeprefix("moteus:").lower()
-    unit = expected.removeprefix("moteus:").lower()
-    full_uuid = uuid.replace("-", "")
-    matches_short_uuid = (expected.startswith("moteus:") and len(unit) == 8 and len(full_uuid) == 32
-                          and all(char in "0123456789abcdef" for char in full_uuid) and full_uuid[:8] == unit)
-    return bool(uuid) and (unit == uuid or matches_short_uuid)
+def _unit_matches(expected: str, actual: Any, full: str | None = None) -> bool:
+    """An install's unit (moteus:<8 hex>) against what a board reported, by the credit rule (_credit_uuid): `full` is the station's full
+    uuid of record, if any. A full answer is compared with it exactly; 8 hex decide only when one side has no more."""
+    return _credit_uuid(expected, full, actual)
+
+
+def _full_uuid_of_record(slot: str) -> str | None:
+    """The full board uuid the slot's station records (the rack's four servo slots), else None (the roster's 8 hex are all we have)."""
+    name = SLOTS.get(slot, slot)
+    return station(name).board_uuid_full if name in STATION_BUILDERS and name not in SLOTS.values() else None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1042,20 +1044,27 @@ def fitted_gate_runner(pin: FittedTwinPin) -> Callable[..., Mapping[str, Any]]:
 
 
 def _credit_uuid(roster_unit: str, full: str | None, uuid: Any) -> bool:
-    """Whether a delegate's evidence["record_uuid"] is the slot's board.
+    """Whether a reported uuid (a delegate's evidence["record_uuid"], or the real rack's observed unit) is the slot's board.
 
     WHY never a prefix rescue (the coordinator's bug report, 2026-12-12: 3beb3655-...-013b3 was credited against ...-013b2): a full uuid
     is compared with the station's full uuid of record, exactly; the roster's 8 hex decide only when one side carries no more than 8 hex,
-    and then exactly. A roster whose 8 hex differ from the station's full uuid is a conflict: never credit."""
-    roster = roster_unit.removeprefix("moteus:").lower()
-    text = str(uuid or "").strip().lower()
+    and then exactly. A roster whose 8 hex differ from the station's full uuid is a conflict: never credit. One rule for the board twin,
+    the fitted delegates and the real rack's coverage (_unit_matches)."""
+    roster = str(roster_unit or "").removeprefix("moteus:").lower()
+    text = str(uuid or "").strip().removeprefix("moteus:").lower()
     if not text or not roster:
         return False
     if full is not None and full.lower()[:8] != roster:
         return False
-    if len(text.replace("-", "")) > 8 and full is not None:
+    if text == roster:
+        return True
+    hexes = text.replace("-", "")
+    if len(hexes) <= 8:
+        return False
+    if full is not None:
         return text == full.lower()
-    return text[:8] == roster and (len(text.replace("-", "")) == 8 or full is None)
+    return (str(roster_unit).startswith("moteus:") and len(roster) == 8 and len(hexes) == 32
+            and all(char in "0123456789abcdef" for char in hexes) and hexes[:8] == roster)
 
 
 def judge_board_twin(slot: str, roster_unit: str, board: Mapping[str, Any], pin: BoardTwinPin | None = None,
@@ -1095,12 +1104,13 @@ def judge_fitted(slot: str, gate: str, st: "Station", roster_unit: str, answer_:
 
 
 def _rack_coverage(expected_units, observed_units, slots, without_twin=None):
-    """`without_twin` {slot: reason}: slots the twin has no station for (twin only); their checks read not_run with that reason."""
+    """`without_twin` {slot: reason}: slots the twin has no station for (twin only); their checks read not_run with that reason.
+    Each observed unit is matched by the credit rule against the slot's station full uuid of record (_full_uuid_of_record)."""
     without_twin = dict(without_twin or {})
     measurements = [measurement("installed rack roster known", bool(expected_units))]
     evidence = {}
     for slot, expected in expected_units.items():
-        matches = _unit_matches(expected, observed_units.get(slot))
+        matches = _unit_matches(expected, observed_units.get(slot), _full_uuid_of_record(slot))
         if slot in without_twin:
             measurements.append(measurement(f"{slot}: measured installed unit", None, outcome="not_run"))
             evidence[slot] = {"expected_unit": expected, "observed_unit": None, "has_evidence": False, "reason": without_twin[slot]}
