@@ -137,11 +137,13 @@ def test_a_geared_twin_without_an_output_observation_still_fails_closed(monkeypa
 def test_whole_twin_dat_of_pendulum_can11_end_to_end():
     """The servo sub-assembly first (its isolated gates are stored), then the pendulum: every gate measured on the twin.
 
-    The rigid analytical twin cannot measure gear stiffness, so S6 fails and its later servo stages do not run."""
+    The rigid analytical twin has no gear to measure: T5 is not_run (the dispatcher's option (b), 2026-12-11), so S6 is partial,
+    the verdicts amber, never green, and the later servo stages do not run."""
     servo, pendulum = run_ladder(("pendulum_can11", "pendulum"), robot=PA.driver("pendulum_can11", "twin"))
-    assert servo.deployment == "pendulum_can11/servo" and servo.verdict == "red" and servo.mode == "twin"
-    assert pendulum.mode == "twin" and pendulum.verdict == "red", pendulum.verdict_reason
+    assert servo.deployment == "pendulum_can11/servo" and servo.verdict == "amber" and servo.mode == "twin"
+    assert pendulum.mode == "twin" and pendulum.verdict == "amber", pendulum.verdict_reason
     assert {g.id for g in pendulum.gates if g.status != "pass"} == {"servo.S6", "servo.S8", "servo.S9", "P11"} and pendulum.gate("P11").status == "partial"
+    assert pendulum.gate("servo.S6").status == "partial"
     s7 = pendulum.gate("servo.S7")  # isolated: read from the servo's stored twin result, with its stamp
     assert s7.status == "pass" and s7.evidence["from"] == "pendulum_can11/servo" and s7.evidence["from_mode"] == "twin"
     p4 = pendulum.gate("P4")
