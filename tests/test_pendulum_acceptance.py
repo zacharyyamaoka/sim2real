@@ -1413,15 +1413,17 @@ def test_without_a_pin_s1_s2_stay_awaiting_the_board_twin(monkeypatch):
 
 
 @pytest.mark.parametrize("status", ["pass", "partial", "fail"])
-def test_a_pinned_board_twin_answers_s1_s2_with_its_status_unchanged_when_the_uuid_is_the_rosters(status, monkeypatch):
+def test_a_pinned_board_twin_answers_s1_only_with_its_status_unchanged_when_the_uuid_is_the_rosters(status, monkeypatch):
+    # changed after it first ran (2026-12-11, the coordinator): delegate S1 only; S2 stays "awaiting board twin" until he says
     monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
     robot, stub = _rack_with(_board(status))
     for slot in ROSTER:
-        for gate in ("S1", "S2"):
-            out = robot.run_gate(f"{slot}.{gate}")
-            assert out["status"] == status, (slot, gate, out)
-            assert out["evidence"]["roster_unit"] == f"moteus:{ROSTER[slot]}"
-    assert sorted(stub.asked) == sorted(f"{s}.{g}" for s in ROSTER for g in ("S1", "S2"))
+        out = robot.run_gate(f"{slot}.S1")
+        assert out["status"] == status, (slot, out)
+        assert out["evidence"]["roster_unit"] == f"moteus:{ROSTER[slot]}"
+        s2 = robot.run_gate(f"{slot}.S2")
+        assert s2["status"] == "not_run" and BOARD_TWIN_PENDING in s2["evidence"]["reason"]
+    assert sorted(stub.asked) == sorted(f"{s}.S1" for s in ROSTER)
 
 
 def test_a_board_twin_uuid_that_is_not_the_rosters_fails(monkeypatch):
@@ -1454,3 +1456,57 @@ def test_the_board_twin_is_never_asked_on_the_real_rack(monkeypatch):
     monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
     with pytest.raises(ValueError):
         PA.driver("one-dof-test-rack", "rack", board_twin=StubBoardTwin(_board("pass")))
+
+
+# ---- the pin from config (env SIM2REAL_BOARD_TWIN), S1 only, provisional, faults on that station only ---------------------------
+def _pin_env(monkeypatch, sha="4fd9b784dd5aa2c0a053ec947340cbc0ebf2780a", **extra):
+    monkeypatch.delenv("DEPLOYMENT_INSTALLS", raising=False)
+    monkeypatch.setenv("SIM2REAL_BOARD_TWIN", json.dumps({"driver_moteus_sha": sha, "record": "/r/record.json",
+                                                         "installs": "/r/installs.jsonl", "provisional": "pin 4fd9b784 local-only",
+                                                         **extra}))
+    made = []
+
+    def factory(pin, faults):
+        made.append((pin, tuple(faults)))
+        board_faults = set(faults)
+        def answers(gate_id):
+            if gate_id in board_faults:  # Codex's address fault: the board answers on another CAN id
+                return {"status": "fail", "measurements": [PA.measurement("answered_on_can_id", None)],
+                        "evidence": {"record_uuid": ROSTER[gate_id.split(".")[0]]}}
+            return _board("pass")(gate_id)
+        return StubBoardTwin(answers)
+    monkeypatch.setattr(PA, "board_twin_from_pin", factory)
+    monkeypatch.setattr(PA, "installed_driver_moteus_sha", lambda: "4fd9b784dd5aa2c0a053ec947340cbc0ebf2780a")
+    return made
+
+
+def test_the_pin_comes_from_config_delegates_s1_only_and_marks_it_provisional(monkeypatch):
+    _pin_env(monkeypatch)
+    assert PA.BOARD_TWIN_PIN is None  # never a default in code
+    robot = PA.driver("one-dof-test-rack", "twin")
+    for slot in ROSTER:
+        out = robot.run_gate(f"{slot}.S1")
+        assert out["status"] == "pass" and out["evidence"]["provisional"] == "pin 4fd9b784 local-only"
+        assert out["evidence"]["driver_moteus"] == "4fd9b784dd5aa2c0a053ec947340cbc0ebf2780a"
+        assert BOARD_TWIN_PENDING in robot.run_gate(f"{slot}.S2")["evidence"]["reason"]
+        for gate in ("S3", "S4", "S6"):
+            assert NO_MECHANICAL_TWIN in robot.run_gate(f"{slot}.{gate}")["evidence"]["reason"]
+
+
+@pytest.mark.parametrize("faulted", list(ROSTER))
+@pytest.mark.parametrize("kind", ["uuid_mismatch", "address"])
+def test_each_stations_s1_fault_turns_only_that_station_red(faulted, kind, monkeypatch):
+    made = _pin_env(monkeypatch)
+    fault = f"{faulted}.S1" + (".uuid_mismatch" if kind == "uuid_mismatch" else "")
+    robot = PA.driver("one-dof-test-rack", "twin", faults=[fault])
+    statuses = {slot: robot.run_gate(f"{slot}.S1")["status"] for slot in ROSTER}
+    assert statuses == {slot: "fail" if slot == faulted else "pass" for slot in ROSTER}
+    # the address fault is the board twin's own; the uuid mismatch is this driver's and never reaches it
+    assert made[-1][1] == ((fault,) if kind == "address" else ())
+
+
+def test_a_board_twin_at_another_commit_than_the_pin_is_not_run(monkeypatch):
+    _pin_env(monkeypatch)
+    monkeypatch.setattr(PA, "installed_driver_moteus_sha", lambda: "503e6eb000000000000000000000000000000000")
+    out = PA.driver("one-dof-test-rack", "twin").run_gate("wrist_free.S1")
+    assert out["status"] == "not_run" and "503e6eb" in out["evidence"]["reason"] and "4fd9b784" in out["evidence"]["reason"]
