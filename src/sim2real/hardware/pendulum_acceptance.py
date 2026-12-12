@@ -137,20 +137,20 @@ class Station:
     board_uuid: str  # the board of record (8 hex)
     firmware: str  # the firmware of record
     unit: str  # the unit's serial (Deployment DB installs.jsonl)
-    gravity_nm: float  # m g r of the description (P1's reference)
-    bottom_rad: float  # the gravity bottom, joint frame
+    gravity_nm: float | None  # m g r of the description (P1's reference); None: none identified (a balanced link)
+    bottom_rad: float | None  # the gravity bottom, joint frame; None for a balanced link (no bottom)
     inertia_kg_m2: float
     coulomb_nm: float
     damping_nm_s_rad: float
     kp: float  # the board's servo.pid_position.kp, N.m/rev (output frame)
     kd: float  # N.m.s/rev
-    cap_nm: float  # the runner's torque cap
+    cap_nm: float | None  # the runner's torque cap; None: no runner of record for this station
     config: Mapping[str, float]  # the config of record (the twin's board starts at it; S2 diffs against it)
-    tape_rad: float  # the 1.0 rung: 0 -> tape_rad -> 0 from the bottom, raised cosine legs
-    tape_leg_s: float
+    tape_rad: float | None  # the 1.0 rung: 0 -> tape_rad -> 0 from the bottom, raised cosine legs; None: no tape of record
+    tape_leg_s: float | None
     kt_nm_a: float  # output torque per q-axis amp (the winding's I^2 R heat)
     winding_ohm: float
-    torque_noise_nm: float
+    torque_noise_nm: float | None
     # WHY shared by every station: bam_dev_pkgs 8259aa9da, records/one-dof-test-rack/deployment.json (CAN15 bus_voltage_window_note)
     # records the common 24 V / 600 W PSU installed December 2. The standalone CAN15 ladder replays the earlier 36 V release.
     bus_supply_v: float = 24.0
@@ -169,6 +169,17 @@ class Station:
     # the physical serial of the D405 that sees this station (the rack record's camera whose `sees` holds this CAN id); a camera track
     # proves S3 / P3 for this station only when it recorded this serial and this CAN id (camera_track_identity). None = no camera of record
     camera_serial: str | None = None
+    # The rack's servo slots (part 3, 2026-12-12; names are the coordinator's contract that Codex builds S3/S4 against). Defaults keep
+    # CAN 11 / CAN 15 as they were.
+    twin_json: str | None = None  # the adopted twin these values were frozen from (path; its version is the file name)
+    rest_rad: float | None = None  # where the joint rests (the sim's start), joint frame = the board's output frame for these stations
+    stops_rad: tuple[float | None, float | None] = (None, None)  # (lower, upper), joint frame; None: no stop on that side
+    stops_measured: tuple[bool, bool] = (False, False)  # aligned with stops_rad: False = CAD or none
+    stop_stiffness_nm_rad: tuple[float | None, float | None] = (None, None)  # measured contact stiffness per side, None: unmeasured
+    gear_stiffness_nm_rad: float | None = None  # the output mesh's stiffness; None: unmeasured
+    backlash_rad: float | None = None  # None: unmeasured
+    board_uuid_full: str | None = None  # the full board uuid where deployment-db records it (board_uuid stays the 8 hex)
+    description_sign: int = 1  # S3's expected sign: the board's direction against the description (camera-directions board_sign)
     sources: Mapping[str, str] = field(default_factory=dict)
 
     @property
@@ -312,7 +323,61 @@ def _can15() -> Station:
         })
 
 
-STATION_BUILDERS: dict[str, Callable[[], Station]] = {"pendulum_can11": _can11, "pendulum_can15": _can15}
+def _rack_slot(slot: str) -> Station:
+    """One of the rack's four servo slots (CAN 12 / 13 / 14 / 1) from its frozen adopted twin (sim2real.hardware.rack_slot_twins, written
+    by tools/freeze_rack_slot_twins.py). Every value is the twin's or the record's; what nobody measured is None and its source says so."""
+    from .rack_slot_twins import INPUTS, SLOT_TWINS  # noqa: PLC0415
+
+    t, b = SLOT_TWINS[slot], SLOT_TWINS[slot]["board"]
+    missing = "missing: "
+    gear = "missing: no gear stiffness or backlash measured for this station" if t["gear_stiffness_nm_rad"] is None else (
+        f"{t['version']} (resolved base {t['resolved_version']}): the October limiting round's mesh {t['gear_stiffness_nm_rad']} N.m/rad, "
+        f"gap {t['backlash_rad']} rad")
+    return Station(
+        deployment=f"{RACK}/{slot}", slot=slot, can_id=t["can_id"], adapter="272813EF", joint=f"can{t['can_id']}_hinge",
+        board_uuid=t["board_uuid"], firmware="1.1.2", unit=f"moteus:{t['board_uuid']}",
+        gravity_nm=t["gravity_nm"], bottom_rad=t["gravity_bottom_rad"], inertia_kg_m2=t["armature_kg_m2"],
+        coulomb_nm=t["friction_lugre"]["coulomb_nm"], damping_nm_s_rad=t["damping_nm_s_rad"],
+        kp=b["kp"], kd=b["kd"], cap_nm=None,
+        config={"servo.pid_position.kp": b["kp"], "servo.pid_position.ki": b["ki"], "servo.pid_position.kd": b["kd"],
+                "servo.max_current_A": b["max_current_A"], "motor_position.rotor_to_output_ratio": b["rotor_to_output_ratio"],
+                "servo.max_voltage": b["max_voltage"]},
+        tape_rad=None, tape_leg_s=None, kt_nm_a=t["kt_nm_a"], winding_ohm=b["resistance_ohm"], torque_noise_nm=None,
+        stop_allocation_mrad=_allocation(t["can_id"]),
+        twin_json=t["twin_json"], rest_rad=t["rest_rad"], stops_rad=tuple(t["stops_rad"]), stops_measured=tuple(t["stops_measured"]),
+        stop_stiffness_nm_rad=tuple(t["stop_stiffness_nm_rad"]), gear_stiffness_nm_rad=t["gear_stiffness_nm_rad"],
+        backlash_rad=t["backlash_rad"], board_uuid_full=t["board_uuid_full"], description_sign=t["board_sign"],
+        sources={
+            "twin_json": f"{t['twin_json']} (sha256 {t['twin_json_sha256'][:12]}), adopted {t['adopted_utc']}, base {t['base_version']}; "
+                         f"resolved: {t['resolved_label']}" + (f"; {t['drive_note']}" if t["drive_note"] else ""),
+            "inertia/coulomb/damping": f"{t['version']}: armature {t['armature_kg_m2']} kg.m^2, LuGre Coulomb {t['friction_lugre']['coulomb_nm']} "
+                                       f"N.m (plant; static {t['friction_lugre']['static_nm']}, torque_scale {t['torque_scale']}), viscous "
+                                       f"{t['damping_nm_s_rad']} N.m.s/rad",
+            "gravity_nm/bottom_rad": missing + f"a balanced link; the twin carries no gravity term ({t['gravity_source']}), so it has no "
+                                     "bottom. The 2026-11-15 bring-up notes a balance residual (camera-directions note) that no twin fitted",
+            "kp/kd/config": f"the board of record: {b['source']} (the rack record the board twin reads, {INPUTS['record']})",
+            "kt_nm_a": f"{t['version']}'s drive: {t['drive_source']}",
+            "winding_ohm": f"the board's resistance_ohm, {b['source']}",
+            "rest_rad": t["rest_source"],
+            "stops_rad": f"bam_dev_pkgs 6b41bc35a calibration/2026-12-11-camera-directions.json: {t['stops_note'] or 'no stop'} "
+                         f"(measured: {t['stops_measured']})",
+            "stop_stiffness_nm_rad": t["stop_stiffness_source"],
+            "gear_stiffness_nm_rad/backlash_rad": gear,
+            "description_sign": f"board_sign {t['board_sign']:+d}: bam_dev_pkgs 6b41bc35a calibration/2026-12-11-camera-directions.json "
+                                f"stations.{slot}.cad (camera/encoder evidence)",
+            "board_uuid_full": f"deployment-db installs.jsonl, the {slot} install's measured identity readback (2026-12-11)",
+            "cap_nm/tape/torque_noise_nm": missing + "no runner torque cap, tape or torque noise of record for this servo station",
+            "stop_allocation_mrad": f"sim2real.cards.servo_gates.STOP_ALLOCATION_MRAD[{t['can_id']}]",
+            "max_bus_voltage_v/bus/tracking/winding_cap": "the Station defaults, not set for this station",
+        })
+
+
+STATION_BUILDERS: dict[str, Callable[[], Station]] = {
+    "pendulum_can11": _can11, "pendulum_can15": _can15,
+    # WHY keyed by slot name (the coordinator's part-3 contract): not in SLOTS, so the rack driver still answers their mechanical gates
+    # NO_MECHANICAL_TWIN until a gate uses these stations
+    **{slot: (lambda slot=slot: _rack_slot(slot)) for slot in ("shoulder_free", "shoulder_hardstop", "wrist_free", "wrist_hardstop")},
+}
 SLOTS = {"shoulder_pendulum": "pendulum_can11", "wrist_pendulum": "pendulum_can15"}
 
 

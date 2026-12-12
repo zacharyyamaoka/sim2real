@@ -99,7 +99,7 @@ def test_stops_say_what_was_measured():
     assert can1.stop_stiffness_nm_rad == (None, 460.8)  # stop_can1.json (10-23) pressed the upper stop only
     can13 = PA.station("shoulder_hardstop")
     assert can13.stops_rad[0] == -0.2185 and can13.stops_measured == (True, False)
-    assert math.isclose(can13.stops_rad[1], -0.2185 + math.radians(344.016), abs_tol=1e-4)  # CAD arc, not measured
+    assert math.isclose(can13.stops_rad[1], -0.2185 + math.radians(344.0), abs_tol=1e-4)  # the record's CAD arc (upper_cad_arc_deg), not measured
     assert can13.stop_stiffness_nm_rad == (None, None)
 
 
