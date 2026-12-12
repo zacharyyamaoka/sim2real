@@ -871,24 +871,67 @@ def installed_rack_units() -> dict[str, str]:
     return {child.slot: child.unit for child in children if child.slot and child.unit}
 
 
+def _unit_matches(expected: str, actual: Any) -> bool:
+    """An install's unit (moteus:<8 hex>) against what a board reported: the same 8 hex, or a full UUID starting with them."""
+    uuid = str(actual or "").removeprefix("moteus:").lower()
+    unit = expected.removeprefix("moteus:").lower()
+    full_uuid = uuid.replace("-", "")
+    matches_short_uuid = (expected.startswith("moteus:") and len(unit) == 8 and len(full_uuid) == 32
+                          and all(char in "0123456789abcdef" for char in full_uuid) and full_uuid[:8] == unit)
+    return bool(uuid) and (unit == uuid or matches_short_uuid)
+
+
+@dataclasses.dataclass(frozen=True)
+class BoardTwinPin:
+    """driver_moteus' board twin of the rack's installed boards (driver_moteus.installed_rack.InstalledRackElectronics), pinned:
+    the driver_moteus commit it must be, and its inputs (the rack record and installs.jsonl)."""
+    driver_moteus_sha: str
+    record: str
+    installs: str
+
+
+# WHY None (the coordinator, 2026-12-11): the rack twin runner asks driver_moteus' board twin for the four servo slots' S1 / S2
+# only once Codex publishes its final SHA; until then those gates read BOARD_TWIN_PENDING. Set this to a BoardTwinPin to turn it on.
+BOARD_TWIN_PIN: BoardTwinPin | None = None
+BOARD_TWIN_GATES = frozenset({"S1", "S2"})  # what driver_moteus' board twin answers (S5 not yet: it stays BOARD_TWIN_PENDING)
+
+
+def board_twin_from_pin(pin: BoardTwinPin) -> Any:
+    from driver_moteus.installed_rack import InstalledRackElectronics  # noqa: PLC0415
+
+    return InstalledRackElectronics(Path(pin.record), Path(pin.installs), faults=())
+
+
+def judge_board_twin(slot: str, roster_unit: str, board: Mapping[str, Any], pin: BoardTwinPin | None = None) -> dict:
+    """A board twin's answer for one of the rack's slots, credited only to the board the roster installs there.
+
+    Its status is carried unchanged (S2's unmeasured fields keep it partial) when its evidence["record_uuid"] is the roster's unit
+    (deployment-db's installs for `slot`); a different uuid, or none, fails. Its not_run passes through as not_run."""
+    source = {"source": "driver_moteus board twin (InstalledRackElectronics)", "roster_unit": roster_unit,
+              **({"driver_moteus": pin.driver_moteus_sha} if pin else {})}
+    evidence = {**dict(board.get("evidence") or {}), **source}
+    measurements = list(board.get("measurements") or [])
+    if board.get("status") == "not_run":
+        return {"status": "not_run", "evidence": evidence, "measurements": measurements}
+    uuid = evidence.get("record_uuid")
+    matches = _unit_matches(roster_unit, uuid)
+    measurements.append(measurement(f"{slot}: board uuid == deployment-db roster", matches if uuid else None))
+    status = board.get("status") if matches and board.get("status") in ("pass", "partial", "fail") else "fail"
+    return {"status": status, "evidence": evidence, "measurements": measurements}
+
+
 def _rack_coverage(expected_units, observed_units, slots, without_twin=None):
     """`without_twin` {slot: reason}: slots the twin has no station for (twin only); their checks read not_run with that reason."""
     without_twin = dict(without_twin or {})
     measurements = [measurement("installed rack roster known", bool(expected_units))]
     evidence = {}
     for slot, expected in expected_units.items():
+        matches = _unit_matches(expected, observed_units.get(slot))
         if slot in without_twin:
             measurements.append(measurement(f"{slot}: measured installed unit", None, outcome="not_run"))
             evidence[slot] = {"expected_unit": expected, "observed_unit": None, "has_evidence": False, "reason": without_twin[slot]}
             continue
         actual = observed_units.get(slot)
-        # Installs use moteus:<8 hex>. A device can report the full UUID.
-        uuid = str(actual or "").removeprefix("moteus:").lower()
-        unit = expected.removeprefix("moteus:").lower()
-        full_uuid = uuid.replace("-", "")
-        matches_short_uuid = (expected.startswith("moteus:") and len(unit) == 8 and len(full_uuid) == 32
-                              and all(char in "0123456789abcdef" for char in full_uuid) and full_uuid[:8] == unit)
-        matches = bool(uuid) and (unit == uuid or matches_short_uuid)
         measurements.append(measurement(f"{slot}: measured installed unit", matches and slot in slots))
         evidence[slot] = {"expected_unit": expected, "observed_unit": actual, "has_evidence": slot in slots}
     return measurements, evidence
@@ -2770,6 +2813,7 @@ class PendulumAcceptance:
         # WHY (2026-12-02, a rack `--ladder` run recorded S3 FAIL with nothing measured): when this driver refuses a motion the tree
         # asked for (PreflightCheck's Home on the rack), it says why here, and robot_skills' RunGate records not_run, not fail
         self.motion_refused = ""
+        self.board_twin: Any = None  # driver_moteus' board twin for the rack slots without a station (twin only; driver() sets it)
 
     def _refuse(self, why: str) -> bool:
         self.motion_refused = why
@@ -2780,6 +2824,8 @@ class PendulumAcceptance:
         st, gate = self._route(gate_id)
         slot = gate_id.split(".")[0] if "." in gate_id else ""
         if st is None and slot in self.unmodelled_slots():
+            if self.board_twin is not None and gate in BOARD_TWIN_GATES:
+                return judge_board_twin(slot, installed_rack_units()[slot], self.board_twin.run_gate(f"{slot}.{gate}"), BOARD_TWIN_PIN)
             return not_run(self.unmodelled_slots(gate)[slot])
         if st is None:
             return not_run(f"{gate_id}: no station of this driver answers it ({', '.join(self.stations)})")
@@ -3089,7 +3135,7 @@ class PendulumAcceptance:
 
 def driver(deployment: str, backend: str = "twin", *, faults: Iterable[str] = (), sim: str = "analytical", seed: int = 0,
            record: str | Path | None = None, sessions: Mapping[str, str | Path] | None = None,
-           evidence_dir: str | Path | None = None) -> PendulumAcceptance:
+           evidence_dir: str | Path | None = None, board_twin: Any = None) -> PendulumAcceptance:
     """The driver for a pendulum deployment ("pendulum_can11", "pendulum_can11/servo", "pendulum_can15") or the rack ("one-dof-test-rack").
 
     backend "twin": every gate measured on the twin (`sim`: "analytical" or "mujoco"; `faults`: gate ids whose fault is injected).
@@ -3104,7 +3150,12 @@ def driver(deployment: str, backend: str = "twin", *, faults: Iterable[str] = ()
         source = RackSource(stations, record=record, sessions=sessions, evidence_dir=evidence_dir)
     else:
         raise ValueError(f"backend {backend!r}: twin or rack")
-    return PendulumAcceptance(deployment, source, stations)
+    if board_twin is not None and backend != "twin":
+        raise ValueError("a board twin answers the twin run only; on the rack the boards answer themselves")
+    robot = PendulumAcceptance(deployment, source, stations)
+    if backend == "twin" and base == RACK:
+        robot.board_twin = board_twin if board_twin is not None else (board_twin_from_pin(BOARD_TWIN_PIN) if BOARD_TWIN_PIN else None)
+    return robot
 
 
 # =========================================================================== command line
