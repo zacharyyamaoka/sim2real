@@ -390,3 +390,18 @@ def test_control_two_stiff_stops_still_measure(k, min_measured):
     assert flagged <= 5, flagged
     assert measured >= min_measured, measured
     assert covered >= 0.9 * measured, (covered, measured)
+
+
+def test_control_an_unbounded_stop_blocks_measured_even_when_both_are_stiff():
+    """Codex's second false green (asymmetric-stop-qf6dobjP/uncertain.py, verbatim numbers): both stops stiff (1 %), but the + flank's
+    holds are seen through a camera 70x noisier. Alone the + flank is unbounded (32 % > 25 %); pooled with the - flank it read 16 % and
+    "measured". A flank whose share is not bounded on its own blocks the paired result."""
+    torque = np.r_[np.arange(1, 4.1, 0.5), -np.arange(1, 4.1, 0.5)]
+    output = torque / 594000
+    motor = output + torque / 6000 + np.sign(torque) * 0.0004
+    sigma = np.where(torque > 0, 7e-5, 1e-6)
+    alone = fit_hardstop_k(torque[torque > 0], motor[torque > 0], output[torque > 0], output_se=sigma[torque > 0])
+    assert not alone["stiffness_measured"] and alone["reason"].startswith("stop compliance not bounded")
+    fit = fit_hardstop_k(torque, motor, output, output_se=sigma)
+    assert not fit["stiffness_measured"] and "not bounded" in fit["reason"] and "+1" in fit["reason"]
+    assert fit["flanks"]["+1"]["stop_share_ci95_high"] > STOP_SHARE_MAX >= fit["flanks"]["-1"]["stop_share_ci95_high"]
