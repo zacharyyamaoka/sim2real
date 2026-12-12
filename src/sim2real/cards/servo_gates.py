@@ -29,37 +29,44 @@ def allocation_mrad(share_mm: float, lever_m: float) -> float:
     return share_mm / lever_m
 
 
-# --- the pilot five-bar's stop allocation (servo.S4's target on bam-fb-arm and fivebar-bench) ----------------------------------------
+# --- the pilot five-bar's stop allocation (servo.S4's target on fivebar-bench and bam-fb-arm) ----------------------------------------
 # WHY a separate table, keyed by slot unit + joint (the roadmap coordinator, 2026-12-12): STOP_ALLOCATION_MRAD is keyed by CAN id and set
-# for the RACK boards; it does not apply to the five-bar's CAN 11-16 even where the ids coincide.
-# WHY these numbers (agent default, Zach to confirm): the rack's documented method above, unchanged, with two inputs replaced -
+# for the RACK boards; it does not apply to the five-bar's CAN 11-17 even where the ids coincide.
+# WHY these numbers (agent default, Zach to confirm): the rack's documented method above, unchanged, with three inputs replaced -
 #   1. the gate: Zach's 1 mm (sim2real.result.TOOL_GATE_MM; 2026-11-11 "we certainly need final tool error sub 1mm"), not the 5 mm of
 #      Oct 24. The rack's shares (2, 2, 1 mm) RSS to 3 mm = 3/5 of its gate; kept: the five-bar's shares RSS to 3/5 x 1 mm = 0.6 mm.
-#   2. the joints and lever arms: the rack's class ratio (JMC 10:1 shoulder 2 : wrist GIM4305 1) on the five-bar's six tool-moving
-#      drives - j1 j2 c1 are JMC 60ASM400 + AD60 10:1 (robot_controllers FivebarTruth), w1-w3 GIM4305-10. One class unit u:
-#      u x sqrt(3 x 2^2 + 3 x 1^2) = 0.6 mm -> u = 0.6 / sqrt(15) = 0.154919 mm; shoulder share 2u = 0.309839 mm, wrist u.
-#      Lever arm = ||d tool / d q_j|| at the deployment's READY (bam_dev_pkgs ac64b975a named_poses ready_to_pick: j1 -2, j2 1.8436,
-#      c1 24.8919, w1 -66.1662, w2 90, w3 0 deg), the loop closed, at the twin's tool site (robot_controllers bff6c6f
-#      fivebar.TOOL_SITE, on the claw hinge's axis), central difference 1e-5 rad (5e-6 agrees to 1e-9): driver_moteus
-#      tools/pilot_m2_controls/s4_home.py lever. A peer's independent FK at the c05_01 final READY (claw-body origin) agrees to 1e-6
-#      on c1 and the wrist, 0.1 % on j1, 1.3 % on j2 (its READY's j2 is 1.262 deg, this one 1.844):
-#      /archive/datasets/bam_rig/fivebar_m1_sim/reference-spread-1vUArQ/ready-sensitivity.json.
-#   allocation = share / lever: j1 0.309839 / 0.421938 = 0.734, j2 / 0.187748 = 1.650, c1 / 0.274196 = 1.130, w1 0.154919 / 0.092378
-#   = 1.677, w2 / 0.069500 = 2.229, w3 / 0.013086 = 11.84 mrad.
+#   2. the classes: the rack's ratio by drive type, JMC 10:1 2 : GIM4305 1 (the rack's elbow class has no five-bar drive). j1 j2 c1 are
+#      JMC 60ASM400 + 10:1; w1-w3 and the claw (CAN 17) GIM4305-10 (bam_rack_twin records/fivebar-bench/deployment.json). One unit u:
+#      u x sqrt(3 x 2^2 + 4 x 1^2) = 0.6 mm -> u = 0.15 mm; JMC share 0.30 mm, GIM4305 share 0.15 mm.
+#   3. the lever arm: ||d tool / d q_j|| at its WORST over the poses the arm actually works in (the coordinator's default, 2026-12-12:
+#      "worst case over the pick zone ... not only READY"): every commanded sample (15,198: to_above, descend, close, lift, open,
+#      retreat, to_park) of the 43 plans of the real pick runs repick_real_041017 and _141126 (2026-12-04, /home/bam/bam_rig_runs; plan
+#      sha256s in the S4 receipt), at the pick executor's own tool point, the grasp centre between the jaw tips (bam_rack_twin
+#      full_arm_pan.fk over bench_real, bam_dev_pkgs ac64b975a), central difference 1e-5 rad, J2 / C1 through forward_pose (loop
+#      re-closed). That FK reproduces each plan's stored tcp to 3e-13 mm on legs 0, 1, 5, 6; on close / lift / open it differs by up to
+#      16.4 mm only because those legs store the grasp centre at the descent's claw angle (re-run at that angle: 1.2e-12 mm over all
+#      4,874 samples) - the grasp centre moves with the claw, so the claw is allocated. driver_moteus tools/pilot_m2_controls/s4_home.py
+#      pick-levers. Not used: robot_reach's map (a reach map, not the poses worked) and A4's ISO cube (not re-derived here).
+#   allocation = share / lever: j1 0.30 / 0.569075 = 0.527, j2 0.30 / 0.592192 = 0.507, c1 0.30 / 0.552810 = 0.543, w1 0.15 / 0.193189
+#   = 0.776, w2 0.15 / 0.175921 = 0.853, w3 0.15 / 0.0352164 = 4.26, claw 0.15 / 0.0532500 = 2.82 mrad.
+#   Beside them, READY at the twin's tool site (robot_controllers bff6c6f fivebar.TOOL_SITE, the claw hinge's origin; a peer's FK at the
+#   c05_01 READY agrees to 1e-6 on c1 and the wrist, 1.3 % on j2): j1 0.422, j2 0.188, c1 0.274, w1 0.0924, w2 0.0695, w3 0.0131.
+#   CAVEAT: the claw's lever is per rad of the executor's claw angle; the motor-to-finger linkage (~2x) is CAD, not calibrated.
 FIVEBAR_ALLOCATION_SOURCE = ("agent default, Zach to confirm: the rack's method (STOP_ALLOCATION_MRAD's WHY) with the 1 mm tool gate "
-                             "(sim2real.result.TOOL_GATE_MM) and the five-bar's own lever arms at READY (driver_moteus "
-                             "tools/pilot_m2_controls/s4_home.py lever, bam_dev_pkgs ac64b975a, robot_controllers bff6c6f)")
-FIVEBAR_LEVER_M_PER_RAD = {("fivebar-bench", "j1"): 0.421938, ("fivebar-bench", "j2"): 0.187748, ("fivebar-bench", "c1"): 0.274196,
-                           ("bam-fb-arm", "w1"): 0.0923776, ("bam-fb-arm", "w2"): 0.0695001, ("bam-fb-arm", "w3"): 0.0130863}
-_CLASS_UNITS = {"j1": 2.0, "j2": 2.0, "c1": 2.0, "w1": 1.0, "w2": 1.0, "w3": 1.0}  # the rack's 2 : 2 : 1 (shoulder, elbow, wrist)
-_UNIT_MM = (3.0 / 5.0) * 1.0 / math.sqrt(sum(u * u for u in _CLASS_UNITS.values()))  # 3/5 of the 1 mm gate, RSS over the six
+                             "(sim2real.result.TOOL_GATE_MM), the rack's JMC 2 : GIM4305 1 class ratio, and each joint's worst lever "
+                             "arm over the real pick loop's 15,198 commanded poses (repick_real_041017 + _141126) at the executor's "
+                             "grasp centre (driver_moteus tools/pilot_m2_controls/s4_home.py pick-levers, bam_dev_pkgs ac64b975a)")
+FIVEBAR_LEVER_M_PER_RAD = {("fivebar-bench", "j1"): 0.569075, ("fivebar-bench", "j2"): 0.592192, ("fivebar-bench", "c1"): 0.552810,
+                           ("bam-fb-arm", "w1"): 0.193189, ("bam-fb-arm", "w2"): 0.175921, ("bam-fb-arm", "w3"): 0.0352164,
+                           ("fivebar-bench", "claw"): 0.0532500}
+FIVEBAR_LEVER_AT_READY_M_PER_RAD = {("fivebar-bench", "j1"): 0.421938, ("fivebar-bench", "j2"): 0.187748,
+                                    ("fivebar-bench", "c1"): 0.274196, ("bam-fb-arm", "w1"): 0.0923776,
+                                    ("bam-fb-arm", "w2"): 0.0695001, ("bam-fb-arm", "w3"): 0.0130863}
+_CLASS_UNITS = {"j1": 2.0, "j2": 2.0, "c1": 2.0, "w1": 1.0, "w2": 1.0, "w3": 1.0, "claw": 1.0}  # JMC 10:1 2, GIM4305 1 (the rack's)
+_UNIT_MM = (3.0 / 5.0) * 1.0 / math.sqrt(sum(u * u for u in _CLASS_UNITS.values()))  # 3/5 of the 1 mm gate, RSS over the seven
 FIVEBAR_TOOL_SHARE_MM = {key: _CLASS_UNITS[key[1]] * _UNIT_MM for key in FIVEBAR_LEVER_M_PER_RAD}
 FIVEBAR_STOP_ALLOCATION_MRAD = {key: allocation_mrad(FIVEBAR_TOOL_SHARE_MM[key], lever) for key, lever in FIVEBAR_LEVER_M_PER_RAD.items()}
-# WHY the claw has none: the twin's tool site sits on the claw hinge's axis (its body is the moving finger, at the hinge origin), so a
-# claw zero error moves the tool point by 0 m/rad (s4_home.py lever: claw_lever_m_per_rad 0.0); share / 0 has no meaning. Its S4 stays
-# not_run until Zach names what the claw's zero must hold (an opening width, a grip point).
-FIVEBAR_NO_ALLOCATION = {"claw": "no allocation of record: the tool site is on the claw hinge's axis, so the claw's zero error does not "
-                                 "reach the tool point (lever 0 m/rad); Zach to name the claw's own criterion"}
+FIVEBAR_NO_ALLOCATION: dict = {}  # every five-bar drive has one now; kept so a reader of a joint without one gets its why
 
 # Each target T1-T11 reads (its range is the rule; its source says where the number comes from)
 FLOOR_REPEATS = at_least(5, "repeats", source=f"{NOTE}, T1")
