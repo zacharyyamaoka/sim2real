@@ -1158,7 +1158,9 @@ def replay_s6_runner(pin: ReplayTwinPin) -> Callable[..., Mapping[str, Any]]:
     from .rack_slot_twins import SLOT_TWINS  # noqa: PLC0415
 
     def run(slot: str, st: "Station", *, friction_scale: float = 1.0) -> Mapping[str, Any]:
-        return rack_servo_replay.unit_s6(st, pin.seeds, friction_scale=friction_scale, adopted_utc=_utc(SLOT_TWINS[slot]["adopted_utc"]))
+        # WHY the frozen board-frame stops: the encoder is the board frame, and CAN 13's joint frame has an origin
+        return rack_servo_replay.unit_s6(st, pin.seeds, friction_scale=friction_scale, adopted_utc=_utc(SLOT_TWINS[slot]["adopted_utc"]),
+                                         stops_board_rad=SLOT_TWINS[slot]["stops_board_rad"])
     return run
 
 

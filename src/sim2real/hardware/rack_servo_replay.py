@@ -150,23 +150,30 @@ def _board_gains_match(gains: Mapping[str, Any] | None, config: Mapping[str, flo
 _PLAYS: dict[tuple, tuple[list, dict]] = {}
 
 
-def load_plays(st: Any, root: Path = DATA_ROOT, rounds: Iterable[int] = ROUNDS) -> tuple[list[Play], dict[str, int]]:
+def load_plays(st: Any, root: Path = DATA_ROOT, rounds: Iterable[int] = ROUNDS, *,
+               stops_board_rad: Sequence[float | None] | None = None) -> tuple[list[Play], dict[str, int]]:
     """load_plays_uncached, kept per process (the archive is a slow disk; every seed and every control reads the same plays)."""
-    key = (st.can_id, tuple(sorted(st.config.items())), tuple(st.stops_rad), st.description_sign, str(root), tuple(rounds))
+    stops = None if stops_board_rad is None else tuple(stops_board_rad)
+    key = (st.can_id, tuple(sorted(st.config.items())), stops, str(root), tuple(rounds))
     if key not in _PLAYS:
-        _PLAYS[key] = load_plays_uncached(st, root, key[-1])
+        _PLAYS[key] = load_plays_uncached(st, root, key[-1], stops_board_rad=stops)
     plays, excluded = _PLAYS[key]
     return list(plays), dict(excluded)
 
 
-def load_plays_uncached(st: Any, root: Path = DATA_ROOT, rounds: Iterable[int] = ROUNDS) -> tuple[list[Play], dict[str, int]]:
+def load_plays_uncached(st: Any, root: Path = DATA_ROOT, rounds: Iterable[int] = ROUNDS, *,
+                        stops_board_rad: Sequence[float | None] | None = None) -> tuple[list[Play], dict[str, int]]:
     """Every complete, fault-free play of station `st` (a pendulum_acceptance.Station) in `rounds`, and {why excluded: count}.
 
     Kept: a samples / samples_multi step of a complete session step whose board outcome is complete, mode never 1 (fault) and fault 0
     throughout, the board's gains as recorded in the run = the station's config of record, a feed-forward column on record, and (a
-    hardstop station) the whole play at least STOP_CLEARANCE_RAD from every stop of record (board frame)."""
+    hardstop station) the whole play at least STOP_CLEARANCE_RAD from every stop of record, in the BOARD frame the encoder reports:
+    `stops_board_rad` (the frozen twin's stops_board_rad). WHY given and never derived (a first real run, 2026-12-12): CAN 13's joint
+    frame has an origin (-0.2185 rad board), so sign x its joint stops put the bolt at board 0.0 and excluded 259 good plays."""
     cid = str(st.can_id)
-    stops_board = [None if s is None else st.description_sign * s for s in st.stops_rad]
+    if stops_board_rad is None:
+        raise ValueError(f"{st.slot}: the stops in the board frame are needed (stops_board_rad); joint stops need the frame's origin")
+    stops_board = list(stops_board_rad)
     plays: list[Play] = []
     excluded: dict[str, int] = {}
 
@@ -425,7 +432,8 @@ def fit(trace: Callable[..., None], prior: ReplayTwin, training: Sequence[Play],
 
 # =========================================================================== S6 for one station
 def unit_s6(st: Any, seeds: Sequence[int], *, friction_scale: float = 1.0, root: Path = DATA_ROOT, rounds: Iterable[int] = ROUNDS,
-            adopted_utc: float | None = None, trace: Callable[..., None] | None = None, procedure: Path = PROCEDURE_DIR) -> dict[str, Any]:
+            adopted_utc: float | None = None, stops_board_rad: Sequence[float | None] | None = None,
+            trace: Callable[..., None] | None = None, procedure: Path = PROCEDURE_DIR) -> dict[str, Any]:
     """Every seed's T1 / T2 facts for station `st`: the procedure verified, the station's plays loaded, per seed a fit on TRAIN_PLAYS
     held-out-split plays drawn by the seed, then the repeat groups recorded after `adopted_utc` scored (the twin's friction x
     `friction_scale`: 4 is S6's injected fault). Each seed also scores its twin at friction x4 (the must-fail control's ratio)."""
@@ -433,12 +441,13 @@ def unit_s6(st: Any, seeds: Sequence[int], *, friction_scale: float = 1.0, root:
     trace = trace or build_integrator(procedure)
     drive = Drive.of(st)
     started = time.time()
-    plays, excluded = load_plays(st, root, rounds)
+    plays, excluded = load_plays(st, root, rounds, stops_board_rad=stops_board_rad)
     groups, early = repeat_groups(plays, after_utc=adopted_utc)
     training_pool = [p for p in plays if p.split == "held_out"]
     base = {"procedure": {"folder": str(procedure), "sha256": hashes}, "station": st.slot, "can_id": st.can_id, "unit": st.unit,
             "board_uuid": getattr(st, "board_uuid_full", None) or st.board_uuid, "twin_json": st.twin_json,
             "drive": dataclasses.asdict(drive), "config": dict(st.config), "stops_rad": list(st.stops_rad),
+            "stops_board_rad": None if stops_board_rad is None else list(stops_board_rad),
             "plays": len(plays), "excluded": excluded, "repeat_groups": len(groups), "repeat_groups_before_adoption": early,
             "adopted_utc": adopted_utc, "rounds": list(rounds), "limits": list(LIMITS), "friction_scale": friction_scale}
     if not groups:
